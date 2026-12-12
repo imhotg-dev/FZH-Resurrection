@@ -264,6 +264,28 @@ fn system() -> String {
         Get-CimInstance Win32_VideoController | ForEach-Object { 'GPU: ' + $_.Name + ', driver ' + $_.DriverVersion }; \
         $c = Get-CimInstance Win32_Processor | Select-Object -First 1; 'CPU: ' + $c.Name; \
         'Memory: ' + [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB) + ' GB'";
+    powershell(script)
+}
+
+/// The OpenXR runtime Windows hands to the game, and the API layers registered on this PC: a
+/// layer sits between the game and the runtime and can change the pictures on their way.
+fn openxr() -> String {
+    let script = "$ErrorActionPreference='SilentlyContinue'; \
+        $base = 'SOFTWARE\\Khronos\\OpenXR\\1'; \
+        'Active runtime: ' + (Get-ItemProperty ('HKLM:\\' + $base)).ActiveRuntime; \
+        foreach ($name in 'XR_RUNTIME_JSON', 'XR_ENABLE_API_LAYERS') { \
+            $value = [Environment]::GetEnvironmentVariable($name); if ($value) { $name + '=' + $value } }; \
+        $layers = 0; \
+        foreach ($root in 'HKLM', 'HKCU') { foreach ($kind in 'Implicit', 'Explicit') { \
+            $key = Get-Item ($root + ':\\' + $base + '\\ApiLayers\\' + $kind); \
+            if ($key) { foreach ($manifest in $key.GetValueNames()) { \
+                $layers++; $state = if ($key.GetValue($manifest) -eq 0) { 'on' } else { 'off' }; \
+                'API layer (' + $root + ', ' + $kind.ToLower() + ', ' + $state + '): ' + $manifest } } } }; \
+        if ($layers -eq 0) { 'API layers: none' }";
+    powershell(script)
+}
+
+fn powershell(script: &str) -> String {
     let mut cmd = Command::new("powershell");
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]).stdin(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -302,6 +324,7 @@ pub fn build(layout: &Layout, report: &ProblemReport, version: &str) -> String {
     section("Game files", &pretty(&layout.launcher_json()));
     if report.attach_system {
         section("System", &system());
+        section("OpenXR", &openxr());
     }
     if report.attach_logs {
         section("Last launch", &tail(&layout.logs_dir().join("last-launch.txt"), LAUNCHER_LOG_MAX));
@@ -427,7 +450,7 @@ mod tests {
         assert!(text.contains("12:00:00 Launcher: game started"));
         assert!(text.contains("Launcher: 0.1.0\n"));
         assert!(!text.contains("not-a-real-pw"));
-        assert!(!text.contains("===== System"));
+        assert!(!text.contains("===== System") && !text.contains("===== OpenXR"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
