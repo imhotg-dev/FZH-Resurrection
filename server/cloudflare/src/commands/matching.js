@@ -226,12 +226,12 @@ export function joinRoom({ hub, ws, session, reader }) {
 }
 
 // The removal shared by LeaveRoom and DoLeaveRoom. Returns the leaver's member id, or 0 when
-// the room or the membership is missing.
-function leave(hub, session, room) {
+// the room or the membership is missing. `reason` is logged when the room ends with it.
+function leave(hub, session, room, reason) {
     const me = findByNpid(room, session.npid);
     if (!me) return 0;
     if (removeLeaver(room, me.memberId)) {
-        hub.matching.remove(room);
+        hub.matching.remove(room, reason);
     } else {
         hub.matching.save(room);
         sendRoomMemberEvent(hub, session.matching.ctxId, room, RoomEvent.MemberLeft, EventCause.Leave, {
@@ -255,7 +255,7 @@ export function leaveRoom({ hub, ws, session, reader }) {
     if (!req) return reply(ErrorType.Malformed);
     const room = hub.matching.get(session.matching.keyId, big(req.roomId));
     if (!room || !findByNpid(room, session.npid)) return reply(ErrorType.RoomMissing);
-    leave(hub, session, room);
+    leave(hub, session, room, "leave");
     resetRoom(ws, session, room.roomId);
     return reply(ErrorType.NoError, encodeProto(shadnet.LeaveRoomReply, { roomId: req.roomId }));
 }
@@ -300,5 +300,5 @@ export function cleanupMatchingOnDisconnect(hub, session) {
     // Its socket may already be gone from the list the first load checks members against.
     hub.matching.load(session.npid);
     const room = hub.matching.get(m.keyId, m.roomId);
-    if (room) leave(hub, session, room);
+    if (room) leave(hub, session, room, "disconnect");
 }

@@ -34,4 +34,11 @@ export class Status extends WorkerEntrypoint {
     async sessionStats(days = 7) {
         return hubOf(this.env).sessionStats(days);
     }
+
+    // Per UTC day of the room's end, newest first: [{ day, rooms, roomsMet, hiddenRooms,
+    // peakPlayers, totalMinutes, longestMinutes }] for the last `days` days (1..90). roomsMet
+    // counts the rooms that ever held two players at once.
+    async matchStats(days = 7) {
+        return hubOf(this.env).matchStats(days);
+    }
 }

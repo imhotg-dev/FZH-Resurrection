@@ -1,3 +1,5 @@
+import { unixSeconds } from "../clock.js";
+import { MatchLog } from "../matchlog.js";
 import { onlineSockets } from "../session.js";
 import { b64, deserializeRoom, removeLeaver, serializeRoom, unb64 } from "./room.js";
 
@@ -34,6 +36,7 @@ export class MatchingStore {
         for (const s of SCHEMA) this.sql.exec(s);
         this.rooms = null;
         this.keyIds = new Map();
+        this.log = new MatchLog(ctx.storage);
     }
 
     // Reads every room once per wake. A member whose user has no signed-in socket can only be
@@ -56,7 +59,7 @@ export class MatchingStore {
             for (const m of [...room.members.values()]) {
                 if (!online.has(m.npid)) empty = removeLeaver(room, m.memberId);
             }
-            if (empty) this.remove(room);
+            if (empty) this.remove(room, "stale");
             else this.save(room);
         }
     }
@@ -92,6 +95,7 @@ export class MatchingStore {
 
     create(room) {
         this.load();
+        room.created = unixSeconds();
         const data = serializeRoom(room);
         room.roomId = this.sql
             .exec(
@@ -120,9 +124,15 @@ export class MatchingStore {
         room.saved = data;
     }
 
-    remove(room) {
+    // Every room ends here. A failure to log never keeps a room alive.
+    remove(room, reason) {
         this.sql.exec("DELETE FROM matching_room WHERE room_id=?", room.roomId);
         this.rooms.delete(room.roomId);
+        try {
+            this.log.record(room, reason);
+        } catch (e) {
+            console.error("match log failed:", e);
+        }
     }
 
     // World ids that ever had a room under `keyId`, first seen first.

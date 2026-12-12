@@ -49,6 +49,11 @@ export function newRoom({ keyId, serverId, worldId, lobbyId, maxSlot, flagAttr }
         internalBin: [null, null],
         members: new Map(),
         memberIdCounter: 0,
+        // For the match log only: none of these reach clients.
+        created: null,
+        createdFlags: flagAttr,
+        joinedUsers: new Set(),
+        peak: 0,
     };
 }
 
@@ -77,6 +82,8 @@ export function addMember(room, member) {
     room.memberIdCounter = (room.memberIdCounter + 1) & 0xf;
     member.memberId = ((slot << 4) | room.memberIdCounter) & 0xffff;
     room.members.set(member.memberId, member);
+    room.joinedUsers.add(member.userId);
+    room.peak = Math.max(room.peak, room.members.size);
     return member;
 }
 
@@ -192,6 +199,10 @@ export function serializeRoom(room) {
             blockedAccountIds: m.blockedAccountIds.map(String),
             binAttr: maybe(m.binAttr, (a) => ({ ...a, data: b64(a.data) })),
         })),
+        created: room.created,
+        createdFlags: room.createdFlags,
+        joinedUsers: [...room.joinedUsers],
+        peak: room.peak,
     });
 }
 
@@ -218,5 +229,11 @@ export function deserializeRoom({ roomId, keyId, worldId, lobbyId }, json) {
             binAttr: maybe(m.binAttr, (a) => ({ ...a, data: unb64(a.data) })),
         });
     }
+    // A room stored before these fields existed: its creation time is unknown, and only its
+    // current members are known to have joined.
+    room.created = typeof d.created === "number" ? d.created : null;
+    room.createdFlags = d.createdFlags ?? (d.flagAttr & ~RoomFlag.Full) >>> 0;
+    room.joinedUsers = new Set(d.joinedUsers ?? d.members.map((m) => m.userId));
+    room.peak = d.peak ?? d.members.length;
     return room;
 }

@@ -139,6 +139,10 @@ export class Hub extends DurableObject {
         return this.sessionLog.stats(days);
     }
 
+    matchStats(days) {
+        return this.matching.log.stats(days);
+    }
+
     // A failure to log never stops a session from ending.
     logSessionEnd(session, reason) {
         try {
