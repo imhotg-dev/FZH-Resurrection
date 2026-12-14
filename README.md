@@ -72,8 +72,11 @@ The launcher rejects the USA release (CUSA09831) and other update versions.
    at least for private networks, so other players can connect to you directly.
 
 The launcher checks for updates when it starts and from About > Check for updates, and installs
-them itself. An optional shader warm-up pre-compiles shaders by letting the game play solo
-training matches in a window on the monitor, taking 12 to 46 minutes.
+them itself. Before the first match the launcher prepares shaders on your PC from your game
+dump, using a list it ships with; registered players also contribute and receive a shared list
+of entries found by others (shader identifiers and pipeline settings only, no game code or
+personal data). An optional warm-up can compile more shaders by running solo training matches
+in a window on the monitor, taking 12 to 46 minutes.
 
 ## Online
 
@@ -81,8 +84,9 @@ training matches in a window on the monitor, taking 12 to 46 minutes.
   launcher shows a recovery code once. That code is the only way to sign in on another PC or after
   reinstalling. It cannot be shown again, reset or changed, and the server never sees it.
 - **Friends.** Add friends and accept or decline requests in the launcher, by Online ID.
-- **Matches.** Public matchmaking and private lobbies run on the server. Invitations to a private
-  lobby are sent from the game to friends and answered inside the headset.
+- **Matches.** Public matchmaking and private lobbies run on the server. Friends are invited from
+  inside the headset: the + button in the main menu adds them to your squad, INVITE in the lobby
+  invites them to that lobby, and the squad follows its leader into matches.
 - **Connections.** Matches run directly between players. When players cannot reach each other,
   their traffic goes through another player who can reach both of them.
 

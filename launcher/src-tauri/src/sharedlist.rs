@@ -374,7 +374,7 @@ pub fn check(app: &AppHandle) {
             .with("revision", manifest.revision)
             .with("count", manifest.pipelines),
         ),
-        Err(why) => say(app, "log.event.shaderListRejected", format!("Shaders: the shared list was refused: {why}"), &why),
+        Err(why) => say(app, "log.event.shaderListRejected", format!("Shaders: the shared list was rejected: {why}"), &why),
     }
     state.shaders.reload();
     state.shaders.set_downloading(app, false);

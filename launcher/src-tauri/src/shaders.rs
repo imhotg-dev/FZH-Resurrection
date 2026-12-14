@@ -187,7 +187,7 @@ impl Shaders {
         if st.status == "failed" && !i.warned {
             i.warned = true;
             drop(i);
-            log(app, Msg::new("log.event.shaderPackSkipped", "Shaders: preparing failed twice, playing without them"));
+            log(app, Msg::new("log.event.shaderPackSkipped", "Shaders: preparation failed twice, playing without them"));
         }
         Ok(())
     }
@@ -227,7 +227,7 @@ pub(crate) fn pending() -> BackendError {
 }
 
 pub(crate) fn running() -> BackendError {
-    BackendError::new("busy", "backend.shaders_running", "The launcher is preparing the shaders: wait until it ends.")
+    BackendError::new("busy", "backend.shaders_running", "The shaders are being prepared. Wait for it to finish.")
 }
 
 pub(crate) fn emit(app: &AppHandle) {
@@ -262,7 +262,7 @@ pub fn after_prepare(app: &AppHandle) {
         return;
     }
     if let Err(e) = preconditions(app, true) {
-        log(app, Msg::new("log.event.shaderPackFailed", format!("Shaders: preparing failed: {}", e.message)).with("reason", e.msg()));
+        log(app, Msg::new("log.event.shaderPackFailed", format!("Shaders: preparation failed: {}", e.message)).with("reason", e.msg()));
         return;
     }
     if s.active.swap(true, Ordering::SeqCst) {
@@ -324,7 +324,7 @@ fn work(app: &AppHandle) {
     let layout = &state.layout;
     let (Some(list), Some(game), _) = s.facts(layout) else { return };
     let failed = |reason: Msg, refused: bool| {
-        log(app, Msg::new("log.event.shaderPackFailed", format!("Shaders: preparing failed: {}", reason.message)).with("reason", reason.clone()));
+        log(app, Msg::new("log.event.shaderPackFailed", format!("Shaders: preparation failed: {}", reason.message)).with("reason", reason.clone()));
         s.set(|i| {
             let k = key(&list, &game);
             if i.failed_for != k {
