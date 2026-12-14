@@ -953,6 +953,7 @@ set(COMMON src/common/logging/classes.h
            src/common/arch.h
            src/common/assert.cpp
            src/common/assert.h
+           src/common/assert_scope.h
            src/common/bit_array.h
            src/common/bit_field.h
            src/common/bounded_threadsafe_queue.h
@@ -1324,6 +1325,7 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/renderer_vulkan/vk_pipeline_common.h
                src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
                src/video_core/renderer_vulkan/vk_pipeline_serialization.h
+               src/video_core/renderer_vulkan/vk_shader_rebuild.cpp
                src/video_core/renderer_vulkan/vk_platform.cpp
                src/video_core/renderer_vulkan/vk_platform.h
                src/video_core/renderer_vulkan/vk_vr_exporter.cpp
@@ -1368,6 +1370,8 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/texture_cache/types.h
                src/video_core/cache_storage.cpp
                src/video_core/cache_storage.h
+               src/video_core/game_shader_index.cpp
+               src/video_core/game_shader_index.h
                src/video_core/page_manager.cpp
                src/video_core/page_manager.h
                src/video_core/multi_level_page_table.h

@@ -56,12 +56,22 @@ struct Archive {
         return offset >= container.size();
     }
 
+    [[nodiscard]] size_t Remaining() const {
+        return container.size() - offset;
+    }
+
+    /// A Reader asked for more than there was: what it read since is zeros.
+    [[nodiscard]] bool Failed() const {
+        return failed;
+    }
+
     Archive() = default;
     explicit Archive(std::vector<u8>&& v) : container{v} {}
 
 private:
-    u32 offset{};
+    size_t offset{};
     std::vector<u8> container{};
+    bool failed{};
 
     friend struct Writer;
     friend struct Reader;
@@ -70,8 +80,8 @@ private:
 struct Writer {
     template <typename T>
     void Write(const T* ptr, size_t size) {
-        if (ar.offset + size >= ar.container.size()) {
-            ar.Grow(size);
+        if (ar.offset + size > ar.container.size()) {
+            ar.Grow(ar.offset + size - ar.container.size());
         }
         std::memcpy(ar.CurrPtr(), reinterpret_cast<const void*>(ptr), size);
         ar.Advance(size);
@@ -102,11 +112,16 @@ struct Writer {
     Archive& ar;
 };
 
+// Data that ends too soon, or declares more elements than it holds, does not stop the reader: it
+// marks the archive failed (Archive::Failed) and reads zeros, which the caller then refuses.
 struct Reader {
     template <typename T>
     void Read(T* ptr, size_t size) {
-        ASSERT_MSG(ar.offset + size <= ar.container.size(),
-                   "Invalid or corrupted deserialization container/shader cache");
+        if (ar.failed || size > ar.Remaining()) {
+            ar.failed = true;
+            std::memset(reinterpret_cast<void*>(ptr), 0, size);
+            return;
+        }
         std::memcpy(reinterpret_cast<void*>(ptr), ar.CurrPtr(), size);
         ar.Advance(size);
     }
@@ -121,7 +136,12 @@ struct Reader {
     void Read(auto& v) {
         size_t num_elements{};
         Read(num_elements);
-        for (int i = 0; i < num_elements; ++i) {
+        using Element = typename std::decay_t<decltype(v)>::value_type;
+        if (num_elements > ar.Remaining() / sizeof(Element)) {
+            ar.failed = true;
+            return;
+        }
+        for (size_t i = 0; i < num_elements; ++i) {
             v.emplace_back();
             Read(v.back());
         }
@@ -130,6 +150,10 @@ struct Reader {
     void Read(std::string& s) {
         size_t length{};
         Read(length);
+        if (length > ar.Remaining()) {
+            ar.failed = true;
+            return;
+        }
         s.resize(length);
         Read(s.data(), length);
     }

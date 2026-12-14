@@ -85,6 +85,7 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, u32 comp, u32 index) {
     if (IR::IsParam(attr)) {
         const u32 param_index{u32(attr) - u32(IR::Attribute::Param0)};
         const auto& param{ctx.input_params.at(param_index)};
+        ctx.Declared(param.id);
         const Id value = [&] {
             if (param.is_array) {
                 ASSERT(param.num_components > 1);
@@ -212,11 +213,12 @@ void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, u32 elemen
         const u32 attr_index{u32(attr) - u32(IR::Attribute::Param0)};
         if (ctx.stage == Stage::Local) {
             const auto component_ptr = ctx.TypePointer(spv::StorageClass::Output, ctx.F32[1]);
-            return op_store(ctx.OpAccessChain(component_ptr, ctx.output_attr_array,
+            return op_store(ctx.OpAccessChain(component_ptr, ctx.Declared(ctx.output_attr_array),
                                               ctx.ConstU32(attr_index), ctx.ConstU32(element)));
         } else {
             const auto& info{ctx.output_params.at(attr_index)};
             ASSERT(info.num_components > 0);
+            ctx.Declared(info.id);
             if (info.num_components == 1) {
                 return op_store(info.id);
             } else {
@@ -228,6 +230,7 @@ void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, u32 elemen
     if (IR::IsMrt(attr)) {
         const u32 index{u32(attr) - u32(IR::Attribute::RenderTarget0)};
         const auto& info{ctx.frag_outputs.at(index)};
+        ctx.Declared(info.id);
         // SHADPS4_DBG_TINT=all, or <hash>[,<hash>...]: those pixel shaders write a flat colour
         // of their own to their first target instead of what they compute, to see in the
         // picture which shader draws what. (The colour of a shader is logged when it is made.)
@@ -296,22 +299,24 @@ void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, u32 elemen
 
 Id EmitGetTessGenericAttribute(EmitContext& ctx, Id vertex_index, Id attr_index, Id comp_index) {
     const auto attr_comp_ptr = ctx.TypePointer(spv::StorageClass::Input, ctx.F32[1]);
-    return ctx.OpLoad(ctx.F32[1], ctx.OpAccessChain(attr_comp_ptr, ctx.input_attr_array,
-                                                    vertex_index, attr_index, comp_index));
+    return ctx.OpLoad(ctx.F32[1],
+                      ctx.OpAccessChain(attr_comp_ptr, ctx.Declared(ctx.input_attr_array),
+                                        vertex_index, attr_index, comp_index));
 }
 
 Id EmitReadTcsGenericOuputAttribute(EmitContext& ctx, Id vertex_index, Id attr_index,
                                     Id comp_index) {
     const auto attr_comp_ptr = ctx.TypePointer(spv::StorageClass::Output, ctx.F32[1]);
-    return ctx.OpLoad(ctx.F32[1], ctx.OpAccessChain(attr_comp_ptr, ctx.output_attr_array,
-                                                    vertex_index, attr_index, comp_index));
+    return ctx.OpLoad(ctx.F32[1],
+                      ctx.OpAccessChain(attr_comp_ptr, ctx.Declared(ctx.output_attr_array),
+                                        vertex_index, attr_index, comp_index));
 }
 
 void EmitSetTcsGenericAttribute(EmitContext& ctx, Id value, Id attr_index, Id comp_index) {
     // Implied vertex index is invocation_id
     const auto component_ptr = ctx.TypePointer(spv::StorageClass::Output, ctx.F32[1]);
     Id pointer =
-        ctx.OpAccessChain(component_ptr, ctx.output_attr_array,
+        ctx.OpAccessChain(component_ptr, ctx.Declared(ctx.output_attr_array),
                           ctx.OpLoad(ctx.U32[1], ctx.invocation_id), attr_index, comp_index);
     ctx.OpStore(pointer, value);
 }
@@ -321,7 +326,7 @@ Id EmitGetPatch(EmitContext& ctx, IR::Patch patch) {
     const Id element{ctx.ConstU32(IR::GenericPatchElement(patch))};
     const Id type{ctx.l_stage == LogicalStage::TessellationControl ? ctx.output_f32
                                                                    : ctx.input_f32};
-    const Id pointer{ctx.OpAccessChain(type, ctx.patches.at(index), element)};
+    const Id pointer{ctx.OpAccessChain(type, ctx.Declared(ctx.patches.at(index)), element)};
     return ctx.OpLoad(ctx.F32[1], pointer);
 }
 
@@ -330,7 +335,7 @@ void EmitSetPatch(EmitContext& ctx, IR::Patch patch, Id value) {
         if (IR::IsGeneric(patch)) {
             const u32 index{IR::GenericPatchIndex(patch)};
             const Id element{ctx.ConstU32(IR::GenericPatchElement(patch))};
-            return ctx.OpAccessChain(ctx.output_f32, ctx.patches.at(index), element);
+            return ctx.OpAccessChain(ctx.output_f32, ctx.Declared(ctx.patches.at(index)), element);
         }
         switch (patch) {
         case IR::Patch::TessellationLodLeft:

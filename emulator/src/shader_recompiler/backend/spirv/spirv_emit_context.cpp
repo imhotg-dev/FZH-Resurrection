@@ -1044,6 +1044,9 @@ void EmitContext::DefineSharedMemory() {
     }
     ASSERT(info.stage == Stage::Compute);
     const u32 shared_memory_size = runtime_info.cs_info.shared_memory_size;
+    // An array of no elements is not SPIR-V. (Rebuilt from a cache, the size is the one kept.)
+    ASSERT_MSG(!info.stored || shared_memory_size != 0,
+               "The code uses shared memory it has none of");
 
     const auto make_type = [&](IR::Type type, Id element_type, u32 element_size,
                                std::string_view name) {

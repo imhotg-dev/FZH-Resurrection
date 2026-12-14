@@ -206,9 +206,7 @@ struct FragmentRuntimeInfo {
                en_flags == other.en_flags && addr_flags == other.addr_flags &&
                num_inputs == other.num_inputs && z_export_format == other.z_export_format &&
                mrtz_mask == other.mrtz_mask && dual_source_blending == other.dual_source_blending &&
-               clip_distance_emulation == other.clip_distance_emulation &&
-               std::ranges::equal(inputs.begin(), inputs.begin() + num_inputs, other.inputs.begin(),
-                                  other.inputs.begin() + num_inputs);
+               clip_distance_emulation == other.clip_distance_emulation && inputs == other.inputs;
     }
 };
 
@@ -218,7 +216,8 @@ struct ComputeRuntimeInfo {
     std::array<bool, 3> tgid_enable;
 
     bool operator==(const ComputeRuntimeInfo& other) const noexcept {
-        return workgroup_size == other.workgroup_size && tgid_enable == other.tgid_enable;
+        return shared_memory_size == other.shared_memory_size &&
+               workgroup_size == other.workgroup_size && tgid_enable == other.tgid_enable;
     }
 };
 
@@ -256,6 +255,16 @@ struct RuntimeInfo {
     }
 
     bool operator==(const RuntimeInfo& other) const noexcept {
+        // What the translation reads besides the stage's own information.
+        if (stage != other.stage || num_user_data != other.num_user_data ||
+            num_input_vgprs != other.num_input_vgprs ||
+            num_allocated_vgprs != other.num_allocated_vgprs ||
+            fp_denorm_mode32 != other.fp_denorm_mode32 ||
+            fp_denorm_mode16_64 != other.fp_denorm_mode16_64 ||
+            fp_round_mode32 != other.fp_round_mode32 ||
+            fp_round_mode16_64 != other.fp_round_mode16_64) {
+            return false;
+        }
         switch (stage) {
         case Stage::Fragment:
             return fs_info == other.fs_info;

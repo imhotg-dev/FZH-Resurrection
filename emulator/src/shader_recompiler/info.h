@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include <array>
 #include <bit>
 #include <span>
+#include <stdexcept>
 #include <vector>
 #include <boost/container/static_vector.hpp>
 #include "common/assert.h"
@@ -81,6 +83,27 @@ struct InfoPersistent {
         : stage{stage_}, l_stage{l_stage_}, pgm_hash{pgm_hash_} {}
 };
 
+namespace Gcn {
+struct FetchShaderData;
+}
+
+/// What the translation of a program reads from the title's memory, as the pipeline cache kept
+/// it: to translate the program again with no title running (PipelineCache::RebuildShaders).
+/// With these, a translation that needs anything else from the title's memory throws.
+struct StoredSources {
+    /// A V# read through a pointer in the user data: the vertex inputs of a fetch shader.
+    struct Sharp {
+        u32 sgpr_base;
+        u32 dword_offset;
+        AmdGpu::Buffer sharp;
+    };
+
+    std::array<u32, NUM_USER_DATA_REGS> user_data{};
+    std::vector<u32> flattened_ud_buf;
+    const Gcn::FetchShaderData* fetch_shader{};
+    std::vector<Sharp> sharps;
+};
+
 struct Info : InfoPersistent {
     struct AttributeFlags {
         bool Get(IR::Attribute attrib, u32 comp = 0) const {
@@ -125,6 +148,7 @@ struct Info : InfoPersistent {
     std::span<const u32> user_data;
     std::vector<u32> flattened_ud_buf;
     PersistentSrtInfo srt_info;
+    const StoredSources* stored{};
 
     AttributeFlags loads{};
     AttributeFlags stores{};
@@ -167,9 +191,20 @@ struct Info : InfoPersistent {
     }
 
     template <typename T>
-    T ReadUdReg(u32 ptr_index, u32 dword_offset) const noexcept {
+    T ReadUdReg(u32 ptr_index, u32 dword_offset) const {
         T data;
         const u32* base = user_data.data();
+        if (stored && ptr_index != IR::NumScalarRegs) {
+            for (const auto& sharp : stored->sharps) {
+                if constexpr (sizeof(T) == sizeof(sharp.sharp)) {
+                    if (sharp.sgpr_base == ptr_index && sharp.dword_offset == dword_offset) {
+                        std::memcpy(&data, &sharp.sharp, sizeof(T));
+                        return data;
+                    }
+                }
+            }
+            throw std::runtime_error("a V# the cache did not keep");
+        }
         if (ptr_index != IR::NumScalarRegs) {
             std::memcpy(&base, &user_data[ptr_index], sizeof(base));
             base = reinterpret_cast<const u32*>(VAddr(base) & 0xFFFFFFFFFFFFULL);
@@ -195,6 +230,13 @@ struct Info : InfoPersistent {
     }
 
     void RefreshFlatBuf() {
+        if (stored) {
+            if (stored->flattened_ud_buf.size() != srt_info.flattened_bufsize_dw) {
+                throw std::runtime_error("the kept user data is not the size of the program's");
+            }
+            flattened_ud_buf = stored->flattened_ud_buf;
+            return;
+        }
         flattened_ud_buf.resize(srt_info.flattened_bufsize_dw);
         ASSERT(user_data.size() <= NUM_USER_DATA_REGS);
         std::memcpy(flattened_ud_buf.data(), user_data.data(), user_data.size_bytes());
@@ -204,6 +246,9 @@ struct Info : InfoPersistent {
     }
 
     void ReadTessConstantBuffer(TessellationDataConstantBuffer& tess_constants) const {
+        if (stored) {
+            throw std::runtime_error("the cache does not keep tessellation constants");
+        }
         ASSERT(tess_consts_dword_offset >= 0); // We've already tracked the V# UD
         auto buf = ReadUdReg<AmdGpu::Buffer>(static_cast<u32>(tess_consts_ptr_base),
                                              static_cast<u32>(tess_consts_dword_offset));

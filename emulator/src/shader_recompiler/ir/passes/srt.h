@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <vector>
 #include <boost/container/set.hpp>
 #include <boost/container/small_vector.hpp>
 #include "common/types.h"
@@ -28,6 +29,9 @@ struct PersistentSrtInfo {
     size_t walker_func_size{};
     u32 flattened_bufsize_dw = 16; // NumUserDataRegs
 
+    /// Whether the program has a walker is saved, never its code: the walker is made again by
+    /// translating the program. Deserialize leaves walker_func null, and walker_func_size 1
+    /// when there is one.
     void Serialize(Serialization::Archive& ar) const;
     bool Deserialize(Serialization::Archive& ar);
 };

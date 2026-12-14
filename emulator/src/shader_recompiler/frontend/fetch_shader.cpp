@@ -149,9 +149,19 @@ const ParsedFetchShader& ReadFetchShader(const Shader::Info& info) {
 
 } // namespace
 
+static const FetchShaderData& StoredFetchShader(const Shader::Info& info) {
+    if (!info.stored->fetch_shader) {
+        throw std::runtime_error("a fetch shader the cache did not keep");
+    }
+    return *info.stored->fetch_shader;
+}
+
 std::optional<FetchShaderData> ParseFetchShader(const Shader::Info& info) {
     if (!info.has_fetch_shader) {
         return std::nullopt;
+    }
+    if (info.stored) {
+        return StoredFetchShader(info);
     }
     return ReadFetchShader(info).data;
 }
@@ -159,6 +169,9 @@ std::optional<FetchShaderData> ParseFetchShader(const Shader::Info& info) {
 ParsedFetchShaderRef FindFetchShader(const Shader::Info& info) {
     if (!info.has_fetch_shader) {
         return {};
+    }
+    if (info.stored) {
+        return {&StoredFetchShader(info), 0};
     }
     const auto& parsed = ReadFetchShader(info);
     return {&parsed.data, parsed.serial};

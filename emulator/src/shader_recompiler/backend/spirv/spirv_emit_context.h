@@ -44,6 +44,15 @@ public:
 
     Id Def(const IR::Value& value);
 
+    /// An input or output the code uses: one its runtime information did not declare is never
+    /// written into the module (Sirit aborts on it).
+    Id Declared(Id id) const {
+        if (!Sirit::ValidId(id)) {
+            UNREACHABLE_MSG("The code uses an input or output its stage does not declare");
+        }
+        return id;
+    }
+
     void DefineBufferProperties();
     void DefineAmdPerVertexAttribs();
     void DefineWorkgroupIndex();

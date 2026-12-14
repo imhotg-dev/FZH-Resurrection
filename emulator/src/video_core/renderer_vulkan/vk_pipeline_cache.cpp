@@ -7,6 +7,7 @@
 #include <exception>
 #include <ranges>
 
+#include "common/assert_scope.h"
 #include "common/hash.h"
 #include "common/io_file.h"
 #include "common/path_util.h"
@@ -20,6 +21,7 @@
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/cache_storage.h"
+#include "video_core/game_shader_index.h"
 #include "video_core/renderer_vulkan/legacy_vertex_attributes.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -335,6 +337,15 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     }
     WarmUp();
 
+    // SHADPS4_PREPARE_SHADERS=1: only load the cache (and import a shader pack into it), then
+    // exit before the title runs.
+    if (const char* prepare = std::getenv("SHADPS4_PREPARE_SHADERS");
+        prepare != nullptr && std::string_view{prepare} == "1") {
+        Storage::DataBase::Instance().Close();
+        LOG_INFO(Render, "Shaders prepared");
+        std::quick_exit(0);
+    }
+
     auto [cache_result, cache] = instance.GetDevice().createPipelineCacheUnique({});
     ASSERT_MSG(cache_result == vk::Result::eSuccess, "Failed to create pipeline cache: {}",
                vk::to_string(cache_result));
@@ -448,6 +459,8 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
                     fetch = OwnFetchShader(fetch_shader),
                     hints = GraphicsPipeline::ReadLayoutHints(infos)]() mutable {
             try {
+                // A pipeline the driver cannot make fails its assertion on this thread.
+                const Common::ThrowOnAssert throw_on_assert;
                 pending->pipeline = std::make_unique<GraphicsPipeline>(
                     instance, scheduler, desc_heap, profile, key, *pipeline_cache, stage_infos,
                     stage_runtime, fetch, stage_modules, pending->sdata, false, &hints);
@@ -479,6 +492,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
             }
         } add_on_exit{std::chrono::steady_clock::now(), compile_wait};
         try {
+            const Common::ThrowOnAssert throw_on_assert;
             if (const auto* vs = infos[u32(Shader::LogicalStage::Vertex)]) {
                 LOG_INFO(Render_Vulkan,
                          "Pipeline {:#x} resources vs buf={} img={} samp={} fetch={}",
@@ -667,6 +681,8 @@ bool PipelineCache::RefreshGraphicsStages() {
     const auto& regs = liverpool->regs;
     auto& key = graphics_key;
     fetch_shader = nullptr;
+    ApplyVerifications();
+    program_pending = false;
 
     Shader::Backend::Bindings binding{};
     const auto bind_stage = [&](Shader::Stage stage_in, Shader::LogicalStage stage_out) -> bool {
@@ -788,16 +804,18 @@ bool PipelineCache::RefreshGraphicsStages() {
         }
     }
 
-    return true;
+    return !program_pending;
 }
 
 bool PipelineCache::RefreshComputeKey() {
     Shader::Backend::Bindings binding{};
     const auto& cs_pgm = liverpool->GetCsRegs();
     const auto cs_params = AmdGpu::GetParams(cs_pgm);
+    ApplyVerifications();
+    program_pending = false;
     std::tie(infos[0], modules[0], fetch_shader, compute_key.value) =
         GetProgram(Shader::Stage::Compute, LogicalStage::Compute, cs_params, binding);
-    return true;
+    return !program_pending;
 }
 
 vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
@@ -874,7 +892,7 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
         auto spec = Shader::StageSpecialization(program->info, runtime_info, profile, start);
         const auto perm_hash = HashCombine(params.hash, 0);
 
-        RegisterShaderMeta(program->info, spec.fetch_shader_data, spec, perm_hash, 0);
+        RegisterShaderMeta(program->info, spec.fetch_shader_data, spec, perm_hash, 0, true);
         program->AddPermut(module, std::move(spec));
         return std::make_tuple(&program->info, module,
                                FetchShaderOf(program->modules[0].spec), perm_hash);
@@ -901,6 +919,9 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
             last_use.runtime_info == built_runtime_info) {
             info.AddBindings(binding);
             const size_t last_idx = last_use.perm_idx;
+            if (program->modules[last_idx].backfill) [[unlikely]] {
+                Backfill(*program, last_idx);
+            }
             return std::make_tuple(&program->info, program->modules[last_idx].module,
                                    FetchShaderOf(program->modules[last_idx].spec),
                                    HashCombine(params.hash, last_idx));
@@ -916,19 +937,59 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
 
     vk::ShaderModule module{};
 
-    const auto it = std::ranges::find(program->modules, spec, &Program::Module::spec);
+    // A permutation merged from a shader list is taken only for a draw that gives all it was
+    // translated from; another draw makes its own.
+    bool pinned_made = false;
+    auto it = program->modules.end();
+    for (auto m = program->modules.begin(); m != program->modules.end(); ++m) {
+        if (!(m->spec == spec)) {
+            continue;
+        }
+        if (!m->pinned) {
+            it = m;
+            break;
+        }
+        if (is_tessellation(l_stage)) {
+            continue;
+        }
+        if (!pinned_made) {
+            Shader::CollectSpecializationSource(info, built_runtime_info, pinned_source, true);
+            pinned_made = true;
+        }
+        const auto same = [this](const auto& source) {
+            return std::ranges::equal(source, pinned_source);
+        };
+        if (std::ranges::any_of(m->accepted, same)) {
+            it = m;
+            break;
+        }
+        if (std::ranges::any_of(m->refused, same)) {
+            continue;
+        }
+        const size_t idx = static_cast<size_t>(std::distance(program->modules.begin(), m));
+        if (!std::ranges::any_of(m->pending, same)) {
+            m->pending.push_back(pinned_source);
+            Verify(*program, idx, pinned_source);
+        }
+        program_pending = true;
+        return std::make_tuple(&program->info, vk::ShaderModule{}, nullptr,
+                               HashCombine(params.hash, idx));
+    }
     if (it == program->modules.end()) {
         auto new_info = Shader::Info(stage, l_stage, params);
         module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding);
 
-        RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx);
+        RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx, false);
         program->AddPermut(module, std::move(spec));
     } else {
         info.AddBindings(binding);
         module = it->module;
         perm_idx = std::distance(program->modules.begin(), it);
         perm_hash = HashCombine(params.hash, perm_idx);
-        if (reuse) {
+        if (it->backfill) [[unlikely]] {
+            Backfill(*program, perm_idx);
+        }
+        if (reuse && !it->pinned) {
             last_use.runtime_info = runtime_info;
             last_use.start = start;
             last_use.source.assign(specialization_source.begin(), specialization_source.end());

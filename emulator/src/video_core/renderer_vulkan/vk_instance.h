@@ -500,6 +500,11 @@ public:
     /// Determines if a format is supported for a set of feature flags.
     [[nodiscard]] bool IsFormatSupported(vk::Format format, vk::FormatFeatureFlags2 flags) const;
 
+    /// Whether the properties of a format were queried: IsFormatSupported takes no other.
+    [[nodiscard]] bool IsFormatKnown(vk::Format format) const {
+        return format == vk::Format::eUndefined || format_properties.contains(format);
+    }
+
 private:
     /// Creates the logical device opportunistically enabling extensions
     bool CreateDevice();

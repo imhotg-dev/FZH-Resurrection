@@ -769,6 +769,16 @@ static auto surface_format_table = []() constexpr {
     return result;
 }();
 
+bool IsSurfaceFormatKnown(AmdGpu::DataFormat data_format, AmdGpu::NumberFormat num_format) {
+    if (u32(data_format) >= 1u << amd_gpu_data_format_bit_size ||
+        u32(num_format) >= 1u << amd_gpu_number_format_bit_size) {
+        return false;
+    }
+    return data_format == AmdGpu::DataFormat::FormatInvalid ||
+           surface_format_table[GetSurfaceFormatTableIndex(data_format, num_format)] !=
+               vk::Format::eUndefined;
+}
+
 vk::Format SurfaceFormat(AmdGpu::DataFormat data_format, AmdGpu::NumberFormat num_format) {
     vk::Format result = surface_format_table[GetSurfaceFormatTableIndex(data_format, num_format)];
     bool found =

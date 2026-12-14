@@ -353,7 +353,9 @@ constexpr NumberConversion MapNumberConversion(const NumberFormat num_fmt,
         case DataFormat::Format16_16_16_16:
             return NumberConversion::Sint16ToSnormNz;
         default:
-            UNREACHABLE_MSG("data_fmt = {}", u32(data_fmt));
+            // No other format has this number format, but a V# may say so (it is the title's
+            // data, or a shader cache's): this is asked where nothing may throw.
+            return NumberConversion::None;
         }
     }
     default:

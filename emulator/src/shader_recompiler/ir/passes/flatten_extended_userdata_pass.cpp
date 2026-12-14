@@ -7,6 +7,8 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #include <boost/container/flat_map.hpp>
@@ -39,15 +41,42 @@
 
 using namespace Xbyak::util;
 
-static Xbyak::CodeGenerator g_srt_codegen(32_MB);
+static constexpr size_t SrtCodegenSize = 32_MB;
+static Xbyak::CodeGenerator g_srt_codegen(SrtCodegenSize);
 static const u8* g_srt_codegen_start = nullptr;
+// Shaders are translated on more than one thread when the pipeline cache rebuilds them.
+static std::mutex g_srt_codegen_mutex;
+// A walker made again (another permutation of a program, or the program rebuilt) is the one
+// registered before: the code buffer holds each distinct walker once.
+static std::unordered_map<std::string, Shader::PFN_SrtWalker> g_srt_walkers;
+
+namespace {
+static bool SrtWalkerSignalHandler(void* context, void* fault_address);
+}
 
 namespace Shader {
 
 PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
+    std::string code(reinterpret_cast<const char*>(ptr), size);
+    std::scoped_lock lk{g_srt_codegen_mutex};
+    if (const auto it = g_srt_walkers.find(code); it != g_srt_walkers.end()) {
+        return it->second;
+    }
+    if (g_srt_codegen.getSize() + size > SrtCodegenSize) {
+        return nullptr;
+    }
+    // Register the signal handler for SRT walker, if not already registered
+    if (g_srt_codegen_start == nullptr) {
+        g_srt_codegen_start = g_srt_codegen.getCurr();
+        auto* signals = Core::Signals::Instance();
+        // Call after the memory invalidation handler
+        constexpr u32 priority = 1;
+        signals->RegisterAccessViolationHandler(SrtWalkerSignalHandler, priority);
+    }
     const auto func_addr = (PFN_SrtWalker)g_srt_codegen.getCurr();
     g_srt_codegen.db(ptr, size);
     g_srt_codegen.ready();
+    g_srt_walkers.emplace(std::move(code), func_addr);
     return func_addr;
 }
 
@@ -212,22 +241,16 @@ static void VisitPointer(u32 off_dw, IR::Inst* subtree, PassInfo& pass_info,
 }
 
 static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
-    Xbyak::CodeGenerator& c = g_srt_codegen;
-
     if (pass_info.srt_roots.empty()) {
         return;
     }
 
-    // Register the signal handler for SRT walker, if not already registered
-    if (g_srt_codegen_start == nullptr) {
-        g_srt_codegen_start = c.getCurr();
-        auto* signals = Core::Signals::Instance();
-        // Call after the memory invalidation handler
-        constexpr u32 priority = 1;
-        signals->RegisterAccessViolationHandler(SrtWalkerSignalHandler, priority);
-    }
+    // Made apart, then registered (once for the same code): a translation that fails, or one
+    // made again, leaves nothing behind in the code buffer.
+    static constexpr size_t MaxWalkerSize = 1_MB;
+    thread_local std::vector<u8> scratch(MaxWalkerSize);
+    Xbyak::CodeGenerator c(scratch.size(), scratch.data());
 
-    info.srt_info.walker_func = c.getCurr<PFN_SrtWalker>();
     pass_info.dst_off_dw = NUM_USER_DATA_REGS;
     ASSERT(pass_info.dst_off_dw == info.srt_info.flattened_bufsize_dw);
 
@@ -238,8 +261,11 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
     c.ret();
     c.ready();
 
-    info.srt_info.walker_func_size =
-        c.getCurr() - reinterpret_cast<const u8*>(info.srt_info.walker_func);
+    info.srt_info.walker_func_size = c.getSize();
+    info.srt_info.walker_func = RegisterWalkerCode(c.getCode(), c.getSize());
+    if (!info.srt_info.walker_func) {
+        throw std::runtime_error("there is no room left for its SRT walker");
+    }
 
     if (EmulatorSettings.IsDumpShaders()) {
         DumpSrtProgram(info, reinterpret_cast<const u8*>(info.srt_info.walker_func),

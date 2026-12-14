@@ -3,6 +3,7 @@
 
 #include "common/arch.h"
 #include "common/assert.h"
+#include "common/assert_scope.h"
 #include "emulator.h"
 
 #if defined(ARCH_X86_64)
@@ -13,7 +14,30 @@
 #error "Missing Crash() implementation for target CPU architecture."
 #endif
 
+namespace {
+thread_local u32 throw_on_assert = 0;
+} // namespace
+
+namespace Common {
+
+ThrowOnAssert::ThrowOnAssert() {
+    ++throw_on_assert;
+}
+
+ThrowOnAssert::~ThrowOnAssert() {
+    --throw_on_assert;
+}
+
+bool ThrowOnAssert::Active() {
+    return throw_on_assert != 0;
+}
+
+} // namespace Common
+
 void assert_fail_impl() {
+    if (throw_on_assert != 0) {
+        throw std::runtime_error("assertion failed");
+    }
     Common::Singleton<Core::Emulator>::Instance()->Shutdown();
     Crash();
 }

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <bitset>
 
 #include "common/types.h"
@@ -203,6 +204,12 @@ struct StageSpecialization {
             return false;
         }
 
+        // The lists below are indexed by this one's sizes.
+        if (buffers.size() != other.buffers.size() || images.size() != other.images.size() ||
+            samplers.size() != other.samplers.size()) {
+            return false;
+        }
+
         if (vs_attribs != other.vs_attribs) {
             return false;
         }
@@ -223,8 +230,9 @@ struct StageSpecialization {
         // bindings still may change as they depend on previously processed FS. The check below
         // handles this case and prevents generation of redundant permutations. This is also safe
         // for other types of shaders with no bindings.
+        // The user data it pushes still start where its start says.
         if (bitset.none() && other.bitset.none()) {
-            return true;
+            return info->ud_mask.mask == 0 || start.user_data == other.start.user_data;
         }
 
         if (start != other.start) {
@@ -272,25 +280,44 @@ struct StageSpecialization {
 /// whose specialization also reads a constant buffer.
 using SpecializationSource = boost::container::small_vector<u64, 192>;
 
+/// A V# less what neither a specialization nor the translation goes by: where the buffer lies,
+/// and how many records it has (only whether it has any).
+inline AmdGpu::Buffer SpecializedBuffer(AmdGpu::Buffer sharp) {
+    sharp.base_address = 0;
+    sharp.num_records = sharp.num_records != 0 ? 1 : 0;
+    return sharp;
+}
+
+/// A T# less the same (see SpecializationSource); sized when the texture is bound once for
+/// every mip level.
+inline AmdGpu::Image SpecializedImage(AmdGpu::Image sharp, bool sized) {
+    sharp.base_address = sharp.base_address != 0 ? 1 : 0;
+    sharp.min_lod = 0;
+    sharp.width = 0;
+    sharp.pitch = 0;
+    if (!sized && static_cast<AmdGpu::ImageType>(sharp.type) != AmdGpu::ImageType::Color1D) {
+        sharp.height = 0;
+        sharp.base_level = 0;
+        sharp.last_level = 0;
+    }
+    return sharp;
+}
+
+/// With pinned, what a permutation imported from a shader list is matched on besides its
+/// specialization: all that the translation reads of the title's data, which the specialization
+/// does not all go by (the vertex inputs' V#s of any stage, a texture's format...), as far as
+/// the translation reads it; not the fetch shader's identity (the specialization compares its
+/// data), and the user data registers of a program that takes a GDS address from one.
 inline void CollectSpecializationSource(const Info& info, const RuntimeInfo& runtime_info,
-                                        SpecializationSource& out) {
+                                        SpecializationSource& out, bool pinned = false) {
     const auto add_buffer = [&out](AmdGpu::Buffer sharp) {
-        sharp.base_address = 0;
-        sharp.num_records = sharp.num_records != 0 ? 1 : 0;
+        sharp = SpecializedBuffer(sharp);
         std::array<u64, 2> words;
         std::memcpy(words.data(), &sharp, sizeof(words));
         out.insert(out.end(), words.begin(), words.end());
     };
     const auto add_image = [&out](AmdGpu::Image sharp, bool sized) {
-        sharp.base_address = sharp.base_address != 0 ? 1 : 0;
-        sharp.min_lod = 0;
-        sharp.width = 0;
-        sharp.pitch = 0;
-        if (!sized && static_cast<AmdGpu::ImageType>(sharp.type) != AmdGpu::ImageType::Color1D) {
-            sharp.height = 0;
-            sharp.base_level = 0;
-            sharp.last_level = 0;
-        }
+        sharp = SpecializedImage(sharp, sized);
         std::array<u64, 4> words;
         std::memcpy(words.data(), &sharp, sizeof(words));
         out.insert(out.end(), words.begin(), words.end());
@@ -298,11 +325,15 @@ inline void CollectSpecializationSource(const Info& info, const RuntimeInfo& run
     out.clear();
     if (info.has_fetch_shader) {
         const auto fetch = Gcn::FindFetchShader(info);
-        out.push_back(reinterpret_cast<u64>(fetch.data));
-        out.push_back(fetch.serial);
+        if (!pinned) {
+            out.push_back(reinterpret_cast<u64>(fetch.data));
+            out.push_back(fetch.serial);
+        }
         if (info.stage == Stage::Vertex) {
             out.push_back(u64{runtime_info.vs_info.step_rate_0} << 32 |
                           runtime_info.vs_info.step_rate_1);
+        }
+        if (info.stage == Stage::Vertex || pinned) {
             for (const auto& attrib : fetch.data->attributes) {
                 add_buffer(info.ReadUdReg<AmdGpu::Buffer>(attrib.sgpr_base, attrib.dword_offset));
             }
@@ -335,6 +366,13 @@ inline void CollectSpecializationSource(const Info& info, const RuntimeInfo& run
             const auto sharp = info.ReadUdSharp<std::array<u64, 2>>(desc.sharp_idx);
             out.push_back(sharp[0]);
             out.push_back(sharp[1]);
+        }
+    }
+    if (pinned && std::ranges::any_of(info.buffers, [](const auto& desc) {
+            return desc.buffer_type == BufferType::GdsBuffer;
+        })) {
+        for (size_t i = 0; i < NUM_USER_DATA_REGS && i < info.user_data.size(); ++i) {
+            out.push_back(info.user_data[i]);
         }
     }
 }
