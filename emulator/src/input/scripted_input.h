@@ -5,6 +5,8 @@
 
 #include <filesystem>
 
+#include "common/types.h"
+
 namespace Input {
 
 /// Replays controller input from a text file onto the first controller, for unattended test
@@ -27,6 +29,11 @@ namespace Input {
 /// "worn=0" / "worn=1" for the headset being taken off and put back on.
 /// Lines starting with '#' are ignored. Times count from when the script is started.
 void StartScriptedInput(const std::filesystem::path& script);
+
+/// The pad buttons a running script holds right now (Libraries::Pad::OrbisPadButtonDataOffset),
+/// 0 without one: what lets a test answer the window's message dialog, which only ImGui's own
+/// gamepad and mouse reach otherwise.
+u32 ScriptedButtons();
 
 /// The loudness a running script wants the microphone to hear right now, 0 for none. Also
 /// what a title takes for blowing hard while the player holds the buttons that stand for it

@@ -84,6 +84,18 @@ start powershell -File tools\test-run.ps1 -Name pub2 -Instance 2 -Seconds 300 -I
 
 Invitations: the two accounts must be friends. Set `SHADPS4_DBG_INVITE_AUTO=<seconds>` for both
 runs: the invitation dialog then picks the first friend and sends, and the invitee's prompt is
-accepted, that many seconds after they appear. Run `invite-host-slow.txt` for the host when both
+accepted, that many seconds after they appear; `SHADPS4_DBG_INVITE_TO=<online id>` makes the
+dialog pick that friend instead of the first. Run `invite-host-slow.txt` for the host when both
 instances start together (the guest must be in the main menu first) and `invite-guest.txt` for
 the guest.
+
+The headset presentations can be tested without one: `SHADPS4_DBG_INVITE_BANNER=1` shows the
+friend picker in place of the invitation dialog's window, `SHADPS4_DBG_MSG_BANNER=1` shows the
+game's message dialogs as the centred panel in place of their window; both are drawn on the PC
+window as well. Scripted pad input drives them: `up` / `down` (or `ly=`) move the picker's
+highlight, `cross` checks a friend or, on the last row, sends, `circle` closes; on a message
+`cross` is the first choice and `circle` the other. With `SHADPS4_DBG_INVITE_AUTO` the picker
+checks the friends named in `SHADPS4_DBG_INVITE_TO` (several, separated by commas; else the first
+one) and sends 1.5 s later. Scripted `cross` / `circle` also answer the window's message dialog,
+without the switch. `SHADPS4_DBG_INVITE_DUMP=<folder>` writes the headset's picture of the
+banner, the picker (at each change) and the message panel as PNG files there.

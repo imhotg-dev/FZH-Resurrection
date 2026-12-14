@@ -859,7 +859,12 @@ s32 sendRequest(s64 requestId, s32 partIndex, const void* pData, u64 dataSize, s
                                                      request->userContentType.c_str(), /*mode=*/0);
         }
 
-        NpHandler::GetInstance().OnTitleWebApiRequest(user_context->userId);
+        const std::string_view path =
+            std::string_view{request->userPath}.substr(0, request->userPath.find('?'));
+        const bool creates_session = request->userMethod == ORBIS_NP_WEBAPI_HTTP_METHOD_POST &&
+                                     request->userApiGroup == "sdk:sessionInvitation" &&
+                                     path == "/v1/sessions";
+        NpHandler::GetInstance().OnTitleWebApiRequest(user_context->userId, creates_session);
         const std::string bearer = NpHandler::GetInstance().GetBearerToken(user_context->userId);
         if (!bearer.empty()) {
             const std::string auth_value = "Bearer " + bearer;

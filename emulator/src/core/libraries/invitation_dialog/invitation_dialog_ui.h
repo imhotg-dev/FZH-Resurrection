@@ -12,6 +12,7 @@
 #include "core/libraries/np/np_handler/np_handler.h"
 #include "core/libraries/system/commondialog.h"
 #include "imgui/imgui_layer.h"
+#include "imgui/invitation_prompt_layer.h"
 
 namespace Libraries::InvitationDialog {
 
@@ -21,6 +22,8 @@ struct DialogState {
     s32 mode = ORBIS_INVITATION_DIALOG_MODE_INVALID;
     CommonDialog::Result result = CommonDialog::Result::OK;
     bool user_editable = false; // USERENABLE recipient list (user picks in UI)
+    // USERENABLE: how many recipients the title allows (userMaxCount / onlineIdsMaxCount).
+    u32 max_recipients = 0;
     std::vector<std::string> selected_npids;
     char friend_filter[64] = {};
     // RECV: the pending invitations stashed by NpHandler on arrival, plus the selected index
@@ -61,6 +64,11 @@ class InvitationDialogUi final : public ImGui::Layer {
     };
     std::shared_ptr<PendingAccept> pending_accept;
     std::shared_ptr<PendingSend> pending_send;
+    // With a headset on, the friends are offered on the invitation banner instead.
+    bool headset_picker{false};
+    std::shared_ptr<ImGui::InvitationPrompt::FriendOffer> offer;
+
+    void StartSend(std::vector<std::string> sent_npids);
 
 public:
     explicit InvitationDialogUi(CommonDialog::Status* status = nullptr,

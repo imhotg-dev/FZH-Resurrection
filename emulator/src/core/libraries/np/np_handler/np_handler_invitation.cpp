@@ -21,8 +21,11 @@ namespace {
 
 using json = nlohmann::json;
 
-// A title that never sends a WebAPI request still gets its fetched invitations, this late.
-constexpr auto kTitleOnlineFallback = std::chrono::seconds(90);
+// Invitations fetched at sign-in wait for the title to create its own session, which a title does
+// once its menus can take an invitation: before that, the prompt would be answered (or expire)
+// while the title is still booting. A title that never creates one gets them this long after its
+// first WebAPI request, or after sign-in if it sends none.
+constexpr auto kTitleOnlineFallback = std::chrono::seconds(180);
 
 struct WebApiSession {
     httplib::Client client;
@@ -358,12 +361,17 @@ void NpHandler::FetchPendingInvitations(s32 user_id, const std::string& own_npid
         return;
     }
 
-    const auto deadline = std::chrono::steady_clock::now() + kTitleOnlineFallback;
-    while (m_initialized && std::chrono::steady_clock::now() < deadline) {
+    const auto signed_in = std::chrono::steady_clock::now();
+    while (m_initialized) {
         {
             std::lock_guard lk(m_mutex_pending_invites);
             if (m_title_online.contains(user_id)) {
                 return;
+            }
+            const auto first = m_title_first_request.find(user_id);
+            const auto since = first != m_title_first_request.end() ? first->second : signed_in;
+            if (std::chrono::steady_clock::now() - since >= kTitleOnlineFallback) {
+                break;
             }
         }
         std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -396,11 +404,12 @@ void NpHandler::StashFetchedInvitation(s32 user_id, PendingInvitation inv) {
     }
 }
 
-void NpHandler::OnTitleWebApiRequest(s32 user_id) {
+void NpHandler::OnTitleWebApiRequest(s32 user_id, bool ready) {
     std::vector<PendingInvitation> raise;
     {
         std::lock_guard lk(m_mutex_pending_invites);
-        if (!m_title_online.insert(user_id).second) {
+        m_title_first_request.try_emplace(user_id, std::chrono::steady_clock::now());
+        if (!ready || !m_title_online.insert(user_id).second) {
             return;
         }
         const auto held = m_held_invites.find(user_id);

@@ -93,6 +93,14 @@ bool Focused() {
     return g_focused;
 }
 
+void Focus() {
+    std::scoped_lock lock{g_mutex};
+    if (!g_focused) {
+        g_focused = true;
+        LOG_INFO(ImGui, "Invitation, headset controllers: the banner is focused (A, B)");
+    }
+}
+
 void Unfocus() {
     std::scoped_lock lock{g_mutex};
     if (g_focused) {

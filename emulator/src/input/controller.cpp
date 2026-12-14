@@ -103,6 +103,16 @@ void GameController::ReadState(State* state, bool* isConnected, int* connectedCo
     *state = m_state;
 }
 
+OrbisPadButtonDataOffset GameController::HeldButtons() {
+    std::lock_guard lg(m_states_queue_mutex);
+    return m_state.buttonsState;
+}
+
+int GameController::HeldAxis(Input::Axis axis) {
+    std::lock_guard lg(m_states_queue_mutex);
+    return m_state.axes[std::to_underlying(axis)];
+}
+
 int GameController::ReadStates(State* states, int states_num, bool* isConnected,
                                int* connectedCount) {
     *isConnected = m_connected;

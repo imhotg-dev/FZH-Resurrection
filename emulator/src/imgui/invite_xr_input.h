@@ -28,6 +28,7 @@ u32 Update(u32 held);
 void Publish(bool answerable, bool recallable);
 Event Take();
 bool Focused();
+void Focus();
 void Unfocus();
 // The headset's controllers were read as the game's pad within the last second.
 bool Active();

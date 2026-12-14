@@ -150,9 +150,9 @@ public:
     // Drops the invitation from the stash and, in the background, marks the user's invitations
     // to that session used on the server, so they are not fetched again at the next sign-in.
     void DeclineSessionInvitation(s32 user_id, const std::string& invitation_id);
-    // The title sent a WebAPI request for this user: it is online, so invitations fetched at
-    // sign-in may now be shown.
-    void OnTitleWebApiRequest(s32 user_id);
+    // The title sent a WebAPI request for this user. Invitations fetched at sign-in are shown once
+    // it is `ready` for them, or once it has been online for a while.
+    void OnTitleWebApiRequest(s32 user_id, bool ready = true);
 
     // Game custom data (Game Custom Data Web API on shadNet), used by the GameCustomDataDialog.
     struct GameCustomDataToSend {
@@ -597,6 +597,7 @@ private:
     std::unordered_map<s32, std::vector<PendingInvitation>> m_pending_invites;
     std::unordered_map<s32, std::vector<PendingInvitation>> m_held_invites;
     std::unordered_set<s32> m_title_online;
+    std::unordered_map<s32, std::chrono::steady_clock::time_point> m_title_first_request;
     std::unordered_set<std::string> m_answered_invites;
 
     // State callbacks

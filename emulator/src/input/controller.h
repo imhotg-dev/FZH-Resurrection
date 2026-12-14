@@ -97,6 +97,10 @@ public:
     void DisconnectController();
 
     void ReadState(State* state, bool* isConnected, int* connectedCount);
+    /// The buttons held right now, as the game would read them.
+    Libraries::Pad::OrbisPadButtonDataOffset HeldButtons();
+    /// Where a stick or trigger stands right now, 0..255.
+    int HeldAxis(Input::Axis axis);
     int ReadStates(State* states, int states_num, bool* isConnected, int* connectedCount);
 
     void Button(Libraries::Pad::OrbisPadButtonDataOffset button, bool isPressed);

@@ -31,6 +31,7 @@ using Buttons = Libraries::Pad::OrbisPadButtonDataOffset;
 
 std::atomic<float> microphone_level{0.0f};
 std::atomic<bool> blowing{false};
+std::atomic<u32> scripted_buttons{0};
 
 struct Step {
     double start;
@@ -372,6 +373,7 @@ void Replay(std::vector<Step> steps, std::filesystem::path live_script) {
             }
         }
 
+        scripted_buttons.store(static_cast<u32>(buttons), std::memory_order_relaxed);
         // The analog triggers follow their digital buttons.
         axes[4] = True(buttons & Buttons::L2) ? 255 : 0;
         axes[5] = True(buttons & Buttons::R2) ? 255 : 0;
@@ -391,10 +393,15 @@ void Replay(std::vector<Step> steps, std::filesystem::path live_script) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     microphone_level.store(0.0f, std::memory_order_relaxed);
+    scripted_buttons.store(0, std::memory_order_relaxed);
     LOG_INFO(Input, "Scripted input finished");
 }
 
 } // namespace
+
+u32 ScriptedButtons() {
+    return scripted_buttons.load(std::memory_order_relaxed);
+}
 
 float ScriptedMicrophoneLevel() {
     // (0.36: a little above what ASTRO BOT takes for blowing as hard as can be.)

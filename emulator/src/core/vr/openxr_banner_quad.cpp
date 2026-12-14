@@ -21,6 +21,8 @@ namespace {
 using ImGui::InviteBanner::QuadHeight;
 using ImGui::InviteBanner::QuadWidth;
 
+// The rows of the invitation banner itself (its panel is 640 x 98 in a 960 wide picture).
+constexpr u32 BannerRows = 147;
 constexpr vk::DeviceSize StagingSize = vk::DeviceSize{QuadWidth} * QuadHeight * 4;
 
 float Env(const char* name, float fallback, float lo, float hi) {
@@ -37,6 +39,7 @@ struct Placement {
     float width_deg;
     float up_deg;
     float distance;
+    float centred_up_deg;
 };
 
 const Placement& Place() {
@@ -47,12 +50,13 @@ const Placement& Place() {
             .width_deg = Env("SHADPS4_XR_BANNER_WIDTH_DEG", 33.0f, 5.0f, 120.0f),
             .up_deg = Env("SHADPS4_XR_BANNER_UP_DEG", 10.0f, -60.0f, 60.0f),
             .distance = Env("SHADPS4_XR_BANNER_DISTANCE", 2.0f, 0.3f, 20.0f),
+            .centred_up_deg = Env("SHADPS4_XR_PANEL_UP_DEG", -4.0f, -60.0f, 60.0f),
         };
         LOG_INFO(Core_Vr,
-                 "Invitation banner in the headset: {}, {:.0f} degrees wide, {:.0f} degrees up, "
-                 "{:.2f} m away",
+                 "Invitation banner in the headset: {}, {:.0f} degrees wide, {:.0f} degrees up "
+                 "({:.0f} for the friend picker and the game's messages), {:.2f} m away",
                  p.enabled ? "on" : "off (SHADPS4_XR_BANNER=0)", p.width_deg, p.up_deg,
-                 p.distance);
+                 p.centred_up_deg, p.distance);
         return p;
     }();
     return placement;
@@ -91,7 +95,9 @@ const XrCompositionLayerBaseHeader* BannerQuad::Layer(XrSession session, XrSpace
     const auto started = std::chrono::steady_clock::now();
     u64 next_key = key;
     float lift = 0.0f;
-    if (!ImGui::InviteBanner::ComposeQuad(mapped, bgra, fresh, next_key, lift)) {
+    u32 rows = QuadHeight;
+    bool centred = false;
+    if (!ImGui::InviteBanner::ComposeQuad(mapped, bgra, fresh, next_key, lift, rows, centred)) {
         if (showing) {
             showing = false;
             LOG_INFO(Core_Vr,
@@ -124,16 +130,21 @@ const XrCompositionLayerBaseHeader* BannerQuad::Layer(XrSession session, XrSpace
                                       .count());
 
     const Placement& p = Place();
-    const float up = p.up_deg * 0.017453293f;
+    // A panel that waits for the player stands in front of the eyes; the banner announcing an
+    // invitation stays at the top, out of the way.
+    const float up = (centred ? p.centred_up_deg : p.up_deg) * 0.017453293f;
     const float width = 2.0f * p.distance * std::tan(p.width_deg * 0.017453293f / 2.0f);
-    const float height = width * QuadHeight / QuadWidth;
-    const float raise = lift * height;
+    // Only the rows the panel fills. At the top, a taller panel keeps the banner's top edge and
+    // grows downwards.
+    const float height = width * static_cast<float>(rows) / QuadWidth;
+    const float banner_height = width * static_cast<float>(BannerRows) / QuadWidth;
+    const float raise = lift * height - (centred ? 0.0f : (height - banner_height) / 2.0f);
     layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
     layer.space = view_space;
     layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
     layer.subImage.swapchain = swapchain;
     layer.subImage.imageRect = {{0, 0},
-                                {static_cast<int32_t>(QuadWidth), static_cast<int32_t>(QuadHeight)}};
+                                {static_cast<int32_t>(QuadWidth), static_cast<int32_t>(rows)}};
     layer.subImage.imageArrayIndex = 0;
     // Tilted up by `up` about the view's x axis, so that it faces the eyes; slid along its own
     // up direction.

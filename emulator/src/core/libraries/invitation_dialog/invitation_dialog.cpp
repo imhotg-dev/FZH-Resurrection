@@ -63,6 +63,8 @@ s32 PS4_SYSV_ABI sceInvitationDialogGetResultA(OrbisInvitationDialogResultA* res
         }
         result->sentUsers->count =
             (g_state.result == Libraries::CommonDialog::Result::OK) ? count : 0;
+        LOG_INFO(Lib_InvitationDialog, "GetResultA: result {}, {} sent user(s)",
+                 magic_enum::enum_name(g_state.result), result->sentUsers->count);
     }
     return static_cast<s32>(g_state.result);
 }
@@ -159,6 +161,8 @@ sceInvitationDialogOpenA(const OrbisInvitationDialogParamA* param) {
         // user picks them in the dialog via the searchable friend picker.
         if (send.addressParam.addressType == ORBIS_INVITATION_DIALOG_ADDRESS_TYPE_USERENABLE) {
             g_state.user_editable = true;
+            g_state.max_recipients =
+                send.addressParam.addressInfo.UserSelectEnableAddress.userMaxCount;
         } else if (send.addressParam.addressType ==
                    ORBIS_INVITATION_DIALOG_ADDRESS_TYPE_USERDISABLE) {
             const auto& addr = send.addressParam.addressInfo.UserSelectDisableAddress;
@@ -270,6 +274,8 @@ sceInvitationDialogOpen(const OrbisInvitationDialogParam* param) {
         // in the dialog via the searchable friend picker.
         if (send.addressParam.addressType == ORBIS_INVITATION_DIALOG_ADDRESS_TYPE_USERENABLE) {
             g_state.user_editable = true;
+            g_state.max_recipients =
+                send.addressParam.addressInfo.UserSelectEnableAddress.onlineIdsMaxCount;
         } else if (send.addressParam.addressType ==
                    ORBIS_INVITATION_DIALOG_ADDRESS_TYPE_USERDISABLE) {
             const auto& addr = send.addressParam.addressInfo.UserSelectDisableAddress;

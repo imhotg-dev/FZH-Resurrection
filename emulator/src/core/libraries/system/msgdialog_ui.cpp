@@ -1,13 +1,24 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <thread>
 #include <utility>
 
 #include <imgui.h>
+#include <magic_enum/magic_enum.hpp>
 #include "common/assert.h"
+#include "common/logging/log.h"
+#include "core/libraries/pad/pad.h"
 #include "imgui/imgui_std.h"
+#include "imgui/invitation_prompt_layer.h"
+#include "input/scripted_input.h"
 #include "msgdialog_ui.h"
+#ifdef ENABLE_OPENXR_HOST
+#include "core/vr/openxr_host.h"
+#endif
 
 using namespace ImGui;
 using namespace Libraries::CommonDialog;
@@ -33,6 +44,44 @@ struct {
     {0xFF},                // 9 TWO_BUTTONS
 };
 static_assert(std::size(user_button_texts) == static_cast<int>(ButtonType::TWO_BUTTONS) + 1);
+
+namespace {
+
+std::atomic<u64> g_next_banner_id{0};
+
+// The player cannot see the window's dialog in the headset: it is shown on the banner there.
+// SHADPS4_DBG_MSG_BANNER=1 does the same without one, for tests.
+bool BannerWanted() {
+    static const bool forced = [] {
+        const char* value = std::getenv("SHADPS4_DBG_MSG_BANNER");
+        return value != nullptr && value[0] == '1';
+    }();
+#ifdef ENABLE_OPENXR_HOST
+    if (Core::Vr::OpenXrHost::Instance().IsShowing()) {
+        return true;
+    }
+#endif
+    return forced;
+}
+
+struct UserButtons {
+    int count;
+    const char* text1;
+    const char* text2;
+};
+
+UserButtons UserButtonsOf(const MsgDialogState::UserState& user) {
+    if (user.type > ButtonType::TWO_BUTTONS) {
+        return {0, nullptr, nullptr};
+    }
+    auto [count, text1, text2] = user_button_texts[static_cast<u32>(user.type)];
+    if (count == 0xFF) {
+        return {2, user.btn_param1.c_str(), user.btn_param2.c_str()};
+    }
+    return {count, text1, text2};
+}
+
+} // namespace
 
 MsgDialogState::MsgDialogState(const OrbisParam& param) {
     this->mode = param.mode;
@@ -96,12 +145,8 @@ void MsgDialogUi::DrawUser() {
                          GetContentRegionAvail() - ImVec2{0.0f, 15.0f + BUTTON_SIZE.y});
     }
     ASSERT(button_type <= ButtonType::TWO_BUTTONS);
-    auto [count, text1, text2] = user_button_texts[static_cast<u32>(button_type)];
-    if (count == 0xFF) { // TWO_BUTTONS -> User defined message
-        count = 2;
-        text1 = btn_param1.c_str();
-        text2 = btn_param2.c_str();
-    }
+    const auto [count, text1, text2] =
+        UserButtonsOf(state->GetState<MsgDialogState::UserState>());
     const bool focus_first = button_type < ButtonType::YESNO_FOCUS_NO;
     SetCursorPos({
         ws.x / 2.0f - BUTTON_SIZE.x / 2.0f * static_cast<float>(count),
@@ -113,16 +158,7 @@ void MsgDialogUi::DrawUser() {
         if (count == 2) {
             PushID(2);
             if (Button(text2, BUTTON_SIZE)) {
-                switch (button_type) {
-                case ButtonType::OK_CANCEL:
-                case ButtonType::WAIT_CANCEL:
-                case ButtonType::OK_CANCEL_FOCUS_CANCEL:
-                    Finish(ButtonId::INVALID, Result::USER_CANCELED);
-                    break;
-                default:
-                    Finish(ButtonId::BUTTON2);
-                    break;
-                }
+                Choose(false);
             }
             if ((first_render || IsKeyPressed(ImGuiKey_GamepadFaceRight)) && !focus_first) {
                 SetItemCurrentNavFocus();
@@ -132,7 +168,7 @@ void MsgDialogUi::DrawUser() {
         }
         PushID(1);
         if (Button(text1, BUTTON_SIZE)) {
-            Finish(ButtonId::BUTTON1);
+            Choose(true);
         }
         if ((first_render || IsKeyPressed(ImGuiKey_GamepadFaceRight)) && focus_first) {
             SetItemCurrentNavFocus();
@@ -162,7 +198,7 @@ void MsgDialogUi::DrawProgressBar() {
     if (has_cancel) {
         SameLine();
         if (Button("Cancel", BUTTON_SIZE)) {
-            Finish(ButtonId::INVALID, Result::USER_CANCELED);
+            Choose(false);
         }
         if (first_render) {
             SetItemCurrentNavFocus();
@@ -184,11 +220,18 @@ struct {
 static_assert(std::size(system_message_texts) ==
               static_cast<int>(SystemMessageType::WARNING_PROFILE_PICTURE_AND_NAME_NOT_SHARED) + 1);
 
+static const char* SystemMessageText(SystemMessageType type) {
+    if (type > SystemMessageType::WARNING_PROFILE_PICTURE_AND_NAME_NOT_SHARED) {
+        return nullptr;
+    }
+    return system_message_texts[static_cast<u32>(type)].text;
+}
+
 void MsgDialogUi::DrawSystemMessage() {
     // TODO: Implement go to settings & user profile
     const auto& [msg_type] = state->GetState<MsgDialogState::SystemState>();
     ASSERT(msg_type <= SystemMessageType::WARNING_PROFILE_PICTURE_AND_NAME_NOT_SHARED);
-    auto [msg] = system_message_texts[static_cast<u32>(msg_type)];
+    const char* msg = SystemMessageText(msg_type);
     DrawCenteredText(msg);
     const auto ws = GetWindowSize();
     SetCursorPos({
@@ -196,10 +239,97 @@ void MsgDialogUi::DrawSystemMessage() {
         ws.y - 10.0f - BUTTON_SIZE.y,
     });
     if (Button("OK", BUTTON_SIZE)) {
-        Finish(ButtonId::OK);
+        Choose(true);
     }
     if (first_render) {
         SetItemCurrentNavFocus();
+    }
+}
+
+bool MsgDialogUi::Choose(bool first) {
+    switch (state->GetMode()) {
+    case MsgDialogMode::USER_MSG: {
+        const auto& user = state->GetState<MsgDialogState::UserState>();
+        const int count = UserButtonsOf(user).count;
+        if (first && count >= 1) {
+            Finish(ButtonId::BUTTON1);
+            return true;
+        }
+        if (first || count < 2) {
+            return false;
+        }
+        switch (user.type) {
+        case ButtonType::OK_CANCEL:
+        case ButtonType::WAIT_CANCEL:
+        case ButtonType::OK_CANCEL_FOCUS_CANCEL:
+            Finish(ButtonId::INVALID, Result::USER_CANCELED);
+            break;
+        default:
+            Finish(ButtonId::BUTTON2);
+            break;
+        }
+        return true;
+    }
+    case MsgDialogMode::PROGRESS_BAR:
+        if (!first && state->GetState<MsgDialogState::ProgressState>().type ==
+                          ProgressBarType::PERCENTAGE_CANCEL) {
+            Finish(ButtonId::INVALID, Result::USER_CANCELED);
+            return true;
+        }
+        return false;
+    case MsgDialogMode::SYSTEM_MSG:
+        if (first) {
+            Finish(ButtonId::OK);
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+void MsgDialogUi::DrawOnBanner() {
+    namespace Prompt = ImGui::InvitationPrompt;
+    ImGui::InviteBanner::Message message;
+    switch (state->GetMode()) {
+    case MsgDialogMode::USER_MSG: {
+        const auto& user = state->GetState<MsgDialogState::UserState>();
+        const auto [count, text1, text2] = UserButtonsOf(user);
+        message.text = user.msg;
+        if (count >= 1) {
+            message.accept_label = text1;
+        }
+        if (count >= 2) {
+            message.decline_label = text2;
+        }
+        break;
+    }
+    case MsgDialogMode::PROGRESS_BAR: {
+        const auto& progress = state->GetState<MsgDialogState::ProgressState>();
+        message.text = progress.msg;
+        message.progress = std::min(static_cast<float>(progress.progress) / 100.0f, 1.0f);
+        if (progress.type == ProgressBarType::PERCENTAGE_CANCEL) {
+            message.decline_label = "Cancel";
+        }
+        break;
+    }
+    case MsgDialogMode::SYSTEM_MSG: {
+        const char* text =
+            SystemMessageText(state->GetState<MsgDialogState::SystemState>().type);
+        message.text = text != nullptr ? text : "";
+        message.accept_label = "OK";
+        break;
+    }
+    }
+    Prompt::PresentMessage(banner_id, message);
+    switch (Prompt::TakeMessageAnswer(banner_id)) {
+    case ImGui::InviteBanner::Answer::Accept:
+        Choose(true);
+        break;
+    case ImGui::InviteBanner::Answer::Decline:
+        Choose(false);
+        break;
+    case ImGui::InviteBanner::Answer::None:
+        break;
     }
 }
 
@@ -207,6 +337,7 @@ MsgDialogUi::MsgDialogUi(MsgDialogState* state, Status* status, DialogResult* re
     : state(state), status(status), result(result) {
     if (status && *status == Status::RUNNING) {
         first_render = true;
+        banner_id = ++g_next_banner_id;
         AddLayer(this);
     }
 }
@@ -214,16 +345,21 @@ MsgDialogUi::~MsgDialogUi() {
     Finish(ButtonId::INVALID);
 }
 MsgDialogUi::MsgDialogUi(MsgDialogUi&& other) noexcept
-    : Layer(other), state(other.state), status(other.status), result(other.result) {
+    : Layer(other), state(other.state), status(other.status), result(other.result),
+      banner_id(other.banner_id), on_banner(other.on_banner), scripted_held(other.scripted_held) {
     other.state = nullptr;
     other.status = nullptr;
     other.result = nullptr;
+    other.banner_id = 0;
 }
 MsgDialogUi& MsgDialogUi::operator=(MsgDialogUi other) {
     using std::swap;
     swap(state, other.state);
     swap(status, other.status);
     swap(result, other.result);
+    swap(banner_id, other.banner_id);
+    swap(on_banner, other.on_banner);
+    swap(scripted_held, other.scripted_held);
     if (status && *status == Status::RUNNING) {
         first_render = true;
         AddLayer(this);
@@ -232,6 +368,14 @@ MsgDialogUi& MsgDialogUi::operator=(MsgDialogUi other) {
 }
 
 void MsgDialogUi::Finish(ButtonId buttonId, Result r) {
+    if (status && *status == Status::RUNNING) {
+        LOG_INFO(Lib_MsgDlg, "finished{}: buttonId {}, result {}",
+                 on_banner ? " on the banner" : "", static_cast<u32>(buttonId),
+                 magic_enum::enum_name(r));
+    }
+    if (banner_id != 0) {
+        ImGui::InvitationPrompt::EndMessage(banner_id);
+    }
     if (result) {
         result->result = r;
         result->buttonId = buttonId;
@@ -247,6 +391,25 @@ void MsgDialogUi::Finish(ButtonId buttonId, Result r) {
 
 void MsgDialogUi::Draw() {
     if (status == nullptr || *status != Status::RUNNING) {
+        return;
+    }
+    on_banner = on_banner || BannerWanted();
+    if (on_banner) {
+        DrawOnBanner();
+        first_render = false;
+        return;
+    }
+    // A test's scripted pad: Cross is the first choice, Circle the other one.
+    const u32 scripted = Input::ScriptedButtons();
+    const u32 pressed = first_render ? 0 : scripted & ~scripted_held;
+    scripted_held = scripted;
+    using Buttons = Libraries::Pad::OrbisPadButtonDataOffset;
+    if ((pressed & static_cast<u32>(Buttons::Cross)) != 0 && Choose(true)) {
+        LOG_INFO(Lib_MsgDlg, "answered by the scripted pad (Cross)");
+        return;
+    }
+    if ((pressed & static_cast<u32>(Buttons::Circle)) != 0 && Choose(false)) {
+        LOG_INFO(Lib_MsgDlg, "answered by the scripted pad (Circle)");
         return;
     }
     const auto& io = GetIO();

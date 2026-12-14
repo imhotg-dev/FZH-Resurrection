@@ -64,6 +64,30 @@ struct Strings {
     const char* joining_before = "Joining ";
     const char* joining_after = "...";
     const char* declined = "Invitation declined";
+    // A friend offered to the player who opened the game's invitation dialog with a headset on.
+    const char* offer_what = "Send an invitation?";
+    const char* offer_accept = "Invite";
+    const char* offer_decline = "Next";
+    const char* offer_accept_keys = "Cross";
+    const char* offer_decline_keys = "Circle";
+    const char* inviting_before = "Inviting ";
+    // A message dialog of the game; its text and choices are the game's.
+    const char* message_accept_keys = "Cross";
+    const char* message_decline_keys = "Circle";
+    // The friends to invite, picked in the headset.
+    const char* picker_title = "Invite friends";
+    const char* picker_count = "{} of {} selected";
+    const char* picker_full = "Limit reached: {} of {}";
+    const char* picker_none = "No friends to invite";
+    const char* picker_online = "Online";
+    const char* picker_offline = "Offline";
+    const char* picker_send = "Send invitations ({})";
+    const char* picker_select = "Select";
+    const char* picker_send_hint = "Send";
+    const char* picker_close = "Close";
+    const char* picker_move = "Move";
+    const char* picker_move_keys = "Up / Down";
+    const char* picker_xr_move_keys = "Stick";
 };
 constexpr Strings Text{};
 
@@ -118,6 +142,7 @@ public:
     virtual void Picture(Box r, float radius) = 0;
     virtual float Measure(float size, std::string_view text) = 0;
     virtual void Write(float x, float y, float size, bool bold, Rgba c, std::string_view text) = 0;
+    virtual void Line(float x0, float y0, float x1, float y1, float width, Rgba c) = 0;
 };
 
 struct Content {
@@ -126,18 +151,297 @@ struct Content {
     Answer result = Answer::None;
     bool focused = false;
     bool xr_hints = false;
+    Kind kind = Kind::Invitation;
+    Message message;
+    Picker picker;
 };
 
 struct Hits {
     Box accept{};
     Box decline{};
+    // The picker's friends in view, from Picker::top, and its Send row.
+    std::vector<Box> rows;
+    Box send{};
 };
+
+constexpr float PickerHeaderH = 48.0f;
+constexpr float PickerRowH = 40.0f;
+constexpr float PickerSendH = 46.0f;
+constexpr float PickerHintsH = 38.0f;
+
+std::size_t PickerVisible(const Picker& p) {
+    return std::clamp<std::size_t>(p.friends.size(), 1, PickerRows);
+}
+
+float PanelHeight(const Content& k) {
+    if (k.kind != Kind::Picker) {
+        return PanelH;
+    }
+    return PickerHeaderH + PickerRowH * static_cast<float>(PickerVisible(k.picker)) +
+           PickerSendH + PickerHintsH;
+}
+
+bool Centred(const Content& k) {
+    return k.kind == Kind::Message || k.kind == Kind::Picker;
+}
+
+u32 QuadRows(const Content& k) {
+    return std::min<u32>(QuadHeight, static_cast<u32>(std::ceil(PanelHeight(k) * QuadWidth / PanelW)));
+}
+
+void PopCodepoint(std::string& s) {
+    while (!s.empty() && (static_cast<u8>(s.back()) & 0xc0) == 0x80) {
+        s.pop_back();
+    }
+    if (!s.empty()) {
+        s.pop_back();
+    }
+}
+
+// Greedy, at the spaces and line breaks; a word wider than the line is cut where it fills it.
+std::vector<std::string> Wrap(Canvas& c, float size, std::string_view text, float width) {
+    std::vector<std::string> lines;
+    std::string line;
+    std::size_t i = 0;
+    while (i <= text.size()) {
+        std::size_t j = i;
+        while (j < text.size() && text[j] != ' ' && text[j] != '\n') {
+            ++j;
+        }
+        std::string word{text.substr(i, j - i)};
+        if (!word.empty()) {
+            const std::string joined = line.empty() ? word : line + " " + word;
+            if (c.Measure(size, joined) <= width) {
+                line = joined;
+            } else {
+                if (!line.empty()) {
+                    lines.push_back(std::move(line));
+                    line.clear();
+                }
+                while (word.size() > 1 && c.Measure(size, word) > width) {
+                    std::string head = word;
+                    while (head.size() > 1 && c.Measure(size, head) > width) {
+                        PopCodepoint(head);
+                    }
+                    if (head.empty()) {
+                        break;
+                    }
+                    lines.push_back(head);
+                    word.erase(0, head.size());
+                }
+                line = std::move(word);
+            }
+        }
+        if (j < text.size() && text[j] == '\n' && !line.empty()) {
+            lines.push_back(std::move(line));
+            line.clear();
+        }
+        i = j + 1;
+    }
+    if (!line.empty()) {
+        lines.push_back(std::move(line));
+    }
+    return lines;
+}
+
+void PaintMessage(Canvas& c, const Content& k, Hits& hits) {
+    const Message& m = k.message;
+    constexpr float key_size = 15.5f;
+    constexpr float chip_pad = 8.0f;
+    constexpr float chip_h = 26.0f;
+    constexpr float row_gap = 7.0f;
+    const float right = PanelW - PadX;
+    const char* accept_keys = k.xr_hints ? Text.xr_accept_keys_focused : Text.message_accept_keys;
+    const char* decline_keys =
+        k.xr_hints ? Text.xr_decline_keys_focused : Text.message_decline_keys;
+    const bool accept = !m.accept_label.empty();
+    const bool decline = !m.decline_label.empty();
+    const auto row_width = [&](const char* keys, const std::string& label) {
+        return c.Measure(key_size, keys) + 2 * chip_pad + 7.0f + c.Measure(key_size, label);
+    };
+    float keys_w = 0.0f;
+    if (accept) {
+        keys_w = std::max(keys_w, row_width(accept_keys, m.accept_label));
+    }
+    if (decline) {
+        keys_w = std::max(keys_w, row_width(decline_keys, m.decline_label));
+    }
+    const auto row = [&](float y, const char* keys, const std::string& label) {
+        const float label_w = c.Measure(key_size, label);
+        const float chip_w = c.Measure(key_size, keys) + 2 * chip_pad;
+        const float chip_x = right - label_w - 7.0f - chip_w;
+        c.Fill({chip_x, y, chip_w, chip_h}, 5.0f, ColKey);
+        c.Write(chip_x + chip_pad, y + (chip_h - key_size) / 2.0f, key_size, false, ColFg, keys);
+        c.Write(right - label_w, y + (chip_h - key_size) / 2.0f, key_size, false, ColDim, label);
+        return Box{right - keys_w, y, keys_w, chip_h};
+    };
+    const float body_top = 9.0f;
+    const float body_bottom = PanelH - BarH - 7.0f;
+    if (accept && decline) {
+        const float top = (body_top + body_bottom - (2 * chip_h + row_gap)) / 2.0f;
+        hits.accept = row(top, accept_keys, m.accept_label);
+        hits.decline = row(top + chip_h + row_gap, decline_keys, m.decline_label);
+    } else if (accept || decline) {
+        const float top = (body_top + body_bottom - chip_h) / 2.0f;
+        (accept ? hits.accept : hits.decline) = accept ? row(top, accept_keys, m.accept_label)
+                                                       : row(top, decline_keys, m.decline_label);
+    }
+
+    struct Fit {
+        float size;
+        std::size_t lines;
+    };
+    constexpr Fit fits[] = {{21.0f, 3}, {18.0f, 3}, {15.5f, 4}};
+    const float text_x = PadX + 4.0f;
+    const float max_w = (keys_w > 0.0f ? right - keys_w - 22.0f : right) - text_x;
+    float size = fits[0].size;
+    std::vector<std::string> lines;
+    for (const Fit& fit : fits) {
+        size = fit.size;
+        lines = Wrap(c, size, m.text, max_w);
+        if (lines.size() <= fit.lines) {
+            break;
+        }
+        if (&fit == &fits[std::size(fits) - 1]) {
+            lines.resize(fit.lines);
+            std::string& last = lines.back();
+            while (!last.empty() && c.Measure(size, last + "...") > max_w) {
+                PopCodepoint(last);
+            }
+            while (!last.empty() && last.back() == ' ') {
+                last.pop_back();
+            }
+            last += "...";
+        }
+    }
+    const float line_h = size * 1.22f;
+    float y = (body_top + body_bottom - line_h * static_cast<float>(lines.size())) / 2.0f +
+              (line_h - size) / 2.0f;
+    for (const std::string& line : lines) {
+        c.Write(text_x, y, size, false, ColFg, line);
+        y += line_h;
+    }
+}
+
+std::string Fitted(Canvas& c, float size, std::string text, float width) {
+    if (c.Measure(size, text) <= width) {
+        return text;
+    }
+    while (!text.empty() && c.Measure(size, text + "...") > width) {
+        PopCodepoint(text);
+    }
+    return text + "...";
+}
+
+void PaintPicker(Canvas& c, const Content& k, Hits& hits) {
+    const Picker& p = k.picker;
+    const float panel_h = PanelHeight(k);
+    const float right = PanelW - PadX;
+    std::size_t checked = 0;
+    for (const auto& f : p.friends) {
+        checked += f.checked ? 1 : 0;
+    }
+    const bool full = checked >= p.limit;
+
+    c.Write(PadX, 12.0f, 22.0f, true, ColFg, Text.picker_title);
+    const std::string count =
+        p.friends.empty() ? std::string{Text.picker_none}
+        : full ? fmt::format(fmt::runtime(Text.picker_full), checked, p.limit)
+               : fmt::format(fmt::runtime(Text.picker_count), checked, p.limit);
+    constexpr float small = 15.5f;
+    c.Write(right - c.Measure(small, count), 17.0f, small, false, full ? ColAccent : ColDim,
+            count);
+    c.Fill({PadX, PickerHeaderH - 6.0f, PanelW - 2 * PadX, 1.0f}, 0.0f, ColLine);
+
+    const std::size_t visible = PickerVisible(p);
+    for (std::size_t i = p.top; i < p.friends.size() && i < p.top + visible; ++i) {
+        const auto& f = p.friends[i];
+        const float y = PickerHeaderH + PickerRowH * static_cast<float>(i - p.top);
+        const Box row{PadX - 8.0f, y + 2.0f, PanelW - 2 * PadX + 16.0f, PickerRowH - 4.0f};
+        hits.rows.push_back(row);
+        if (p.highlight == i) {
+            c.Fill(row, 6.0f, Rgba{ColAccent.r, ColAccent.g, ColAccent.b, 0.20f});
+            c.Stroke(row, 6.0f, 1.5f, Rgba{ColAccent.r, ColAccent.g, ColAccent.b, 0.9f});
+        }
+        const bool selectable = f.checked || !full;
+        constexpr float box = 22.0f;
+        const Box check{PadX + 2.0f, y + (PickerRowH - box) / 2.0f, box, box};
+        if (f.checked) {
+            c.Fill(check, 4.0f, ColAccent);
+            c.Line(check.x + 5.0f, check.y + 11.5f, check.x + 9.5f, check.y + 16.0f, 2.8f, ColInk);
+            c.Line(check.x + 9.5f, check.y + 16.0f, check.x + 17.0f, check.y + 6.5f, 2.8f, ColInk);
+        } else {
+            c.Stroke(check, 4.0f, 1.5f, selectable ? ColDim : Rgba{ColDim.r, ColDim.g, ColDim.b, 0.35f});
+        }
+        constexpr float name_size = 21.0f;
+        const char* status = f.online ? Text.picker_online : Text.picker_offline;
+        const float status_w = c.Measure(small, status);
+        const float name_x = check.x + box + 14.0f;
+        const std::string name =
+            Fitted(c, name_size, f.online_id, right - status_w - 16.0f - name_x);
+        c.Write(name_x, y + (PickerRowH - name_size) / 2.0f - 1.0f, name_size, f.checked,
+                selectable ? ColFg : ColDim, name);
+        c.Write(right - status_w, y + (PickerRowH - small) / 2.0f, small, false,
+                f.online ? ColOk : ColDim, status);
+    }
+    if (p.friends.size() > visible) {
+        const float track_y = PickerHeaderH;
+        const float track_h = PickerRowH * static_cast<float>(visible);
+        const float thumb_h = track_h * static_cast<float>(visible) / p.friends.size();
+        const float thumb_y =
+            track_y + (track_h - thumb_h) * static_cast<float>(p.top) /
+                          static_cast<float>(p.friends.size() - visible);
+        c.Fill({PanelW - 7.0f, track_y, 3.0f, track_h}, 1.5f, ColKey);
+        c.Fill({PanelW - 7.0f, thumb_y, 3.0f, thumb_h}, 1.5f, ColDim);
+    }
+
+    const float send_y = PickerHeaderH + PickerRowH * static_cast<float>(visible) + 4.0f;
+    const Box send{PadX, send_y, PanelW - 2 * PadX, PickerSendH - 10.0f};
+    hits.send = send;
+    const bool can_send = checked > 0;
+    c.Fill(send, 7.0f, can_send ? Rgba{ColAccent.r, ColAccent.g, ColAccent.b, 0.9f} : ColKey);
+    if (p.highlight >= p.friends.size()) {
+        c.Stroke(send, 7.0f, 2.0f, ColFg);
+    }
+    constexpr float send_size = 20.0f;
+    const std::string send_text = fmt::format(fmt::runtime(Text.picker_send), checked);
+    c.Write(send.x + (send.w - c.Measure(send_size, send_text)) / 2.0f,
+            send.y + (send.h - send_size) / 2.0f - 1.0f, send_size, true,
+            can_send ? ColInk : ColDim, send_text);
+
+    constexpr float chip_pad = 8.0f;
+    constexpr float chip_h = 26.0f;
+    const float hints_y = panel_h - PickerHintsH + (PickerHintsH - chip_h) / 2.0f - 3.0f;
+    float x = PadX;
+    const auto hint = [&](const char* keys, const char* label) {
+        const float chip_w = c.Measure(small, keys) + 2 * chip_pad;
+        c.Fill({x, hints_y, chip_w, chip_h}, 5.0f, ColKey);
+        c.Write(x + chip_pad, hints_y + (chip_h - small) / 2.0f, small, false, ColFg, keys);
+        x += chip_w + 7.0f;
+        c.Write(x, hints_y + (chip_h - small) / 2.0f, small, false, ColDim, label);
+        x += c.Measure(small, label) + 22.0f;
+    };
+    const bool on_send = p.highlight >= p.friends.size();
+    hint(k.xr_hints ? Text.picker_xr_move_keys : Text.picker_move_keys, Text.picker_move);
+    hint(k.xr_hints ? Text.xr_accept_keys_focused : Text.message_accept_keys,
+         on_send ? Text.picker_send_hint : Text.picker_select);
+    hint(k.xr_hints ? Text.xr_decline_keys_focused : Text.message_decline_keys, Text.picker_close);
+}
 
 Hits PaintBody(Canvas& c, const Content& k) {
     Hits hits;
-    c.Fill({0, 0, PanelW, PanelH}, Radius, ColPanel);
-    c.Stroke({0, 0, PanelW, PanelH}, Radius, k.focused ? 1.5f : 1.0f,
+    const float panel_h = PanelHeight(k);
+    c.Fill({0, 0, PanelW, panel_h}, Radius, ColPanel);
+    c.Stroke({0, 0, PanelW, panel_h}, Radius, k.focused ? 1.5f : 1.0f,
              k.focused ? Rgba{ColAccent.r, ColAccent.g, ColAccent.b, 0.9f} : ColLine);
+    if (k.kind == Kind::Message) {
+        PaintMessage(c, k, hits);
+        return hits;
+    }
+    if (k.kind == Kind::Picker) {
+        PaintPicker(c, k, hits);
+        return hits;
+    }
 
     const Box tile{PadX, PadTop, AvatarSize, AvatarSize};
     if (c.HasPicture()) {
@@ -150,12 +454,14 @@ Hits PaintBody(Canvas& c, const Content& k) {
                 k.initials);
     }
 
+    const bool offer = k.kind == Kind::Offer;
     const float text_x = PadX + AvatarSize + 18.0f;
     if (k.result != Answer::None) {
         constexpr float size = 26.0f;
-        const std::string line = k.result == Answer::Accept
-                                     ? Text.joining_before + k.name + Text.joining_after
-                                     : std::string{Text.declined};
+        const std::string line =
+            k.result == Answer::Accept
+                ? (offer ? Text.inviting_before : Text.joining_before) + k.name + Text.joining_after
+                : std::string{Text.declined};
         c.Write(text_x, PadTop + (AvatarSize - size) / 2.0f, size, true,
                 k.result == Answer::Accept ? ColOk : ColNo, line);
         return hits;
@@ -170,14 +476,16 @@ Hits PaintBody(Canvas& c, const Content& k) {
     const auto row_width = [&](const char* keys, const char* label) {
         return c.Measure(key_size, keys) + 2 * chip_pad + 7.0f + c.Measure(key_size, label);
     };
-    const char* accept_keys = !k.xr_hints ? Text.accept_keys
+    const char* accept_keys = !k.xr_hints ? (offer ? Text.offer_accept_keys : Text.accept_keys)
                               : k.focused ? Text.xr_accept_keys_focused
                                           : Text.xr_accept_keys;
-    const char* decline_keys = !k.xr_hints ? Text.decline_keys
+    const char* decline_keys = !k.xr_hints ? (offer ? Text.offer_decline_keys : Text.decline_keys)
                                : k.focused ? Text.xr_decline_keys_focused
                                            : Text.xr_decline_keys;
-    const float keys_w = std::max(row_width(accept_keys, Text.accept),
-                                  row_width(decline_keys, Text.decline));
+    const char* accept_label = offer ? Text.offer_accept : Text.accept;
+    const char* decline_label = offer ? Text.offer_decline : Text.decline;
+    const float keys_w = std::max(row_width(accept_keys, accept_label),
+                                  row_width(decline_keys, decline_label));
     const auto row = [&](float y, const char* keys, const char* label) {
         const float label_w = c.Measure(key_size, label);
         const float chip_w = c.Measure(key_size, keys) + 2 * chip_pad;
@@ -187,8 +495,8 @@ Hits PaintBody(Canvas& c, const Content& k) {
         c.Write(right - label_w, y + (chip_h - key_size) / 2.0f, key_size, false, ColDim, label);
         return Box{right - keys_w, y, keys_w, chip_h};
     };
-    hits.accept = row(row_top, accept_keys, Text.accept);
-    hits.decline = row(row_top + chip_h + row_gap, decline_keys, Text.decline);
+    hits.accept = row(row_top, accept_keys, accept_label);
+    hits.decline = row(row_top + chip_h + row_gap, decline_keys, decline_label);
 
     constexpr float name_size = 30.0f;
     constexpr float what_size = 17.5f;
@@ -204,7 +512,8 @@ Hits PaintBody(Canvas& c, const Content& k) {
         name += "...";
     }
     c.Write(text_x, PadTop + 4.0f, name_size, true, ColFg, name);
-    c.Write(text_x, PadTop + 41.0f, what_size, false, ColDim, Text.invited);
+    c.Write(text_x, PadTop + 41.0f, what_size, false, ColDim,
+            offer ? Text.offer_what : Text.invited);
     return hits;
 }
 
@@ -259,7 +568,9 @@ bool Paused() {
 
 void Pause(Clock::time_point at) {
     g.paused_at = at;
-    LOG_INFO(ImGui, "Invitation banner: focused, the countdown stops");
+    if (g.content.kind == Kind::Invitation || g.content.kind == Kind::Offer) {
+        LOG_INFO(ImGui, "Invitation banner: focused, the countdown stops");
+    }
 }
 
 void Advance(Clock::time_point now) {
@@ -278,7 +589,8 @@ void Advance(Clock::time_point now) {
             if (g.content.focused) {
                 Pause(g.since);
             }
-        } else if (g.phase == Phase::Live && t >= VisibleSecs) {
+        } else if (g.phase == Phase::Live && g.content.kind != Kind::Message &&
+                   g.content.kind != Kind::Picker && t >= VisibleSecs) {
             g.out_bar = 0.0f;
             next(Phase::Out, VisibleSecs);
             LOG_INFO(ImGui, "Invitation banner: unanswered, leaving (still answerable by holding "
@@ -332,6 +644,15 @@ View ViewAt(Clock::time_point now) {
         break;
     }
     case Phase::Live: {
+        if (g.content.kind == Kind::Picker) {
+            break;
+        }
+        if (g.content.kind == Kind::Message) {
+            v.bar = g.content.message.progress < 0.0f
+                        ? -1.0f
+                        : std::clamp(g.content.message.progress, 0.0f, 1.0f);
+            break;
+        }
         const float shown = Paused() ? Seconds(g.since, g.paused_at) : t;
         v.bar = std::clamp(1.0f - shown / VisibleSecs, 0.0f, 1.0f);
         break;
@@ -616,6 +937,11 @@ public:
         }
     }
 
+    void Line(float x0, float y0, float x1, float y1, float width, Rgba c) override {
+        list->AddLine({origin.x + x0 * s, origin.y + y0 * s}, {origin.x + x1 * s, origin.y + y1 * s},
+                      Col(c), std::max(1.0f, width * s));
+    }
+
     ImVec2 Min(Box r) const {
         return {origin.x + r.x * s, origin.y + r.y * s};
     }
@@ -696,8 +1022,9 @@ float RoundedDistance(float px, float py, float x, float y, float w, float h, fl
 // Straight alpha, sRGB, floats; clipped to the panel's rounded outline as CSS overflow is.
 class PixelCanvas final : public Canvas {
 public:
-    PixelCanvas(float* pixels, int width, int height, const Avatar* avatar)
-        : px{pixels}, w{width}, h{height}, s{static_cast<float>(width) / PanelW}, avatar{avatar} {}
+    PixelCanvas(float* pixels, int width, int height, const Avatar* avatar, float panel_h = PanelH)
+        : px{pixels}, w{width}, h{height}, s{static_cast<float>(width) / PanelW}, avatar{avatar},
+          panel_h{panel_h} {}
 
     void Fill(Box r, float radius, Rgba c, Corners) override {
         Each(r, [&](int x, int y, float fx, float fy) {
@@ -805,6 +1132,20 @@ public:
         }
     }
 
+    void Line(float x0, float y0, float x1, float y1, float width, Rgba c) override {
+        const float ax = x0 * s, ay = y0 * s, bx = x1 * s, by = y1 * s;
+        const float half = width * s / 2.0f;
+        const Box bounds{std::min(x0, x1) - width, std::min(y0, y1) - width,
+                         std::abs(x1 - x0) + 2 * width, std::abs(y1 - y0) + 2 * width};
+        const float dx = bx - ax, dy = by - ay;
+        const float len2 = std::max(dx * dx + dy * dy, 1e-6f);
+        Each(bounds, [&](int x, int y, float fx, float fy) {
+            const float t = std::clamp(((fx - ax) * dx + (fy - ay) * dy) / len2, 0.0f, 1.0f);
+            const float ex = fx - (ax + t * dx), ey = fy - (ay + t * dy);
+            Blend(x, y, c, c.a * Coverage(std::sqrt(ex * ex + ey * ey) - half));
+        });
+    }
+
 private:
     template <typename F>
     void Each(Box r, F&& f) {
@@ -822,7 +1163,7 @@ private:
         return RoundedDistance(fx, fy, r.x * s, r.y * s, r.w * s, r.h * s, radius * s);
     }
     float Clip(float fx, float fy) const {
-        return Coverage(RoundedDistance(fx, fy, 0, 0, PanelW * s, PanelH * s, Radius * s));
+        return Coverage(RoundedDistance(fx, fy, 0, 0, PanelW * s, panel_h * s, Radius * s));
     }
     void Blend(int x, int y, Rgba c, float a) {
         if (x < 0 || y < 0 || x >= w || y >= h) {
@@ -846,6 +1187,7 @@ private:
     int h;
     float s;
     const Avatar* avatar;
+    float panel_h;
 };
 
 struct QuadCache {
@@ -883,7 +1225,8 @@ void StartBaseRender() {
         std::vector<float> base(std::size_t{QuadWidth} * QuadHeight * 4, 0.0f);
         const std::shared_ptr<Avatar> avatar = FindAvatar(online_id);
         const bool ready = avatar && avatar->status == Avatar::Status::Ready;
-        PixelCanvas canvas(base.data(), QuadWidth, QuadHeight, ready ? avatar.get() : nullptr);
+        PixelCanvas canvas(base.data(), QuadWidth, QuadHeight, ready ? avatar.get() : nullptr,
+                           PanelHeight(content));
         PaintBody(canvas, content);
         const float took =
             std::chrono::duration<float, std::milli>(Clock::now() - started).count();
@@ -924,7 +1267,7 @@ void Convert(u8* out, bool bgra, u32 row0, float opacity) {
     }
 }
 
-bool ComposeLocked(u8* pixels, bool bgra, bool fresh, u64& key, float& lift) {
+bool ComposeLocked(u8* pixels, bool bgra, bool fresh, u64& key, float& lift, u32& rows) {
     Advance(Clock::now());
     const View v = ViewAt(Clock::now());
     if (!v.visible) {
@@ -938,6 +1281,7 @@ bool ComposeLocked(u8* pixels, bool bgra, bool fresh, u64& key, float& lift) {
         return false;
     }
     lift = v.lift;
+    rows = QuadRows(g.content);
     const u64 opacity = static_cast<u64>(std::lround(v.opacity * 255.0f));
     const u64 bar = v.bar < 0.0f ? 0xffff : static_cast<u64>(std::lround(v.bar * QuadWidth));
     const u64 want = (u64{g_quad.version} << 32) | (opacity << 16) | bar;
@@ -968,10 +1312,11 @@ bool DumpQuad(const char* what, u32 show) {
     std::vector<u8> pixels(std::size_t{QuadWidth} * QuadHeight * 4);
     u64 key = 0;
     float lift = 0.0f;
+    u32 rows = 0;
     const auto started = Clock::now();
     {
         std::scoped_lock lock{g_mutex};
-        if (!ComposeLocked(pixels.data(), false, true, key, lift)) {
+        if (!ComposeLocked(pixels.data(), false, true, key, lift, rows)) {
             return false;
         }
         if (g_quad.version != g.version) {
@@ -982,9 +1327,9 @@ bool DumpQuad(const char* what, u32 show) {
              std::chrono::duration<float, std::milli>(Clock::now() - started).count());
     // PNG rows, each led by filter type 0.
     std::vector<u8> raw;
-    raw.reserve(std::size_t{QuadWidth * 3 + 1} * QuadHeight);
+    raw.reserve(std::size_t{QuadWidth * 3 + 1} * rows);
     constexpr u8 backdrop[3] = {40, 52, 64};
-    for (u32 y = 0; y < QuadHeight; ++y) {
+    for (u32 y = 0; y < rows; ++y) {
         raw.push_back(0);
         for (u32 x = 0; x < QuadWidth; ++x) {
             const u8* p = &pixels[(std::size_t{y} * QuadWidth + x) * 4];
@@ -1016,7 +1361,7 @@ bool DumpQuad(const char* what, u32 show) {
                                     static_cast<uInt>(png.size() - start))));
     };
     const std::vector<u8> header{0, 0, static_cast<u8>(QuadWidth >> 8), static_cast<u8>(QuadWidth & 0xff),
-                                 0, 0, static_cast<u8>(QuadHeight >> 8), static_cast<u8>(QuadHeight & 0xff),
+                                 0, 0, static_cast<u8>(rows >> 8), static_cast<u8>(rows & 0xff),
                                  8, 2, 0, 0, 0};
     chunk("IHDR", header);
     chunk("IDAT", packed);
@@ -1030,7 +1375,7 @@ bool DumpQuad(const char* what, u32 show) {
 
 } // namespace
 
-void Show(const std::string& key, const std::string& online_id, bool announce) {
+void Show(const std::string& key, const std::string& online_id, bool announce, Kind kind) {
     // Before any headset picture is drawn on another thread, which reads the font unlocked.
     CaptureFont();
     {
@@ -1044,7 +1389,7 @@ void Show(const std::string& key, const std::string& online_id, bool announce) {
         g.since = now;
         g.key = key;
         g.online_id = online_id;
-        g.content = {.xr_hints = g.content.xr_hints};
+        g.content = {.xr_hints = g.content.xr_hints, .kind = kind};
         for (const char ch : online_id) {
             g.content.name += static_cast<char>(std::toupper(static_cast<u8>(ch)));
         }
@@ -1056,12 +1401,74 @@ void Show(const std::string& key, const std::string& online_id, bool announce) {
         ++g.version;
         ++g.shows;
     }
-    LOG_INFO(ImGui, "Invitation banner: {} invited you{}", online_id,
-             announce ? "" : " (brought back)");
+    if (kind == Kind::Offer) {
+        LOG_INFO(ImGui, "Invitation banner: offers to invite {}", online_id);
+    } else {
+        LOG_INFO(ImGui, "Invitation banner: {} invited you{}", online_id,
+                 announce ? "" : " (brought back)");
+    }
     RequestAvatar(online_id);
     if (announce) {
         PlayChime();
     }
+}
+
+void ShowMessage(const std::string& key, const Message& message) {
+    CaptureFont();
+    {
+        std::scoped_lock lock{g_mutex};
+        Advance(Clock::now());
+        g.phase = Phase::In;
+        g.since = Clock::now();
+        g.key = key;
+        g.online_id.clear();
+        g.content = {.xr_hints = g.content.xr_hints, .kind = Kind::Message, .message = message};
+        g.out_bar = -1.0f;
+        g.paused_at = {};
+        ++g.version;
+        ++g.shows;
+    }
+    LOG_INFO(ImGui, "Message banner: shows '{}' ({}{}{})", message.text,
+             message.accept_label.empty() ? std::string{} : "A: " + message.accept_label,
+             !message.accept_label.empty() && !message.decline_label.empty() ? ", " : "",
+             message.decline_label.empty() ? std::string{} : "B: " + message.decline_label);
+}
+
+void ShowPicker(const std::string& key, const Picker& picker) {
+    CaptureFont();
+    {
+        std::scoped_lock lock{g_mutex};
+        Advance(Clock::now());
+        g.phase = Phase::In;
+        g.since = Clock::now();
+        g.key = key;
+        g.online_id.clear();
+        g.content = {.xr_hints = g.content.xr_hints, .kind = Kind::Picker, .picker = picker};
+        g.out_bar = -1.0f;
+        g.paused_at = {};
+        ++g.version;
+        ++g.shows;
+    }
+    LOG_INFO(ImGui, "Invitation picker: shows {} friend(s), up to {} to invite",
+             picker.friends.size(), picker.limit);
+}
+
+void UpdatePicker(const Picker& picker) {
+    std::scoped_lock lock{g_mutex};
+    if (g.content.kind != Kind::Picker || g.content.picker == picker) {
+        return;
+    }
+    g.content.picker = picker;
+    ++g.version;
+}
+
+void UpdateMessage(const Message& message) {
+    std::scoped_lock lock{g_mutex};
+    if (g.content.kind != Kind::Message || g.content.message == message) {
+        return;
+    }
+    g.content.message = message;
+    ++g.version;
 }
 
 void ShowResult(Answer answer) {
@@ -1128,12 +1535,17 @@ bool IsActive() {
     return g.phase != Phase::Hidden;
 }
 
-bool ComposeQuad(u8* pixels, bool bgra, bool fresh, u64& key, float& lift) {
+bool ComposeQuad(u8* pixels, bool bgra, bool fresh, u64& key, float& lift, u32& rows,
+                 bool& centred) {
     std::scoped_lock lock{g_mutex};
-    return ComposeLocked(pixels, bgra, fresh, key, lift);
+    centred = Centred(g.content);
+    return ComposeLocked(pixels, bgra, fresh, key, lift, rows);
 }
 
-Answer DrawDesktop() {
+Answer DrawDesktop(int* row) {
+    if (row != nullptr) {
+        *row = -1;
+    }
     CaptureFont();
     View v;
     Content content;
@@ -1168,8 +1580,9 @@ Answer DrawDesktop() {
 
     const ImGuiIO& io = ImGui::GetIO();
     const float s = io.DisplaySize.x / 1920.0f;
-    const ImVec2 size{PanelW * s, PanelH * s};
-    const ImVec2 pos{(io.DisplaySize.x - size.x) / 2.0f, 20.0f * s - v.lift * size.y};
+    const ImVec2 size{PanelW * s, PanelHeight(content) * s};
+    const float top = Centred(content) ? (io.DisplaySize.y - size.y) / 2.0f : 20.0f * s;
+    const ImVec2 pos{(io.DisplaySize.x - size.x) / 2.0f, top - v.lift * size.y};
 
     ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
@@ -1188,6 +1601,9 @@ Answer DrawDesktop() {
         }
         if (content.result == Answer::None && (phase == Phase::In || phase == Phase::Live)) {
             const auto button = [&](const char* id, Box r) {
+                if (r.w <= 0.0f || r.h <= 0.0f) {
+                    return false;
+                }
                 ImGui::SetCursorScreenPos(canvas.Min(r));
                 const ImVec2 max = canvas.Max(r);
                 const ImVec2 min = canvas.Min(r);
@@ -1199,6 +1615,16 @@ Answer DrawDesktop() {
             if (button("##invite_decline", hits.decline)) {
                 clicked = Answer::Decline;
             }
+            for (std::size_t i = 0; i < hits.rows.size(); ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                if (button("##picker_row", hits.rows[i]) && row != nullptr) {
+                    *row = static_cast<int>(content.picker.top + i);
+                }
+                ImGui::PopID();
+            }
+            if (button("##picker_send", hits.send) && row != nullptr) {
+                *row = static_cast<int>(content.picker.friends.size());
+            }
         }
     }
     ImGui::End();
@@ -1208,7 +1634,15 @@ Answer DrawDesktop() {
         static u32 dumped_live = 0;
         static u32 dumped_result = 0;
         static u32 dumped_out = 0;
-        if (phase == Phase::Live && in_phase >= 2.0f && dumped_live != show) {
+        static Picker dumped_picker;
+        static u32 picker_dumps = 0;
+        if (content.kind == Kind::Picker && phase == Phase::Live && in_phase >= 0.5f &&
+            !(content.picker == dumped_picker)) {
+            if (DumpQuad(fmt::format("picker{}", picker_dumps + 1).c_str(), show)) {
+                dumped_picker = content.picker;
+                ++picker_dumps;
+            }
+        } else if (phase == Phase::Live && in_phase >= 2.0f && dumped_live != show) {
             dumped_live = DumpQuad("live", show) ? show : dumped_live;
         } else if (phase == Phase::Result && in_phase >= 0.5f && dumped_result != show) {
             dumped_result = DumpQuad("result", show) ? show : dumped_result;

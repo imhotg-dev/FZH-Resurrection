@@ -156,10 +156,19 @@ class MsgDialogUi final : public ImGui::Layer {
     MsgDialogState* state{};
     CommonDialog::Status* status{};
     DialogResult* result{};
+    // Names the dialog on the banner, which shows it while the headset shows the game
+    // (ImGui::InvitationPrompt::PresentMessage).
+    u64 banner_id{};
+    bool on_banner{false};
+    u32 scripted_held{};
 
     void DrawUser();
     void DrawProgressBar();
     void DrawSystemMessage();
+    void DrawOnBanner();
+    // The first choice (OK, Yes, the first of two) or the other one (No, Cancel, the second):
+    // finishes the dialog as its button does. False where the dialog has no such choice.
+    bool Choose(bool first);
 
 public:
     explicit MsgDialogUi(MsgDialogState* state = nullptr, CommonDialog::Status* status = nullptr,

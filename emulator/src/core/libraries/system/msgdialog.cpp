@@ -21,12 +21,14 @@ static auto g_status = Status::NONE;
 static MsgDialogState g_state{};
 static DialogResult g_result{};
 static MsgDialogUi g_msg_dialog_ui;
+static bool g_result_logged = false;
 
 Error PS4_SYSV_ABI sceMsgDialogClose() {
     LOG_DEBUG(Lib_MsgDlg, "called");
     if (g_status != Status::RUNNING) {
         return Error::NOT_RUNNING;
     }
+    LOG_INFO(Lib_MsgDlg, "closed by the game");
     g_msg_dialog_ui.Finish(ButtonId::INVALID);
     return Error::OK;
 }
@@ -40,6 +42,11 @@ Error PS4_SYSV_ABI sceMsgDialogGetResult(DialogResult* result) {
         return Error::ARG_NULL;
     }
     *result = g_result;
+    if (!g_result_logged) {
+        g_result_logged = true;
+        LOG_INFO(Lib_MsgDlg, "the game reads buttonId {}, result {}",
+                 static_cast<u32>(g_result.buttonId), magic_enum::enum_name(g_result.result));
+    }
     return Error::OK;
 }
 
@@ -78,7 +85,19 @@ Error PS4_SYSV_ABI sceMsgDialogOpen(const OrbisParam* param) {
     ASSERT(param->size == sizeof(OrbisParam));
     ASSERT(param->baseParam.size == sizeof(CommonDialog::BaseParam));
     g_result = {};
+    g_result_logged = false;
     g_state = MsgDialogState{*param};
+    if (param->mode == MsgDialogMode::USER_MSG) {
+        const auto& user = g_state.GetState<MsgDialogState::UserState>();
+        LOG_INFO(Lib_MsgDlg, "user message ({}): '{}'", magic_enum::enum_name(user.type), user.msg);
+    } else if (param->mode == MsgDialogMode::PROGRESS_BAR) {
+        const auto& progress = g_state.GetState<MsgDialogState::ProgressState>();
+        LOG_INFO(Lib_MsgDlg, "progress bar ({}): '{}'", magic_enum::enum_name(progress.type),
+                 progress.msg);
+    } else if (param->mode == MsgDialogMode::SYSTEM_MSG) {
+        LOG_INFO(Lib_MsgDlg, "system message {}",
+                 magic_enum::enum_name(g_state.GetState<MsgDialogState::SystemState>().type));
+    }
     g_status = Status::RUNNING;
     g_msg_dialog_ui = MsgDialogUi(&g_state, &g_status, &g_result);
     return Error::OK;
@@ -141,6 +160,7 @@ Error PS4_SYSV_ABI sceMsgDialogTerminate() {
     }
     g_status = Status::NONE;
     CommonDialog::g_isUsed = false;
+    LOG_INFO(Lib_MsgDlg, "terminated");
     return Error::OK;
 }
 

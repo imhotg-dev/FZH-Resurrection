@@ -19,6 +19,9 @@
 #include "core/libraries/np/np_web_api/np_web_api.h"
 #include "core/libraries/system/commondialog.h"
 #include "imgui/imgui_std.h"
+#ifdef ENABLE_OPENXR_HOST
+#include "core/vr/openxr_host.h"
+#endif
 
 static constexpr ImVec2 BUTTON_SIZE{130.0f, 30.0f};
 
@@ -38,6 +41,21 @@ float DbgInviteAutoDelay() {
     return delay;
 }
 double g_opened_at = 0.0;
+
+// The player cannot see this dialog in the headset: the banner offers the friends there.
+// SHADPS4_DBG_INVITE_BANNER=1 does the same without one, for tests.
+bool HeadsetPicker() {
+    static const bool forced = [] {
+        const char* value = std::getenv("SHADPS4_DBG_INVITE_BANNER");
+        return value != nullptr && value[0] == '1';
+    }();
+#ifdef ENABLE_OPENXR_HOST
+    if (Core::Vr::OpenXrHost::Instance().IsShowing()) {
+        return true;
+    }
+#endif
+    return forced;
+}
 } // namespace
 
 InvitationDialogUi::InvitationDialogUi(Status* status, DialogState* state)
@@ -54,7 +72,8 @@ InvitationDialogUi::~InvitationDialogUi() {
 
 InvitationDialogUi::InvitationDialogUi(InvitationDialogUi&& other) noexcept
     : Layer(other), first_render(other.first_render), status(other.status), state(other.state),
-      pending_accept(std::move(other.pending_accept)), pending_send(std::move(other.pending_send)) {
+      pending_accept(std::move(other.pending_accept)), pending_send(std::move(other.pending_send)),
+      headset_picker(other.headset_picker), offer(std::move(other.offer)) {
     other.status = nullptr;
     other.state = nullptr;
 }
@@ -65,6 +84,8 @@ InvitationDialogUi& InvitationDialogUi::operator=(InvitationDialogUi&& other) no
     state = other.state;
     pending_accept = std::move(other.pending_accept);
     pending_send = std::move(other.pending_send);
+    headset_picker = other.headset_picker;
+    offer = std::move(other.offer);
     other.status = nullptr;
     other.state = nullptr;
     if (status && *status == Status::RUNNING) {
@@ -75,6 +96,10 @@ InvitationDialogUi& InvitationDialogUi::operator=(InvitationDialogUi&& other) no
 }
 
 void InvitationDialogUi::Finish(Result result) {
+    if (offer) {
+        ImGui::InvitationPrompt::WithdrawOffer(offer);
+        offer.reset();
+    }
     if (state) {
         state->result = result;
     }
@@ -83,6 +108,28 @@ void InvitationDialogUi::Finish(Result result) {
     }
     status = nullptr;
     RemoveLayer(this);
+}
+
+// USERENABLE: the npids the user picked. USERDISABLE: the app-fixed list resolved at Open, online
+// IDs (non-A) or account IDs (A); only one is set.
+void InvitationDialogUi::StartSend(std::vector<std::string> sent_npids) {
+    std::vector<std::string> to = sent_npids;
+    for (const auto id : state->account_ids) {
+        to.push_back(std::to_string(id));
+    }
+    auto pending = std::make_shared<PendingSend>();
+    pending->sent_npids = std::move(sent_npids);
+    pending->sent_account_ids = state->account_ids;
+    pending_send = pending;
+    const s32 uid = static_cast<s32>(state->user_id);
+    const std::string session_id = state->session_id;
+    const std::string message = state->message;
+    std::thread([pending, uid, session_id, to, message]() {
+        const bool ok = Libraries::Np::NpHandler::GetInstance().SendSessionInvitation(
+            uid, session_id, to, message);
+        pending->success.store(ok, std::memory_order_release);
+        pending->done.store(true, std::memory_order_release);
+    }).detach();
 }
 
 void InvitationDialogUi::Draw() {
@@ -127,6 +174,50 @@ void InvitationDialogUi::Draw() {
     }
     if (first_render) {
         g_opened_at = GetTime();
+        headset_picker = state->mode == ORBIS_INVITATION_DIALOG_MODE_SEND &&
+                         state->user_editable && HeadsetPicker();
+    }
+    if (headset_picker) {
+        using Outcome = ImGui::InvitationPrompt::FriendOffer::Outcome;
+        first_render = false;
+        if (!offer && !pending_send) {
+            const auto friends = Libraries::Np::NpHandler::GetInstance()
+                                     .GetFriendList(static_cast<s32>(state->user_id))
+                                     .friends;
+            std::vector<ImGui::InvitationPrompt::OfferedFriend> offered;
+            for (const bool online : {true, false}) {
+                for (const auto& f : friends) {
+                    if (f.online == online) {
+                        offered.push_back({f.npid, f.online});
+                    }
+                }
+            }
+            if (offered.empty()) {
+                LOG_INFO(Lib_InvitationDialog, "no friends to offer on the banner");
+                Finish(Result::USER_CANCELED);
+                return;
+            }
+            // The title's limit; none given, the most a result can report.
+            const std::size_t limit =
+                state->max_recipients == 0
+                    ? std::size_t{ORBIS_INVITATION_DIALOG_ADDRESS_USER_LIST_MAX_SIZE}
+                    : std::min<std::size_t>(state->max_recipients,
+                                            ORBIS_INVITATION_DIALOG_ADDRESS_USER_LIST_MAX_SIZE);
+            offer = std::make_shared<ImGui::InvitationPrompt::FriendOffer>();
+            ImGui::InvitationPrompt::OfferFriends(std::move(offered), limit, offer);
+        }
+        if (offer) {
+            const Outcome outcome = offer->outcome.load(std::memory_order_acquire);
+            if (outcome == Outcome::Cancelled) {
+                offer.reset();
+                Finish(Result::USER_CANCELED);
+            } else if (outcome == Outcome::Chosen) {
+                std::vector<std::string> chosen = offer->chosen;
+                offer.reset();
+                StartSend(std::move(chosen));
+            }
+        }
+        return;
     }
     const bool auto_press =
         DbgInviteAutoDelay() >= 0.0f && GetTime() - g_opened_at >= DbgInviteAutoDelay();
@@ -163,7 +254,15 @@ void InvitationDialogUi::Draw() {
                 auto& np = Libraries::Np::NpHandler::GetInstance();
                 const auto friend_list = np.GetFriendList(static_cast<s32>(state->user_id));
                 if (auto_press && state->selected_npids.empty() && !friend_list.friends.empty()) {
-                    state->selected_npids.push_back(friend_list.friends.front().npid);
+                    // SHADPS4_DBG_INVITE_TO=<online id> picks that friend instead of the first.
+                    const char* to = std::getenv("SHADPS4_DBG_INVITE_TO");
+                    std::string pick = friend_list.friends.front().npid;
+                    for (const auto& f : friend_list.friends) {
+                        if (to != nullptr && f.npid == to) {
+                            pick = f.npid;
+                        }
+                    }
+                    state->selected_npids.push_back(pick);
                 }
                 if (friend_list.friends.empty()) {
                     TextDisabled("No friends available. Add friends from the friends overlay.");
@@ -246,14 +345,10 @@ void InvitationDialogUi::Draw() {
             BeginDisabled(no_recipients || busy);
             if (Button(busy ? "Sending..." : "Send", BUTTON_SIZE) ||
                 (auto_press && !no_recipients && !busy)) {
-                // USERENABLE: send the npids the user picked. USERDISABLE: send the app-fixed
-                // list resolved at Open -- online IDs (non-A) or account IDs (A); only one is set.
-                // Resolve recipients: online IDs (picker or non-A fixed list) and/or account IDs
-                // (A fixed list). Only one form is populated per dialog.
-                std::vector<std::string> sent_npids;
                 if (state->user_editable) {
-                    sent_npids = state->selected_npids;
+                    StartSend(state->selected_npids);
                 } else {
+                    std::vector<std::string> sent_npids;
                     for (const auto& oid : state->online_ids) {
                         size_t n = 0;
                         while (n < sizeof(oid.data) && oid.data[n] != '\0') {
@@ -261,24 +356,8 @@ void InvitationDialogUi::Draw() {
                         }
                         sent_npids.emplace_back(oid.data, n);
                     }
+                    StartSend(std::move(sent_npids));
                 }
-                std::vector<std::string> to = sent_npids;
-                for (const auto id : state->account_ids) {
-                    to.push_back(std::to_string(id));
-                }
-                auto pending = std::make_shared<PendingSend>();
-                pending->sent_npids = sent_npids;
-                pending->sent_account_ids = state->account_ids;
-                pending_send = pending;
-                const s32 uid = static_cast<s32>(state->user_id);
-                const std::string session_id = state->session_id;
-                const std::string message = state->message;
-                std::thread([pending, uid, session_id, to, message]() {
-                    const bool ok = Libraries::Np::NpHandler::GetInstance().SendSessionInvitation(
-                        uid, session_id, to, message);
-                    pending->success.store(ok, std::memory_order_release);
-                    pending->done.store(true, std::memory_order_release);
-                }).detach();
             }
             EndDisabled();
             if (first_render) {
