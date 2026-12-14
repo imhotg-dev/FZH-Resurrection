@@ -425,7 +425,7 @@ mod tests {
     fn data_folder(name: &str) -> (std::path::PathBuf, Layout) {
         let dir = std::env::temp_dir().join(format!("fzh-report-{name}-{}", std::process::id()));
         let none = std::path::PathBuf::from("missing");
-        let layout = Layout { data: dir.clone(), emulator: none.clone(), patches: none.clone(), licences: none.clone(), warmup_script: none };
+        let layout = Layout { data: dir.clone(), emulator: none.clone(), patches: none.clone(), licences: none.clone(), warmup_script: none.clone(), shader_list: none };
         std::fs::create_dir_all(layout.user_dir().join("log")).unwrap();
         std::fs::create_dir_all(layout.logs_dir()).unwrap();
         (dir, layout)

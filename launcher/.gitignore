@@ -1,2 +1,4 @@
 node_modules
 dist
+# The shader list a release ships (docs/releasing.md): made from a recorded cache, not kept here
+/shaders/

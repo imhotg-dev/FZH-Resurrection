@@ -16,7 +16,7 @@ import { esc, updateProgress } from "./ui/components";
 import { bindEvents, initialScreen } from "./ui/events";
 import { initTips } from "./ui/tips";
 import { ask, cancelAction, refresh, render, renderLog, setWizardRenderer, toast } from "./ui/overlay";
-import { CACHE, CHECK, DP, F, HW, PR, S, SAVED, UPD, app, applyFiles, applySession, log, logMsg, needsInstall, setBackend } from "./ui/state";
+import { CACHE, CHECK, DP, F, HW, PR, S, SAVED, SP, UPD, app, applyFiles, applySession, log, logMsg, needsInstall, setBackend, shadersBusy } from "./ui/state";
 import { wizard } from "./ui/wizard";
 
 /** In a plain browser the folder picker is a dialog listing the simulated disk's folders. */
@@ -64,6 +64,15 @@ async function subscribe(backend: Backend): Promise<void> {
       render();
       if (was === "warming" && c.status !== "warming") toast(t("toast.warmupEnded"));
     }),
+    backend.on("shader-pack", (s) => {
+      const busy = shadersBusy();
+      Object.assign(SP, s);
+      refresh();
+      if (!busy || shadersBusy()) return;
+      // While the game is being prepared its own toast follows.
+      if (s.status === "ready" && F.prep !== 1) toast(t("toast.shadersReady"));
+      else if (s.status === "failed" && s.reason) toast(t(s.blocksPlay ? "toast.shadersFailed" : "toast.shadersSkipped", { reason: s.reason }), true);
+    }),
     backend.on("friends", (f) => {
       const known = new Set(app.friends.incoming);
       const fresh = f.incoming.filter((id) => !known.has(id));
@@ -104,13 +113,14 @@ async function boot(): Promise<void> {
   bindEvents();
   await subscribe(backend);
 
-  const [settings, devices, launcher, files, account, cache, pub, hosting, info, game, hardware] = await Promise.all([
+  const [settings, devices, launcher, files, account, cache, pack, pub, hosting, info, game, hardware] = await Promise.all([
     backend.loadSettings(),
     backend.listAudioDevices(),
     backend.getLauncherState(),
     backend.getGameFiles(),
     backend.getAccount(),
     backend.getShaderCache(),
+    backend.getShaderPack(),
     backend.getServerStatus().catch(() => ({ online: false, players: null, region: "", network: false, progression: false })),
     backend.getHosting(),
     backend.getAppInfo(),
@@ -123,6 +133,7 @@ async function boot(): Promise<void> {
   app.devices = devices;
   applyFiles(files);
   Object.assign(CACHE, cache);
+  Object.assign(SP, pack);
   void backend.getControllerCheck().then((c) => Object.assign(CHECK, c), () => {});
   app.pub = pub;
   app.host = hosting.running;

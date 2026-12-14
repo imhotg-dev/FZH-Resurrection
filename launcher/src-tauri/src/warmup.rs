@@ -58,8 +58,12 @@ pub struct ShaderCacheState {
     round_seconds: u64,
 }
 
+/// Whether the cache holds compiled shaders. profile.bin alone does not count: the emulator writes
+/// it as soon as it opens the cache, before any shader is compiled.
 pub fn cache_has_files(layout: &Layout) -> bool {
-    std::fs::read_dir(layout.shader_cache()).map(|mut d| d.next().is_some()).unwrap_or(false)
+    std::fs::read_dir(layout.shader_cache())
+        .map(|d| d.flatten().any(|e| e.file_name() != crate::shaderpack::PROFILE))
+        .unwrap_or(false)
 }
 
 pub fn round_seconds(layout: &Layout) -> Option<u64> {
@@ -83,7 +87,7 @@ pub fn state(layout: &Layout, w: &Warmup) -> ShaderCacheState {
     }
 }
 
-fn emit_state(app: &AppHandle) {
+pub(crate) fn emit_state(app: &AppHandle) {
     let s = app.state::<AppState>();
     let _ = app.emit("cache-progress", state(&s.layout, &s.warmup));
 }
@@ -99,6 +103,10 @@ pub fn start(app: &AppHandle) -> Res<ShaderCacheState> {
     let w = &state.warmup;
     if w.is_active() {
         return Err(already_running());
+    }
+    // Before the emulator check: the shader step runs one of its own.
+    if state.shaders.is_active() {
+        return Err(crate::shaders::running());
     }
     if commands::own_game_running(&state) || game::any_emulator_running() {
         return Err(BackendError::new("game_running", "backend.warmup_game", "Close the game first: the warm-up starts the game by itself."));
@@ -142,6 +150,10 @@ pub fn start(app: &AppHandle) -> Res<ShaderCacheState> {
     }
     if w.active.swap(true, Ordering::SeqCst) {
         return Err(already_running());
+    }
+    if state.shaders.is_active() {
+        w.active.store(false, Ordering::SeqCst);
+        return Err(crate::shaders::running());
     }
     w.cancel.store(false, Ordering::SeqCst);
     w.round.store(1, Ordering::SeqCst);
@@ -294,4 +306,26 @@ fn rounds(app: &AppHandle, secs: u64) -> Outcome {
         }
     }
     Outcome::AllRounds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn profile_bin_alone_is_an_empty_cache() {
+        let data = std::env::temp_dir().join(format!("fzh-warmup-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let none = PathBuf::new();
+        let layout = Layout { data: data.clone(), emulator: none.clone(), patches: none.clone(), licences: none.clone(), warmup_script: none.clone(), shader_list: none };
+        assert!(!cache_has_files(&layout));
+        std::fs::create_dir_all(layout.shader_cache()).unwrap();
+        assert!(!cache_has_files(&layout));
+        std::fs::write(layout.shader_cache().join(crate::shaderpack::PROFILE), b"p").unwrap();
+        assert!(!cache_has_files(&layout));
+        std::fs::write(layout.shader_cache().join("0x01.key"), b"k").unwrap();
+        assert!(cache_has_files(&layout));
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }

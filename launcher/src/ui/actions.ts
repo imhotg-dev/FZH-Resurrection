@@ -4,7 +4,7 @@ import { avatarPng } from "./avatar";
 import { gb, natBox, recognised, relaysBox } from "./components";
 import { fileName, type ScreenId } from "./meta";
 import { ask, cancelAction, closeModal, confirmIt, refresh, render, root, toast } from "./overlay";
-import { DP, F, NAT, PR, REC, RELAYS, S, SAVED, UPD, app, applyFiles, applySession, backend, dirty, dirtyP, installing, log, logMsg, needsInstall } from "./state";
+import { DP, F, NAT, PR, REC, RELAYS, S, SAVED, SP, UPD, app, applyFiles, applySession, backend, dirty, dirtyP, installing, log, logMsg, needsInstall } from "./state";
 
 export async function attempt<T>(fn: () => Promise<T>): Promise<T | undefined> {
   try {
@@ -18,7 +18,17 @@ export async function attempt<T>(fn: () => Promise<T>): Promise<T | undefined> {
 /** A failure as a message, so it is translated again when the language changes. */
 const failure = (e: unknown): Msg => (e instanceof BackendError ? e.msg : { message: errorMessage(e) });
 
+/** PLAY while the shaders are pending, or Retry: the step runs and PLAY waits for it. */
+export async function prepareShaders(): Promise<void> {
+  const s = await attempt(() => backend.prepareShaders());
+  if (!s) return;
+  Object.assign(SP, s);
+  toast(t("toast.shadersStarted"));
+  render();
+}
+
 export async function launch(): Promise<void> {
+  if (SP.blocksPlay) return prepareShaders();
   app.run = true;
   app.invites = [];
   log(logMsg("log.event.launching"));
@@ -29,6 +39,10 @@ export async function launch(): Promise<void> {
     if (warning) toast(tr(warning), true);
   } catch (e) {
     app.run = false;
+    if (e instanceof BackendError && e.code === "shaders_pending") {
+      render();
+      return prepareShaders();
+    }
     if (e instanceof BackendError && e.code === "already_signed_in") PR.elsewhere = true;
     log(logMsg("log.event.launchFailed", { reason: failure(e) }));
     toast(errorMessage(e), true);
@@ -149,9 +163,10 @@ export async function prepare(): Promise<void> {
   F.prepErr = null;
   refresh();
   try {
+    // The shaders are the last phase: their progress comes as `shader-pack` while this waits.
     const files = await backend.prepareGame();
     applyFiles(files);
-    if (files.prepared) toast(t("toast.gameReady"));
+    if (files.prepared && !SP.blocksPlay) toast(t("toast.gameReady"));
   } catch (e) {
     F.prep = 0;
     F.prepErr = failure(e);

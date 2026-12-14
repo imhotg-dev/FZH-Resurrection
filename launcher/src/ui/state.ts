@@ -20,6 +20,7 @@ import {
   type Session,
   type Settings,
   type ShaderCacheState,
+  type ShaderPackState,
   type UpdateProgress,
 } from "../backend";
 import { t } from "../i18n";
@@ -111,6 +112,11 @@ export const CHECK: ControllerCheck = { profile: "", presses: {} };
 
 export const CACHE: ShaderCacheState = { status: "ready", round: 0, rounds: 8, minRounds: 2, roundSeconds: 0 };
 
+export const SP: ShaderPackState = { status: "unavailable", percent: 0, pipelines: null, added: null, reason: null, blocksPlay: false };
+
+/** The shaders are being prepared from the game files, or a newer shared list downloads: no game until it ends. */
+export const shadersBusy = (): boolean => SP.status === "preparing" || SP.status === "downloading";
+
 export type UpdatePhase = "idle" | "checking" | "latest" | "available" | "downloading" | "ready" | "failed";
 
 export const UPD = {
@@ -148,7 +154,7 @@ export const dirty = (): boolean => dirtyS() || dirtyP();
 export const srvName = (): Msg =>
   SAVED.usePrivateServer ? { key: "server.private", params: { address: SAVED.privateServer } } : { key: "server.official" };
 
-export const canPlay = (): boolean => F.prep === 2 && PR.in && CACHE.status !== "warming" && !installing();
+export const canPlay = (): boolean => F.prep === 2 && PR.in && CACHE.status !== "warming" && !installing() && !shadersBusy();
 
 export function applySession(s: Session): void {
   PR.in = true;

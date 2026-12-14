@@ -275,6 +275,20 @@ impl Settings {
         env
     }
 
+    /// The environment of a launch that only merges a shader pack into the cache and exits
+    /// before the game runs: the normal one without the headset.
+    pub fn prepare_environment(&self) -> Vec<(&'static str, String)> {
+        let mut env = self.environment();
+        for (k, v) in env.iter_mut() {
+            match *k {
+                "SHADPS4_OPENXR" => *v = "0".into(),
+                "SHADPS4_PREPARE_SHADERS" => *v = "1".into(),
+                _ => {}
+            }
+        }
+        env
+    }
+
     /// `pak_inputs()` with the warm-up lobby (1 player, 8 s countdown).
     pub fn warmup_pak_inputs(&self) -> Vec<String> {
         let mut v = vec![WARMUP_PLAYERS.to_string(), WARMUP_COUNTDOWN.to_string()];
@@ -346,6 +360,8 @@ impl Settings {
             "SHADPS4_VR_REFRESH_RATE",
             if self.frame_rate == "60" { String::new() } else { self.frame_rate.clone() },
         ));
+        // Set only for `prepare_environment`: inherited, it would end the game before it starts.
+        env.push(("SHADPS4_PREPARE_SHADERS", String::new()));
         env
     }
 
@@ -509,6 +525,10 @@ mod tests {
         assert_eq!(env_map(&s)["SHADPS4_VR_DESKTOP_VIEW"], "spectator");
         assert_eq!(e["SHADPS4_INPUT_SCRIPT"], "C:\\w.txt");
         assert_eq!(e["SHADPS4_XR_PAD_OFFSET"], "0,0,0");
+        assert_eq!((e["SHADPS4_PREPARE_SHADERS"].as_str(), env_map(&s)["SHADPS4_PREPARE_SHADERS"].as_str()), ("", ""));
+        let p: std::collections::HashMap<_, _> = s.prepare_environment().into_iter().collect();
+        assert_eq!((p["SHADPS4_PREPARE_SHADERS"].as_str(), p["SHADPS4_OPENXR"].as_str(), p["SHADPS4_VR"].as_str()), ("1", "0", "1"));
+        assert_eq!(p.len(), env_map(&s).len());
         assert_eq!(&s.warmup_pak_inputs()[..2], &["1".to_string(), "8".to_string()]);
         assert_eq!(&s.warmup_pak_inputs()[2..], &s.pak_inputs()[..]);
         assert_eq!(w.mic_device(), "None");

@@ -68,7 +68,7 @@ fn pc_on(dir: &str, server: &str) -> (Arc<TestEnv>, EnvRef) {
     let settings = serde_json::json!({ "usePrivateServer": true, "privateServer": server });
     std::fs::write(root.join("settings.json"), settings.to_string()).unwrap();
     let env = Arc::new(TestEnv {
-        layout: Layout { data: root, emulator: PathBuf::new(), patches: PathBuf::new(), licences: PathBuf::new(), warmup_script: PathBuf::new() },
+        layout: Layout { data: root, emulator: PathBuf::new(), patches: PathBuf::new(), licences: PathBuf::new(), warmup_script: PathBuf::new(), shader_list: PathBuf::new() },
         account: Account::default(),
         events: Mutex::new(Vec::new()),
         logs: Mutex::new(Vec::new()),

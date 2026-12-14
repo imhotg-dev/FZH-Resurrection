@@ -3,7 +3,7 @@ import { avatar, esc, ini, presenceText } from "./components";
 import { I } from "./icons";
 import { MENU } from "./meta";
 import { SCREENS } from "./screens";
-import { CACHE, DP, F, PR, SAVED, app, canPlay, dirty } from "./state";
+import { CACHE, DP, F, PR, SAVED, SP, app, canPlay, dirty, shadersBusy } from "./state";
 
 const saveBar = (): string =>
   dirty()
@@ -38,9 +38,12 @@ export function shell(): string {
             .join("")
         : `<p class="b-note">${th("shell.noFriendsOnline")}</p>`
   }${PR.in ? `<button class="b-all" data-go="friends">${on.length > 3 ? `${th("shell.more", { count: on.length - 3 })} · ` : ""}${th("shell.allFriends", { count: total })}${requests ? ` · ${th("shell.friendRequests", { count: requests })}` : ""} ${I("arrow", 13)}</button>` : ""}</div>`;
+  const shaders = !app.run && shadersBusy();
   const tip = app.run
     ? ""
-    : CACHE.status === "warming"
+    : shaders
+      ? th(SP.status === "downloading" ? "shell.tipShadersDownloading" : "shell.tipShaders")
+      : CACHE.status === "warming"
       ? th("shell.tipWarmup", screenParam("graphics"))
       : F.prep !== 2
         ? F.prep === 1
@@ -50,7 +53,9 @@ export function shell(): string {
           ? th("shell.tipSignIn", screenParam("profile"))
           : PR.elsewhere
             ? th("shell.tipAccountInUse")
-            : "";
+            : SP.blocksPlay
+              ? th("shell.tipShadersPending")
+              : "";
   const side = `<h6 class="b-mh">${th("shell.mainMenu")}</h6><nav class="b-nav">${MENU.map(
     (n) => `${n[2] ? `<h6>${th(`nav.menuGroup.${n[2]}`)}</h6>` : ""}<button class="${app.scr === n[0] ? "on" : ""}" data-go="${n[0]}">${I(n[1], 17)}${th(`nav.menu.${n[0]}`)}${n[0] === "friends" ? badge : ""}</button>`,
   ).join("")}</nav>
@@ -59,7 +64,7 @@ export function shell(): string {
         <button class="b-chip" data-go="profile" data-tip="${PR.in ? th(app.run ? "shell.inGame" : "presence.online") : th("shell.signInFromProfile")}">${PR.in ? avatar(DP) : `<span class="av">${I("user", 11)}</span>`}<span class="tx">${PR.in ? esc(DP.id || PR.id) : th("screen.profile.signInBtn")}</span></button>
         <button class="b-svc ${srv[0]}" data-go="advanced" data-tip="${srv[1]}" aria-label="${srv[1]}">${I("globe", 14)}</button>
       </div>
-      <button class="b-go b-side-go ${app.run ? "run" : PR.in && PR.elsewhere ? "hold" : ""}" data-act="play" ${app.run || canPlay() ? "" : "disabled"} data-tip="${tip}">${I(app.run ? "stop" : "play", 17)}${th(app.run ? "shell.stop" : "shell.play")}</button>
+      <button class="b-go b-side-go ${app.run ? "run" : (PR.in && PR.elsewhere) || shaders ? "hold" : ""}" data-act="play" ${app.run || canPlay() ? "" : "disabled"} data-tip="${tip}">${I(app.run ? "stop" : "play", 17)}${shaders ? (SP.status === "downloading" ? th("shell.shadersDownloading") : th("shell.shadersBusy", { percent: SP.percent })) : th(app.run ? "shell.stop" : "shell.play")}</button>
     </div>`;
   return `<div class="b-body"><aside class="b-side">${side}</aside><main class="b-main">${SCREENS[app.scr]()}${saveBar()}</main></div>`;
 }

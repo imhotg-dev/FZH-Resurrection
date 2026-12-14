@@ -2,6 +2,8 @@ use crate::dump::DumpInfo;
 use crate::error::{BackendError, Res};
 use crate::install::InstallRecord;
 use crate::settings::Settings;
+use crate::shaderpack::AppliedList;
+use crate::sharedlist::SharedRecord;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -19,6 +21,10 @@ pub struct LauncherFile {
     /// Where PKG files are extracted (the parent of the game folder); null = `<data>\install`.
     pub install_location: Option<String>,
     pub installs: Vec<InstallRecord>,
+    /// The shader list last prepared into the cache (`shaders.rs`).
+    pub shader_list: Option<AppliedList>,
+    /// The shared shader list kept in `<data>\shaders\shared.fzhpack` (`sharedlist.rs`).
+    pub shared_shader_list: Option<SharedRecord>,
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Res<()> {

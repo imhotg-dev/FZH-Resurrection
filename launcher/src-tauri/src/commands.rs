@@ -8,7 +8,7 @@ use crate::report::ProblemReport;
 use crate::settings::Settings;
 use crate::store::{self, LauncherFile};
 use crate::warmup::{self, ShaderCacheState};
-use crate::{account, audio, env, files, instance, log, report, users, vault, AppState, Running};
+use crate::{account, audio, env, files, instance, log, report, shaders, users, vault, AppState, Running};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -79,11 +79,13 @@ struct PrepareProgress {
     percent: u32,
 }
 
-/// A launch to play, or one round of the shader cache warm-up.
+/// A launch to play, one round of the shader cache warm-up, or a run that only prepares the shader
+/// list into the cache and exits before the game runs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LaunchMode {
     Play,
     Warmup,
+    Prepare,
 }
 
 fn joined<T: Send + 'static>(r: Result<Res<T>, tauri::Error>) -> Res<T> {
@@ -249,6 +251,7 @@ pub async fn save_settings(app: AppHandle, settings: Settings) -> Res<Settings> 
             write()?;
         } else {
             state.account.change_server(&env(a), &from, &to, write)?;
+            state.shared.want_check();
         }
         state.account.wake();
         Ok(normalized)
@@ -408,6 +411,9 @@ pub async fn prepare_game(app: AppHandle) -> Res<GameFiles> {
     if state.warmup.is_active() {
         return Err(warmup_running());
     }
+    if state.shaders.is_active() {
+        return Err(shaders::running());
+    }
     if own_game_running(&state) || game::any_emulator_running() {
         return Err(game_running("backend.game_running_prepare", "Close the game first: the launcher prepares the game files when it is not running."));
     }
@@ -417,8 +423,20 @@ pub async fn prepare_game(app: AppHandle) -> Res<GameFiles> {
     if state.busy.swap(true, Ordering::SeqCst) {
         return Err(BackendError::new("busy", "backend.busy_preparing", "The launcher is already preparing the game."));
     }
+    if state.shaders.is_active() {
+        state.busy.store(false, Ordering::SeqCst);
+        return Err(shaders::running());
+    }
     let worker = app.clone();
-    let result = joined(tauri::async_runtime::spawn_blocking(move || do_prepare(&worker)).await);
+    let result = joined(
+        tauri::async_runtime::spawn_blocking(move || {
+            let files = do_prepare(&worker)?;
+            // The last phase: the game is ready to play once the shaders are.
+            shaders::after_prepare(&worker);
+            Ok(files)
+        })
+        .await,
+    );
     state.busy.store(false, Ordering::SeqCst);
     if let Err(e) = &result {
         log(&app, failed("log.event.prepareFailed", "Preparing", e));
@@ -558,8 +576,15 @@ pub async fn install_game(app: AppHandle) -> Res<GameFiles> {
     if state.busy.load(Ordering::SeqCst) {
         return Err(BackendError::new("busy", "backend.warmup_prep", "The launcher is preparing the game: try again in a moment."));
     }
+    if state.shaders.is_active() {
+        return Err(shaders::running());
+    }
     if state.install.running.swap(true, Ordering::SeqCst) {
         return Err(installing());
+    }
+    if state.shaders.is_active() {
+        state.install.running.store(false, Ordering::SeqCst);
+        return Err(shaders::running());
     }
     state.install.cancel.store(false, Ordering::SeqCst);
     let result = blocking(&app, do_install).await.map(|mut files| {
@@ -590,6 +615,9 @@ pub async fn delete_install(app: AppHandle, target: String) -> Res<GameFiles> {
         let state = a.state::<AppState>();
         if state.install.is_running() {
             return Err(installing());
+        }
+        if state.shaders.is_active() {
+            return Err(shaders::running());
         }
         if own_game_running(&state) || game::any_emulator_running() || state.warmup.is_active() {
             return Err(game_running("backend.game_running_delete", "Close the game first: it may be using these files."));
@@ -624,7 +652,7 @@ pub async fn delete_install(app: AppHandle, target: String) -> Res<GameFiles> {
 
 #[tauri::command]
 pub fn get_game_state(state: State<'_, AppState>) -> Res<GameState> {
-    let foreign = !state.warmup.is_active() && game::any_emulator_running();
+    let foreign = !state.warmup.is_active() && !state.shaders.is_active() && game::any_emulator_running();
     Ok(GameState { running: own_game_running(&state) || foreign, exit_code: None })
 }
 
@@ -678,20 +706,26 @@ pub(crate) fn prepare_launch(app: &AppHandle, mode: LaunchMode) -> Res<LaunchPla
     let user = layout.user_dir();
     instance::apply(&user, &run_settings)?;
     instance::install_patches(&layout.patches, &user, &run_settings)?;
-    let users_json = layout.users_json();
-    let creds = account::credentials(&env(app)).ok_or_else(not_signed_in)?;
-    instance::write_json(&users_json, &users::set_account(instance::read_json(&users_json), &creds))?;
+    // The emulator does not sign in when it only prepares the shaders.
+    if mode != LaunchMode::Prepare {
+        let users_json = layout.users_json();
+        let creds = account::credentials(&env(app)).ok_or_else(not_signed_in)?;
+        instance::write_json(&users_json, &users::set_account(instance::read_json(&users_json), &creds))?;
+    }
     let log_file = layout.log_file();
     if log_file.is_file() {
         let _ = std::fs::rename(&log_file, log_file.with_file_name("shad_log.previous.txt"));
     }
-    let env = if warm {
-        settings.warmup_environment(&layout.warmup_script.display().to_string())
-    } else {
-        settings.environment()
+    let env = match mode {
+        LaunchMode::Warmup => settings.warmup_environment(&layout.warmup_script.display().to_string()),
+        LaunchMode::Prepare => settings.prepare_environment(),
+        LaunchMode::Play => settings.environment(),
     };
     let mut plan = LaunchPlan::new(&layout.emulator, &layout.eboot(), &layout.run_dir(), env);
     plan.args.extend(run_settings.extra_args().into_iter().map(Into::into));
+    if mode == LaunchMode::Prepare {
+        return Ok(plan);
+    }
     write_launch_record(&state, &plan);
     if !warm {
         let server = settings.server_name();
@@ -747,6 +781,7 @@ fn watch(app: AppHandle, id: u64, log_file: PathBuf) {
             });
             let _ = app.emit("game-state", GameState { running: false, exit_code: code });
             state.account.resume();
+            state.shared.want_upload();
             return;
         }
     }
@@ -758,6 +793,9 @@ pub async fn launch_game(app: AppHandle) -> Res<Option<Msg>> {
     if state.warmup.is_active() {
         return Err(warmup_running());
     }
+    if state.shaders.is_active() {
+        return Err(shaders::pending());
+    }
     if own_game_running(&state) || game::any_emulator_running() {
         return Err(game_running("backend.game_already_running", "The game is already running."));
     }
@@ -767,8 +805,13 @@ pub async fn launch_game(app: AppHandle) -> Res<Option<Msg>> {
     if !state.account.is_signed_in(&env(&app)) {
         return Err(not_signed_in());
     }
+    state.shaders.gate(&app)?;
     if state.busy.swap(true, Ordering::SeqCst) {
         return Err(BackendError::new("busy", "backend.busy_preparing_game", "The launcher is busy preparing the game."));
+    }
+    if state.shaders.is_active() {
+        state.busy.store(false, Ordering::SeqCst);
+        return Err(shaders::pending());
     }
     let plan = blocking(&app, |a| {
         let account = &a.state::<AppState>().account;
@@ -815,9 +858,11 @@ pub async fn stop_game(app: AppHandle) -> Res<()> {
             log(&app, Msg::new("log.event.gameStopped", "Launcher: game stopped"));
             let _ = app.emit("game-state", GameState { running: false, exit_code: None });
             state.account.resume();
+            state.shared.want_upload();
             Ok(())
         }
         None if state.warmup.is_active() => Err(warmup_running()),
+        None if state.shaders.is_active() => Err(shaders::running()),
         None if game::any_emulator_running() => Err(game_running(
             "backend.emulator_not_ours",
             "The emulator running now was not started by the launcher: close it from its own window.",
@@ -930,6 +975,9 @@ pub async fn clear_shader_cache(app: AppHandle) -> Res<ShaderCacheState> {
         if state.warmup.is_active() {
             return Err(warmup_running());
         }
+        if state.shaders.is_active() {
+            return Err(shaders::running());
+        }
         if own_game_running(&state) || game::any_emulator_running() {
             return Err(game_running("backend.game_running_cache", "Close the game first: it uses the shader cache while it runs."));
         }
@@ -938,10 +986,24 @@ pub async fn clear_shader_cache(app: AppHandle) -> Res<ShaderCacheState> {
             std::fs::remove_dir_all(&dir)
                 .map_err(|e| BackendError::new("io", "backend.cannot_clear_cache", format!("Cannot clear the shader cache: {e}")))?;
         }
+        state.shaders.forget(a);
+        shaders::emit(a);
         log(a, Msg::new("log.event.cacheCleared", "Launcher: shader cache cleared"));
         Ok(warmup::state(&state.layout, &state.warmup))
     })
     .await
+}
+
+#[tauri::command]
+pub fn get_shader_pack(state: State<'_, AppState>) -> Res<shaders::ShaderPackState> {
+    Ok(state.shaders.state(&state.layout))
+}
+
+/// Starts the "prepare shaders" step now (Play while the list is pending, or Retry); progress
+/// comes as `shader-pack` events.
+#[tauri::command]
+pub async fn prepare_shaders(app: AppHandle) -> Res<shaders::ShaderPackState> {
+    blocking(&app, shaders::start).await
 }
 
 // ---------- Account and friends ----------
@@ -958,12 +1020,16 @@ pub fn get_account(app: AppHandle, state: State<'_, AppState>) -> Res<AccountSta
 
 #[tauri::command]
 pub async fn sign_in(app: AppHandle, online_id: String, recovery_code: String) -> Res<Session> {
-    blocking(&app, move |a| a.state::<AppState>().account.sign_in(&env(a), &online_id, &recovery_code)).await
+    let session = blocking(&app, move |a| a.state::<AppState>().account.sign_in(&env(a), &online_id, &recovery_code)).await?;
+    app.state::<AppState>().shared.want_check();
+    Ok(session)
 }
 
 #[tauri::command]
 pub async fn register_account(app: AppHandle, online_id: String) -> Res<Registration> {
-    blocking(&app, move |a| a.state::<AppState>().account.register(&env(a), &online_id)).await
+    let registration = blocking(&app, move |a| a.state::<AppState>().account.register(&env(a), &online_id)).await?;
+    app.state::<AppState>().shared.want_check();
+    Ok(registration)
 }
 
 #[tauri::command]

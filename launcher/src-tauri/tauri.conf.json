@@ -37,7 +37,8 @@
       "../../patches/*.xml": "patches/",
       "../../tools/input/warmup.txt": "input/warmup.txt",
       "bundle/emulator/": "emulator/",
-      "bundle/licences/": "licences/"
+      "bundle/licences/": "licences/",
+      "bundle/shaders/": "shaders/"
     },
     "windows": {
       "nsis": {

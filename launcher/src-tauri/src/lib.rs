@@ -8,7 +8,7 @@ mod commands;
 mod dump;
 pub mod error;
 mod files;
-mod game;
+pub mod game;
 mod hardware;
 pub mod install;
 mod instance;
@@ -20,6 +20,9 @@ pub mod pfs;
 pub mod recovery;
 mod report;
 mod settings;
+mod shaders;
+pub mod shaderpack;
+mod sharedlist;
 mod sfo;
 pub mod shadnet;
 mod single;
@@ -52,6 +55,8 @@ pub struct AppState {
     pub warmup: warmup::Warmup,
     pub install: install::Installer,
     pub updates: update::Updates,
+    pub shaders: shaders::Shaders,
+    pub shared: sharedlist::SharedList,
 }
 
 /// `line` is the English text (also written to launcher.log); `key` and `params` let the front end
@@ -139,6 +144,8 @@ pub fn run() {
                 warmup: warmup::Warmup::default(),
                 install: install::Installer::default(),
                 updates: update::Updates::default(),
+                shaders: shaders::Shaders::default(),
+                shared: sharedlist::SharedList::default(),
             });
             let state = app.state::<AppState>();
             let launcher_json = state.layout.launcher_json();
@@ -149,6 +156,8 @@ pub fn run() {
             let session = env(app.handle());
             session.account().carry_over(&session, settings::default_server(), &settings::former_servers());
             account::Account::start_monitor(session);
+            shaders::start_loop(app.handle().clone());
+            sharedlist::start(app.handle().clone());
             let handle = app.handle().clone();
             wake.listen(move || show_window(&handle));
             Ok(())
@@ -183,6 +192,8 @@ pub fn run() {
             commands::start_shader_warmup,
             commands::cancel_shader_warmup,
             commands::clear_shader_cache,
+            commands::get_shader_pack,
+            commands::prepare_shaders,
             commands::get_account,
             commands::sign_in,
             commands::register_account,
@@ -209,6 +220,9 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.warmup.cancel();
+                    state.shaders.cancel();
+                    // The worker removes the unpacked list once the emulator is gone.
+                    state.shaders.wait_until_stopped(std::time::Duration::from_secs(5));
                 }
             }
         });

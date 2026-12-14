@@ -14,6 +14,7 @@ import {
   type Session,
   type Settings,
   type ShaderCacheState,
+  type ShaderPackState,
 } from "./backend";
 import { systemLang, type Params } from "./i18n";
 
@@ -179,6 +180,26 @@ export function createMockBackend(hooks: MockHooks): Backend {
   const remembered = new Map<string, Session>();
   let hosting: HostingState = { running: false, services: { network: false, progression: false, relay: false } };
   const cache: ShaderCacheState = { status: "ready", round: 0, rounds: 8, minRounds: 2, roundSeconds: 345 };
+  /** The launcher ships a list of 962 pipelines; preparing it from the game files takes about 6 s. */
+  const listId = "6e5d1c1a9db2651b";
+  const pack: ShaderPackState = { status: "pending", percent: 0, pipelines: 962, added: null, reason: null, blocksPlay: true };
+  const shadersBusy = () => pack.status === "preparing";
+  const emitPack = () => emit("shader-pack", clone(pack));
+  const applyShaders = async () => {
+    if (pack.status !== "pending" && pack.status !== "failed") return;
+    Object.assign(pack, { status: "preparing", percent: 0, reason: null, blocksPlay: true });
+    log("log.event.shaderPackStarted", `Shaders: preparing 962 pipelines from the game files (list ${listId})`, { count: 962, id: listId });
+    for (let p = 0; p < 100; p += 4) {
+      pack.percent = p;
+      emitPack();
+      await wait(240);
+    }
+    log("log.event.shaderPackRebuilt", "Shaders: 1524 of 1524 shaders rebuilt from the game files", { count: 1524, total: 1524 });
+    log("log.event.shaderPackImported", `Shaders: list ${listId} merged`, { id: listId, added: 962, present: 0, skipped: 0, duration: { seconds: 6 } });
+    Object.assign(pack, { status: "ready", percent: 100, added: 962, reason: null, blocksPlay: false });
+    emitPack();
+  };
+  window.setTimeout(() => void (files.prepared ? applyShaders() : undefined), 10000);
   const update = { current: "0.1.0", latest: "0.2.0", downloaded: false, installed: false };
   const twoDaysAgo = new Date(Date.now() - 2 * 86400000).toISOString();
   const friends: FriendsState = {
@@ -399,6 +420,7 @@ export function createMockBackend(hooks: MockHooks): Backend {
       emit("prepare-progress", { stage: "done", percent: 100 });
       files.prepared = true;
       log("log.event.gameReady", "Preparing: game ready");
+      await applyShaders();
       return snapshot();
     },
     async getInstallPlan() {
@@ -459,6 +481,8 @@ export function createMockBackend(hooks: MockHooks): Backend {
     },
     async launchGame() {
       if (running) throw err("game_running", "backend.game_already_running", "The game is already running");
+      if (pack.blocksPlay)
+        throw err("shaders_pending", "backend.shaders_pending", "The shaders for this PC are being prepared: you can play as soon as they are ready.");
       if (inUse()) throw accountInUse();
       if (!files.prepared) throw notReady();
       startGame();
@@ -510,9 +534,21 @@ export function createMockBackend(hooks: MockHooks): Backend {
     },
     async clearShaderCache() {
       if (cache.status === "warming") throw err("busy", "backend.warmup_running", "The shader cache warm-up is running.");
+      if (shadersBusy()) throw err("busy", "backend.shaders_running", "The launcher is preparing the shaders: wait until it ends.");
       cache.status = "empty";
       cache.round = 0;
+      Object.assign(pack, { status: "pending", added: null, blocksPlay: true });
+      emitPack();
       return { ...cache };
+    },
+
+    async getShaderPack() {
+      return clone(pack);
+    },
+    async prepareShaders() {
+      if (running) throw err("game_running", "backend.shaders_game", "Close the game first: the shaders are prepared while it is not running.");
+      void applyShaders();
+      return clone(pack);
     },
 
     async getAccount() {

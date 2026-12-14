@@ -4,7 +4,7 @@ import { escapeHtml, has, html, number, size, t, th, tr } from "../i18n";
 import { I } from "./icons";
 import { estimate, tone, verdictTone } from "./memory";
 import { KEYS, M, fileName, type SettingKey } from "./meta";
-import { APP, CACHE, CHECK, F, HW, NAT, PR, RELAYS, SAVED, UPD, app, installing, missing, needsInstall, pkgChosen, S, type AvatarChoice } from "./state";
+import { APP, CACHE, CHECK, F, HW, NAT, PR, RELAYS, SAVED, SP, UPD, app, installing, missing, needsInstall, pkgChosen, S, shadersBusy, type AvatarChoice } from "./state";
 
 export const esc = escapeHtml;
 
@@ -112,9 +112,58 @@ export function warmupBlocker(): string {
   if (installing()) return "warmupBlocker.installing";
   if (needsInstall()) return "warmupBlocker.needsInstall";
   if (F.prep === 1) return "warmupBlocker.preparing";
+  if (shadersBusy()) return "warmupBlocker.shaders";
   if (!PR.in) return "warmupBlocker.notSignedIn";
   if (!app.pub.online) return "warmupBlocker.serverOffline";
   return "";
+}
+
+/** The line of the shader cache box about the shaders prepared from the game files. */
+function packLine(): string {
+  const s = SP.status;
+  const count = SP.pipelines ?? 0;
+  // After two failures the Game screen no longer offers them: this is where they can still be prepared.
+  const retry =
+    // A damaged list fails again on every try.
+    (s === "failed" || s === "pending") && F.prep === 2 && !app.run && SP.reason?.key !== "backend.shaders_bad_pack"
+      ? `<button class="btn sm" data-shaders>${th(s === "pending" ? "screen.play.shaders.prepareBtn" : "cache.pack.retryBtn")}</button>`
+      : "";
+  const text = shadersBusy()
+    ? s === "downloading"
+      ? th("cache.pack.downloading")
+      : th("cache.pack.busy", { percent: SP.percent })
+    : s === "failed"
+      ? th("cache.pack.failed", { reason: SP.reason ?? "" })
+      : s === "pending"
+        ? th("cache.pack.pending", { count })
+        : s === "ready"
+          ? th("cache.pack.applied", { count })
+          : th("cache.pack.unavailable");
+  const dot = s === "failed" ? "bad" : s === "ready" ? "ok" : "";
+  return `<div class="b-cache"><i class="dot ${dot}"></i><span>${text}</span>${retry}</div>`;
+}
+
+/** While the shaders are being prepared, or still to prepare: the Game screen says so above "Ready to play". */
+export function shaderRow(): string {
+  if (!SP.blocksPlay || app.run) return "";
+  const busy = shadersBusy();
+  const failed = SP.status === "failed";
+  const downloading = SP.status === "downloading";
+  const title = downloading
+    ? th("screen.play.shaders.downloading")
+    : busy
+      ? th("screen.play.shaders.preparing", { percent: SP.percent })
+      : th(failed ? "screen.play.shaders.failed" : "screen.play.shaders.pending");
+  const note = failed && SP.reason
+    ? trh(SP.reason)
+    : downloading
+      ? th("screen.play.shaders.downloadNote")
+      : busy
+        ? th("screen.play.shaders.busyNote")
+        : th("screen.play.shaders.pendingNote", { count: SP.pipelines ?? 0 });
+  const bar = busy && !downloading ? `<span class="b-prog"><i style="width:${SP.percent}%"></i></span>` : "";
+  const action = busy ? "" : `<button class="btn sm" data-shaders>${th(failed ? "cache.pack.retryBtn" : "screen.play.shaders.prepareBtn")}</button>`;
+  return `<div class="b-ready hold" role="status"><span class="nb">${I(busy ? "box" : "alert", 14)}</span><div><b>${title}</b><small>${note}</small>${bar}</div>${action}</div>`;
 }
 
 export function cacheBox(): string {
@@ -124,13 +173,13 @@ export function cacheBox(): string {
     s === "ready" ? th("cache.ready") : s === "empty" ? th("cache.empty") : th("cache.warming", { round: CACHE.round, rounds: CACHE.rounds });
   const title = `<h6>${th("cache.title")}</h6>`;
   if (s === "warming")
-    return `<div class="b-rows b-pad">${title}<div class="b-cache"><i class="dot"></i><b>${label}</b></div><p class="b-note">${th("cache.warmingNote", { minutes: round })}</p><div class="b-acts"><button class="btn" data-cache="cancel">${th("cache.cancelBtn")}</button><button class="btn" data-cache="clear" disabled>${th("cache.clearBtn")}</button></div></div>`;
+    return `<div class="b-rows b-pad">${title}<div class="b-cache"><i class="dot"></i><b>${label}</b></div>${packLine()}<p class="b-note">${th("cache.warmingNote", { minutes: round })}</p><div class="b-acts"><button class="btn" data-cache="cancel">${th("cache.cancelBtn")}</button><button class="btn" data-cache="clear" disabled>${th("cache.clearBtn")}</button></div></div>`;
   const total = CACHE.roundSeconds
     ? t("cache.totalTime", { round, min: minutes(CACHE.minRounds * CACHE.roundSeconds), max: minutes(CACHE.rounds * CACHE.roundSeconds) })
     : "";
   const what = (s === "empty" ? th("cache.emptyNote") + " " : "") + th("cache.generalNote", { total });
   const blocker = warmupBlocker();
-  return `<div class="b-rows b-pad">${title}<div class="b-cache"><i class="dot ${s === "ready" ? "ok" : ""}"></i><b>${label}</b></div><p class="b-note">${what}</p>${blocker ? `<p class="b-note">${th(blocker)}</p>` : ""}<div class="b-acts"><button class="btn fill" data-cache="warm" ${blocker ? "disabled" : ""}>${th("cache.warmUpBtn")}</button><button class="btn" data-cache="clear" ${s === "ready" && !app.run ? "" : "disabled"}>${th("cache.clearBtn")}</button></div></div>`;
+  return `<div class="b-rows b-pad">${title}<div class="b-cache"><i class="dot ${s === "ready" ? "ok" : ""}"></i><b>${label}</b></div>${packLine()}<p class="b-note">${what}</p>${blocker ? `<p class="b-note">${th(blocker)}</p>` : ""}<div class="b-acts"><button class="btn fill" data-cache="warm" ${blocker ? "disabled" : ""}>${th("cache.warmUpBtn")}</button><button class="btn" data-cache="clear" ${s === "ready" && !app.run ? "" : "disabled"}>${th("cache.clearBtn")}</button></div></div>`;
 }
 
 export function checkBox(): string {
@@ -315,7 +364,11 @@ export function gameSteps(): string {
   const waiting = th(pkgChosen() ? "gameSteps.prepAutoWaitPkg" : "gameSteps.prepAutoWait");
   const sub3 =
     F.prep === 1
-      ? `<span class="no">${th("gameSteps.preparingText")}</span>`
+      ? SP.status === "downloading"
+        ? `<span class="no">${th("screen.play.shaders.downloading")}</span>`
+        : shadersBusy()
+        ? `<span class="no">${th("screen.play.shaders.preparing", { percent: SP.percent })}</span><span class="b-prog"><i style="width:${SP.percent}%"></i></span>`
+        : `<span class="no">${th("gameSteps.preparingText")}</span>`
       : F.prepErr
         ? `<span class="bad">${trh(F.prepErr)}</span>`
         : `<span class="no">${ready ? th("gameSteps.prepAutoReady") : waiting}</span>`;

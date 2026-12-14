@@ -15,6 +15,7 @@ import {
   go,
   launch,
   prepare,
+  prepareShaders,
   recoverySaved,
   register,
   restartToUpdate,
@@ -122,6 +123,11 @@ async function onClick(e: MouseEvent): Promise<void> {
   if ((b = q("[data-prepare]"))) {
     if (b.disabled) return;
     await prepare();
+    return;
+  }
+  if ((b = q("[data-shaders]"))) {
+    if (b.disabled) return;
+    await prepareShaders();
     return;
   }
   if ((b = q('[data-act="play"]'))) {

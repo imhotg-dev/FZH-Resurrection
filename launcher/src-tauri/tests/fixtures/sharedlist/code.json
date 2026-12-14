@@ -1,0 +1,10 @@
+{
+  "game": "CUSA11182",
+  "format": "7.6.3",
+  "revision": 1765700001,
+  "id": "81f821c64f8fb87b",
+  "size": 100,
+  "sha256": "81f821c64f8fb87b176614b955df224f95a2251b5d80f61a7f35957983a05538",
+  "pipelines": 1,
+  "signature": "untrusted comment: FZH shared shader list\nRWTrXRfr0O0qPBOLBmmIObrMWcvgDyG9QEYi8kpABK1oD7xmJRPKIfjfJs7ySOKcU+Gnq5/8w/K8fsvxLiBCBzruRrxMH/f4Fwo=\ntrusted comment: fzh-shader-list game=CUSA11182 format=7.6.3 revision=1765700001 id=81f821c64f8fb87b pipelines=1\nlgwUrdoguOho38BIU9Z9HuoSdSw6Zf5UdTgxqvVx2uXk/S/KkxDfrPtixxAJzfZOojYhJzNXbi/WUx8cB2CACg==\n"
+}

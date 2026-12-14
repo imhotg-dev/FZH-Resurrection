@@ -80,11 +80,24 @@ Without `-Publish` the script stops after writing the installer, its `.sig` and 
 
 1. Build the emulator (`emulator/`) in Release; `shadps4.exe` must come from a clean tree, so the
    bundled `commit.txt` has no `-dirty` suffix.
-2. Set the same version (SemVer, e.g. `0.2.0`) in `launcher/package.json`,
+2. Make the shader list (optional; without it the launcher skips the shader step). Play a few
+   matches with that emulator on a data folder of its own (or let the warm-up run), so that its
+   cache `run\user\cache\CUSA11182` is recorded with this emulator, then, with the revision of
+   its `Run: Revision` log line:
+
+   ```
+   python tools\shader-pack.py build <data>\run\user\cache\CUSA11182 --revision <revision> --out <folder> --no-code
+   ```
+
+   and copy `<folder>\<id>.fzhpack` to `launcher\shaders\CUSA11182.fzhpack` (ignored by git), or
+   set `FZH_SHADER_LIST` to it. The build bundles it as `shaders\CUSA11182.fzhpack`
+   (`bundle-emulator: shader list ...` in its output). Keep the list of the previous release when
+   the emulator did not change: a new list is prepared once more on every player's PC.
+3. Set the same version (SemVer, e.g. `0.2.0`) in `launcher/package.json`,
    `launcher/src-tauri/Cargo.toml` and `launcher/src-tauri/tauri.conf.json`; run `npm install` and
    `cargo check` once so `package-lock.json` and `Cargo.lock` follow. The updater only offers a
    version higher than the installed one.
-3. Build, from `launcher/`, in a shell that holds the key (never in a file of the repo; `.env` files
+4. Build, from `launcher/`, in a shell that holds the key (never in a file of the repo; `.env` files
    are not read for these variables):
 
    ```
@@ -100,7 +113,7 @@ Without `-Publish` the script stops after writing the installer, its `.sig` and 
    stay signed in. The installer's source link points at the
    repository; the GPL requires the corresponding source to be offered with the binaries, which the
    tag `v<version>` of the release commit does (Publishing, below), so build from that commit.
-4. In `launcher/src-tauri/target/release/bundle/nsis/`:
+5. In `launcher/src-tauri/target/release/bundle/nsis/`:
    - `FZH Resurrection_<version>_x64-setup.exe`: the installer, for new players and for the updater;
    - `FZH Resurrection_<version>_x64-setup.exe.sig`: its signature (one line of base64 text).
 

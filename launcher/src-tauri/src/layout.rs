@@ -5,9 +5,11 @@
 //! - `FZH_EMULATOR` / `"emulator"`: a shadps4.exe outside the bundle.
 //! - `FZH_PATCHES` / `"patches"`: a folder of emulator patch .xml files instead of the bundled ones.
 //! - `FZH_WARMUP_SCRIPT`: the warm-up input script instead of the bundled `input\warmup.txt`.
+//! - `FZH_SHADER_LIST`: the shader list instead of the bundled `shaders\CUSA11182.fzhpack`.
 //!
 //! Bundled resources (filled by `scripts/bundle-emulator.mjs`): `emulator\` (shadps4.exe, the Visual
-//! C++ runtime DLLs it imports, `commit.txt`), `licences\`, `patches\`, `input\warmup.txt`.
+//! C++ runtime DLLs it imports, `commit.txt`), `licences\`, `patches\`, `input\warmup.txt`, and
+//! `shaders\CUSA11182.fzhpack` when the release has one (`shaderpack.rs`).
 
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -25,6 +27,8 @@ pub struct Layout {
     pub licences: PathBuf,
     /// The input script the shader cache warm-up plays (`tools/input/warmup.txt`).
     pub warmup_script: PathBuf,
+    /// The shader list prepared into the cache before the first match (`shaderpack.rs`); may be missing.
+    pub shader_list: PathBuf,
 }
 
 #[derive(Default, Deserialize)]
@@ -57,7 +61,8 @@ impl Layout {
         let patches = env_path("FZH_PATCHES").or(dev.patches).unwrap_or_else(|| resources.join("patches"));
         let licences = resources.join("licences");
         let warmup_script = env_path("FZH_WARMUP_SCRIPT").unwrap_or_else(|| resources.join("input").join("warmup.txt"));
-        Layout { data, emulator, patches, licences, warmup_script }
+        let shader_list = env_path("FZH_SHADER_LIST").unwrap_or_else(|| resources.join("shaders").join(format!("{TITLE_ID}.fzhpack")));
+        Layout { data, emulator, patches, licences, warmup_script, shader_list }
     }
 
     pub fn logs_dir(&self) -> PathBuf {
@@ -96,6 +101,18 @@ impl Layout {
     }
     pub fn shader_cache(&self) -> PathBuf {
         self.user_dir().join("cache").join(TITLE_ID)
+    }
+    /// The shared shader list as the server sent it (`sharedlist.rs`).
+    pub fn shared_list(&self) -> PathBuf {
+        self.data.join("shaders").join("shared.fzhpack")
+    }
+    /// The bundled list merged with the shared one: the list prepared when there is a shared one.
+    pub fn merged_list(&self) -> PathBuf {
+        self.data.join("shaders").join(format!("{TITLE_ID}.fzhpack"))
+    }
+    /// What this PC sent for the shared list, per server.
+    pub fn sent_json(&self) -> PathBuf {
+        self.data.join("shaders").join("sent.json")
     }
     pub fn game_root(&self) -> PathBuf {
         self.data.join("game")

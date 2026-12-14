@@ -5,7 +5,7 @@ import { esc, gb, lab, options, planText, progressBar, recognised, rejection, tr
 import { I } from "./icons";
 import { WIZARD_LAST, fileName, wizardSteps } from "./meta";
 import { modalEl, render, toast } from "./overlay";
-import { DP, F, PR, REC, S, SAVED, app, backend, canPlay, installing, missing, pkgChosen, srvName } from "./state";
+import { DP, F, PR, REC, S, SAVED, SP, app, backend, canPlay, installing, missing, pkgChosen, shadersBusy, srvName } from "./state";
 
 const okI = (b: boolean) => `<span class="ic ${b ? "ok" : "idle"}">${I(b ? "check" : "clock", 13)}</span>`;
 const rowW = (ok: boolean, title: string, d: string, btn = "") => `<div class="b-chk">${okI(ok)}<div><b>${title}</b><small>${d}</small></div>${btn}</div>`;
@@ -51,7 +51,15 @@ function gameFiles(): string {
   }${need ? needRow(need, busy) : ""}${installRow(!!need)}${
     F.prepErr
       ? rowBad(prep, trh(F.prepErr), `<button class="btn sm" data-wz="prepare" ${busy ? "disabled" : ""}>${th("gameSteps.tryAgain")}</button>`)
-      : rowW(F.prep === 2, prep, th(F.prep === 2 ? "wizard.step1.prepDone" : F.prep === 1 ? "wizard.step1.preparing" : "wizard.step1.prepAuto"))
+      : rowW(
+          F.prep === 2,
+          prep,
+          F.prep === 1 && shadersBusy()
+            ? SP.status === "downloading"
+              ? th("screen.play.shaders.downloading")
+              : th("screen.play.shaders.preparing", { percent: SP.percent })
+            : th(F.prep === 2 ? "wizard.step1.prepDone" : F.prep === 1 ? "wizard.step1.preparing" : "wizard.step1.prepAuto"),
+        )
   }</div>`;
 }
 

@@ -1,11 +1,13 @@
 // Fills src-tauri/bundle/ (bundled as app resources by tauri.conf.json) with the emulator build,
-// the Visual C++ runtime DLLs it imports, its commit and the licence texts, the project's LICENSE and
-// THIRD-PARTY-NOTICES.md among them. Runs before `tauri build`.
+// the Visual C++ runtime DLLs it imports, its commit, the licence texts, the project's LICENSE and
+// THIRD-PARTY-NOTICES.md among them, and the shader list when there is one. Runs before `tauri build`.
 //
 // FZH_EMULATOR_BUILD   folder with shadps4.exe (default <repo>/emulator/build/win)
 // FZH_EMULATOR_SOURCE  the emulator source tree (default <repo>/emulator)
 // FZH_VC_CRT           folder with the x64 Visual C++ runtime DLLs (default: newest Microsoft.VC14*.CRT
 //                      of a local Visual Studio installation)
+// FZH_SHADER_LIST      the shader list to ship (default <repo>/launcher/shaders/CUSA11182.fzhpack; none
+//                      when the file is missing: the launcher then skips the step, docs/releasing.md)
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -18,6 +20,8 @@ const source = resolve(process.env.FZH_EMULATOR_SOURCE || join(repo, "emulator")
 const out = join(app, "src-tauri", "bundle");
 const emuOut = join(out, "emulator");
 const licOut = join(out, "licences");
+const listOut = join(out, "shaders");
+const list = resolve(process.env.FZH_SHADER_LIST || join(app, "shaders", "CUSA11182.fzhpack"));
 
 function fail(message) {
   console.error(`bundle-emulator: ${message}`);
@@ -93,6 +97,9 @@ if (!existsSync(exe)) fail(`${exe} not found`);
 rmSync(out, { recursive: true, force: true });
 mkdirSync(emuOut, { recursive: true });
 mkdirSync(licOut, { recursive: true });
+mkdirSync(listOut, { recursive: true });
+if (process.env.FZH_SHADER_LIST && !existsSync(list)) fail(`${list} not found`);
+if (existsSync(list)) copy(list, join(listOut, "CUSA11182.fzhpack"));
 
 copy(exe, join(emuOut, "shadps4.exe"));
 
@@ -153,3 +160,4 @@ writeFileSync(
 const size = (dir) => readdirSync(dir, { recursive: true }).reduce((n, f) => n + (statSync(join(dir, f)).isFile() ? statSync(join(dir, f)).size : 0), 0);
 console.log(`bundle-emulator: commit ${commit}${dirty ? "-dirty" : ""}, runtime ${runtime.join(" ")}`);
 console.log(`bundle-emulator: emulator ${(size(emuOut) / 1048576).toFixed(1)} MB, licences ${(size(licOut) / 1024).toFixed(0)} KB`);
+console.log(existsSync(list) ? `bundle-emulator: shader list ${list} (${(statSync(list).size / 1024).toFixed(0)} KB)` : "bundle-emulator: no shader list");

@@ -95,12 +95,15 @@ For example a server on a host that assigns its own ports:
 `play.example:40001:40002:40002:40003:40001`.
 
 The bundled resources also include `patches/*.xml` and `tools/input/warmup.txt`
-(`src-tauri/tauri.conf.json`).
+(`src-tauri/tauri.conf.json`), and the shader list when `launcher/shaders/CUSA11182.fzhpack` (or
+the file `FZH_SHADER_LIST` names) exists: `scripts/bundle-emulator.mjs` copies it into
+`src-tauri/bundle/shaders/` ([releasing.md](releasing.md)). Without it the launcher skips the
+shader step.
 
 ### Development overrides
 
 At run time, environment variables or `<data>\dev.json` (`"emulator"`, `"patches"`) replace the
-bundled parts: `FZH_DATA_DIR`, `FZH_EMULATOR`, `FZH_PATCHES`, `FZH_WARMUP_SCRIPT`.
+bundled parts: `FZH_DATA_DIR`, `FZH_EMULATOR`, `FZH_PATCHES`, `FZH_WARMUP_SCRIPT`, `FZH_SHADER_LIST`.
 `<data>` is `%LOCALAPPDATA%\com.fzh-resurrection.launcher`. For `npm run tauri dev`:
 
 ```

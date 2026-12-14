@@ -208,6 +208,23 @@ export interface ShaderCacheState {
   roundSeconds: number;
 }
 
+export type ShaderPackStatus = "pending" | "downloading" | "preparing" | "ready" | "unavailable" | "failed";
+
+/** The shader list bundled with the launcher, merged with the shared list from the server: prepared into the cache from the player's game files before PLAY. `downloading`: a newer shared list is being fetched. */
+export interface ShaderPackState {
+  status: ShaderPackStatus;
+  /** 0–100 while preparing. */
+  percent: number;
+  /** The pipelines the list names; null when this launcher has no list. */
+  pipelines: number | null;
+  /** Pipelines the preparation for this game added; null when not prepared yet or not merged. */
+  added: number | null;
+  /** Why the last attempt failed. */
+  reason: Msg | null;
+  /** PLAY answers `shaders_pending` while this is true. */
+  blocksPlay: boolean;
+}
+
 export interface Session {
   onlineId: string;
   email: string;
@@ -370,6 +387,7 @@ export type BackendErrorCode =
   | "game_running"
   | "game_not_ready"
   | "busy"
+  | "shaders_pending"
   | "unsupported"
   | "io"
   | "internal";
@@ -397,6 +415,7 @@ export interface BackendEvents {
   "prepare-progress": PrepareProgress;
   "install-progress": InstallProgress;
   "cache-progress": ShaderCacheState;
+  "shader-pack": ShaderPackState;
   friends: FriendsState;
   /** The server refused the stored account and the launcher signed it out (`session` null), or `inUseElsewhere` changed. */
   account: AccountState;
@@ -455,6 +474,9 @@ export interface Backend {
   startShaderWarmup(): Promise<ShaderCacheState>;
   cancelShaderWarmup(): Promise<ShaderCacheState>;
   clearShaderCache(): Promise<ShaderCacheState>;
+  getShaderPack(): Promise<ShaderPackState>;
+  /** Starts preparing the shaders now (PLAY while the list is pending, or Retry); progress comes as `shader-pack`. */
+  prepareShaders(): Promise<ShaderPackState>;
 
   getAccount(): Promise<AccountState>;
   /** Signs in to an existing account with its recovery code (any case, dashes optional). */

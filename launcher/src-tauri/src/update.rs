@@ -115,6 +115,9 @@ fn refuse_while_busy(app: &AppHandle) -> Res<()> {
     if state.install.is_running() {
         return Err(commands::installing());
     }
+    if state.shaders.is_active() {
+        return Err(crate::shaders::running());
+    }
     Ok(())
 }
 

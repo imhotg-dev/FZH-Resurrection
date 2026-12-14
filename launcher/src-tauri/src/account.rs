@@ -633,6 +633,14 @@ impl Account {
         result
     }
 
+    /// The signed-in account's shadNet token, which the server takes as a bearer for the account
+    /// (`GetToken (39)` on the launcher's session).
+    pub fn token(&self, env: &EnvRef) -> Res<String> {
+        stored(env).ok_or_else(not_signed_in)?;
+        let (conn, host) = self.ensure(env)?;
+        Ok(shadnet::get_token(&conn, &host)?.token)
+    }
+
     pub fn get_friends(&self, env: &EnvRef) -> Res<FriendsState> {
         if stored(env).is_none() {
             return Err(BackendError::new("not_signed_in", "backend.not_signed_in_friends", "Sign in to see your friends."));
@@ -865,7 +873,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("fzh-account-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let none = PathBuf::from("missing");
-            let layout = Layout { data: dir.clone(), emulator: none.clone(), patches: none.clone(), licences: none.clone(), warmup_script: none };
+            let layout = Layout { data: dir.clone(), emulator: none.clone(), patches: none.clone(), licences: none.clone(), warmup_script: none.clone(), shader_list: none };
             let test = Arc::new(TestEnv { layout, account: Account::default(), vault: MemoryVault::default(), events: Mutex::default() });
             Pc { dir, env: test.clone(), test }
         }

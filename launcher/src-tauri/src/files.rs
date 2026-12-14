@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn building_the_mod_pak_removes_the_one_of_earlier_versions() {
         let root = std::env::temp_dir().join(format!("fzh-modpak-{}", std::process::id()));
-        let layout = Layout { data: root.join("data"), emulator: PathBuf::new(), patches: PathBuf::new(), licences: PathBuf::new(), warmup_script: PathBuf::new() };
+        let layout = Layout { data: root.join("data"), emulator: PathBuf::new(), patches: PathBuf::new(), licences: PathBuf::new(), warmup_script: PathBuf::new(), shader_list: PathBuf::new() };
         let dump = DumpInfo { path: root.join("dump").display().to_string(), title_id: "CUSA11182".into(), region: "EU".into(), version: "01.83".into(), source: Source::Folder };
         let pak = game_pak(Path::new(&dump.path));
         std::fs::create_dir_all(pak.parent().unwrap()).unwrap();

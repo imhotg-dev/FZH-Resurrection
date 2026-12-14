@@ -27,6 +27,7 @@ aes = "0.8"
 sha2 = "0.10"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 getrandom = "0.3"
+minisign-verify = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

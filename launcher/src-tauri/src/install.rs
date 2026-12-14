@@ -733,6 +733,7 @@ mod tests {
             patches: data.join("p"),
             licences: data.join("l"),
             warmup_script: data.join("w.txt"),
+            shader_list: data.join("l.fzhpack"),
         }
     }
 
