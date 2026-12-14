@@ -24,6 +24,7 @@ import { handleHttp } from "./http/index.js";
 import { PresenceStore } from "./http/webapi/presencestore.js";
 import { purgeUserFromSessions } from "./http/webapi/sessions.js";
 import { SessionStore } from "./http/webapi/sessionstore.js";
+import { ShaderStore } from "./shaders/store.js";
 
 const CLOSE_NORMAL = 1000;
 const CLOSE_PROTOCOL_ERROR = 1002;
@@ -49,6 +50,7 @@ export class Hub extends DurableObject {
         this.sessionLog = new SessionLog(ctx.storage);
         this.requestLog = new RequestLog(ctx.storage, this.backendConfig.requestLogEntries);
         this.relaySource = staticRelaySource(this.backendConfig.relayList);
+        this.shaders = new ShaderStore(ctx.storage, env.SHADER_LIST_KEY ?? "");
         // TrophiesEnabled is on in the shadnet.cfg we run.
         this.config = {
             registrationSecretKey: env.REGISTRATION_SECRET_KEY ?? "",

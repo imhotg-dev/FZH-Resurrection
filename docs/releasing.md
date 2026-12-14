@@ -23,6 +23,38 @@ npm run tauri signer generate -- -w %USERPROFILE%\.tauri\fzh-resurrection.key
   builds and runs, but updates are off: About shows no update controls and each start logs
   "Updates are off: this build has no update key."
 
+## Shared shader list key (once)
+
+The Cloudflare server signs the shared shader list, and the launcher prepares a list only when its
+signature matches the public key built into it (docs/launcher-contract.md, "Shared shader list").
+Until that key is set, launchers fetch no shared list and keep the one they ship.
+
+```
+cd server\cloudflare
+node tools\shader-list-key.mjs
+```
+
+It prints two lines and writes nothing to disk:
+
+- `SHADER_LIST_KEY=<secret>`: give the part after `=` to the Worker as a secret, never in a file of
+  the repo: `npx wrangler secret put SHADER_LIST_KEY` and paste it. Keep a copy with the owner
+  (password manager plus an offline backup). Whoever has it can sign lists every launcher with the
+  public key accepts. Losing it means a new pair and a launcher release before lists flow again.
+- `public key: RW...`: put it in `launcher/src-tauri/src/sharedlist.rs`, `PUBLIC_KEY`, in place
+  of `PUBKEY_PLACEHOLDER` (`SHADER-LIST-PUBLIC-KEY-NOT-SET`), and commit. Launchers built from then
+  on check lists with it. A debug build reads `FZH_SHADER_LIST_PUBKEY` instead, for tests with a
+  throwaway pair.
+
+Changing the pair: set the new secret, release a launcher with the new public key. The server signs
+its current list again with the new key the next time a manifest is asked for, so launchers with
+the old key refuse it from then on (they keep the list they have) until they update.
+
+Sending entries is on for cache format 7.7.4 only: `UPLOAD_FORMATS` in `sharedlist.rs` lists
+it, because the emulator writes those files field by field, with nothing of its memory and no
+native code (the contract explains it). The formats before (7.6.3 and older) carry fragments of the
+emulator's memory and must never be added there. A new cache format is added only after a cache of
+it was checked the same way (leak scan, two recordings compared).
+
 ## The release script
 
 `tools\release.ps1` does the steps of "Building a release" from 3 on, "latest.json" and, with

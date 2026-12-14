@@ -226,6 +226,24 @@ sudo tar czf fzh-backup.tar.gz -C /srv fzh
 Restore by extracting into the same place before running `install.sh`. The backup contains the
 key and shadNet's password hashes: keep it private.
 
+## Shared shader list
+
+The shared shader list (docs/launcher-contract.md, "Shared shader list") exists only on the
+Cloudflare server (`server/cloudflare/`). The Python backend of these set-ups does not have it and
+answers `404` to `/shaders/v1/`, which launchers take as "no shared list": they prepare the list
+they ship, and nothing waits.
+
+On a Cloudflare server it is on while the Worker secret `SHADER_LIST_KEY` is set
+(`node tools/shader-list-key.mjs` makes a pair; docs/releasing.md, "Shared shader list key"). The
+launcher accepts a list only when it is signed with the key the launcher was built with, so a
+self-hosted server's list is prepared only by launchers built with that server's public key
+(`PUBLIC_KEY` in `launcher/src-tauri/src/sharedlist.rs`); released launchers refuse it, log
+"the shared list was refused" and keep their own. Without the secret every `/shaders/` path answers
+`404`. With `IMPORT_KEY` set, `GET /admin/v1/shaders` counts what is stored, pending and published
+per game and cache format; `DELETE /admin/v1/shaders/<game>/<format>/<file>` removes a file and
+keeps it out; `PUT` and `DELETE /admin/v1/shaders/bans/<Online ID>` ban and unban an account's
+files.
+
 ## Security
 
 - Nothing is encrypted: shadNet and the backend speak plain TCP/HTTP. The account password
@@ -245,6 +263,12 @@ key and shadNet's password hashes: keep it private.
 - With `FZH_GAME_LOGIN=open` anyone who knows a player's shadNet account id (a small number) can
   log in as that player and read or change their progress.
 - Avatar uploads need a valid shadNet token of the avatar's owner.
+- Shared shader list (Cloudflare server only): entries need a valid shadNet token; every check and
+  limit is the server's (names, sizes, counts, the cache format, the metas a key names, 24 lists per
+  account a day, 10,000 files per account). A file is published only when two accounts sent the
+  same bytes, so one account cannot publish alone; two accounts that agree can. The emulator checks
+  every key and meta before use and rebuilds the shaders from the player's own game files, the list
+  is signed and checked by the launcher, and an admin can remove a file or ban an account.
 - The relay forwards only between registered addresses and checks that a registration comes from
   the address it claims, but anyone can register and use bandwidth.
 - shadNet's admin and member APIs are off.
