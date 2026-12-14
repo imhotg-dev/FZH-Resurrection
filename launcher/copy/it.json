@@ -431,21 +431,23 @@
   },
   "cache": {
     "title": "Cache degli shader",
+    "pack": {
+      "applied": { "one": "1 shader pronto", "other": "{count} shader pronti" },
+      "pending": { "one": "1 shader da preparare", "other": "{count} shader da preparare" },
+      "busy": "Preparazione in corso · {percent}%",
+      "downloading": "Download dell'elenco condiviso",
+      "failed": "Preparazione degli shader non riuscita: {reason}",
+      "unavailable": "Questa versione del launcher non prepara shader in anticipo",
+      "retryBtn": "Riprova",
+      "note": "Generati dai file del gioco in meno di un minuto. Gli shader non ancora coperti dall'elenco si compilano in sottofondo durante le partite.",
+      "sharedNote": "I giocatori che hanno effettuato l'accesso contribuiscono con gli shader usati dal gioco, così l'elenco condiviso migliora per tutti."
+    },
+    "warmupTitle": "Preriscaldamento (facoltativo)",
     "ready": "Pronta", "empty": "Vuota",
     "warming": "Preriscaldamento · round {round} di {rounds}",
     "warmingNote": "Il gioco si apre in una finestra sul monitor e gioca da solo una partita TRAINING, circa {minutes} minuti a round. Tieni spento il visore e non toccare il PC finché non finisce.",
-    "emptyNote": "Nelle prime partite gli shader si compilano in sottofondo: alcuni oggetti possono comparire in ritardo.",
-    "generalNote": "Il preriscaldamento apre il gioco e lo lascia giocare partite TRAINING da solo per compilare gli shader prima che entri tu.{total} Tieni spento il visore e non toccare il PC.",
+    "generalNote": "Compila ulteriori shader giocando partite TRAINING da solo sul monitor.{total} Tieni spento il visore e non toccare il PC.",
     "totalTime": " Ogni round dura circa {round} minuti ({min}–{max} in tutto). Si ferma dopo due round tranquilli di fila.",
-    "pack": {
-      "applied": { "one": "Shader dai file del gioco: 1 pronto", "other": "Shader dai file del gioco: {count} pronti" },
-      "pending": { "one": "Shader dai file del gioco: 1 da preparare", "other": "Shader dai file del gioco: {count} da preparare" },
-      "busy": "Shader dai file del gioco: preparazione · {percent}%",
-      "downloading": "Shader dai file del gioco: download dell'elenco condiviso",
-      "failed": "Preparazione degli shader non riuscita: {reason}",
-      "unavailable": "Questa versione del launcher non prepara shader in anticipo",
-      "retryBtn": "Riprova"
-    },
     "warmUpBtn": "Preriscalda", "cancelBtn": "Annulla preriscaldamento", "clearBtn": "Svuota"
   },
 
@@ -728,7 +730,7 @@
     },
     "clearCache": {
       "title": "Svuotare la cache degli shader?",
-      "body": "Gli shader si ricompileranno durante le prossime partite: alcuni oggetti potrebbero comparire in ritardo finché la cache non si riempie.",
+      "body": "Tutti gli shader nella cache vengono rimossi. L'elenco viene preparato di nuovo alla prossima partita; nel frattempo alcuni oggetti possono comparire in ritardo.",
       "confirm": "Svuota"
     },
     "saveReportPicker": "Salva segnalazione"

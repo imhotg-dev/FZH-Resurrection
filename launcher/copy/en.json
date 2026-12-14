@@ -431,21 +431,23 @@
   },
   "cache": {
     "title": "Shader cache",
+    "pack": {
+      "applied": { "one": "1 shader prepared", "other": "{count} shaders prepared" },
+      "pending": { "one": "1 shader to prepare", "other": "{count} shaders to prepare" },
+      "busy": "Preparing shaders · {percent}%",
+      "downloading": "Downloading the shared list",
+      "failed": "Shader preparation failed: {reason}",
+      "unavailable": "This build does not prepare shaders in advance",
+      "retryBtn": "Retry",
+      "note": "Built from your game files in well under a minute. Shaders the list does not cover compile in the background while you play.",
+      "sharedNote": "Signed-in players also contribute the shader entries their game used, so the shared list grows for everyone."
+    },
+    "warmupTitle": "Warm-up (optional)",
     "ready": "Ready", "empty": "Empty",
     "warming": "Warming up · round {round} of {rounds}",
     "warmingNote": "The game opens in a window on the monitor and plays a solo TRAINING match by itself, about {minutes} minutes per round. Keep the headset off and leave the PC alone until it finishes.",
-    "emptyNote": "The first few matches compile shaders in the background: some objects may pop in late.",
-    "generalNote": "The warm-up opens the game and lets it play solo TRAINING matches to compile shaders before you play.{total} Keep the headset off and leave the PC alone.",
+    "generalNote": "Compiles additional shaders by running solo TRAINING matches on the monitor.{total} Keep the headset off and leave the PC alone.",
     "totalTime": " Each round takes about {round} minutes ({min}–{max} total). It stops after two quiet rounds in a row.",
-    "pack": {
-      "applied": { "one": "Shaders from your game files: 1 prepared", "other": "Shaders from your game files: {count} prepared" },
-      "pending": { "one": "Shaders from your game files: 1 to prepare", "other": "Shaders from your game files: {count} to prepare" },
-      "busy": "Shaders from your game files: preparing · {percent}%",
-      "downloading": "Shaders from your game files: getting the shared list",
-      "failed": "Preparing the shaders failed: {reason}",
-      "unavailable": "This version of the launcher prepares no shaders in advance",
-      "retryBtn": "Retry"
-    },
     "warmUpBtn": "Warm up", "cancelBtn": "Cancel warm-up", "clearBtn": "Clear"
   },
 
@@ -728,7 +730,7 @@
     },
     "clearCache": {
       "title": "Clear shader cache?",
-      "body": "Shaders recompile during the next matches: objects may pop in late until the cache fills again.",
+      "body": "All cached shaders are removed. The shader list is prepared again the next time you play; until then, objects may pop in late.",
       "confirm": "Clear"
     },
     "saveReportPicker": "Save problem report"

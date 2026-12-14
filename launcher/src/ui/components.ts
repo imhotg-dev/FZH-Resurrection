@@ -169,17 +169,24 @@ export function shaderRow(): string {
 export function cacheBox(): string {
   const s = CACHE.status;
   const round = minutes(CACHE.roundSeconds);
-  const label =
-    s === "ready" ? th("cache.ready") : s === "empty" ? th("cache.empty") : th("cache.warming", { round: CACHE.round, rounds: CACHE.rounds });
   const title = `<h6>${th("cache.title")}</h6>`;
+  const pack = packLine();
+  const packNote = `<p class="b-note">${th("cache.pack.note")}</p>`;
+  const sharedNote = PR.in ? `<p class="b-note">${th("cache.pack.sharedNote")}</p>` : "";
+  const warmTitle = `<h6>${th("cache.warmupTitle")}</h6>`;
+  const warmLabel =
+    s === "ready" ? th("cache.ready") : s === "empty" ? th("cache.empty") : th("cache.warming", { round: CACHE.round, rounds: CACHE.rounds });
+  const warmDot = s === "ready" ? "ok" : "";
+  const warmStatus = `<div class="b-cache"><i class="dot ${warmDot}"></i><b>${warmLabel}</b></div>`;
+  const canClear = (s === "ready" || SP.status === "ready") && !app.run;
   if (s === "warming")
-    return `<div class="b-rows b-pad">${title}<div class="b-cache"><i class="dot"></i><b>${label}</b></div>${packLine()}<p class="b-note">${th("cache.warmingNote", { minutes: round })}</p><div class="b-acts"><button class="btn" data-cache="cancel">${th("cache.cancelBtn")}</button><button class="btn" data-cache="clear" disabled>${th("cache.clearBtn")}</button></div></div>`;
+    return `<div class="b-rows b-pad">${title}${pack}${packNote}${sharedNote}${warmTitle}${warmStatus}<p class="b-note">${th("cache.warmingNote", { minutes: round })}</p><div class="b-acts"><button class="btn" data-cache="cancel">${th("cache.cancelBtn")}</button><button class="btn" data-cache="clear" disabled>${th("cache.clearBtn")}</button></div></div>`;
   const total = CACHE.roundSeconds
     ? t("cache.totalTime", { round, min: minutes(CACHE.minRounds * CACHE.roundSeconds), max: minutes(CACHE.rounds * CACHE.roundSeconds) })
     : "";
-  const what = (s === "empty" ? th("cache.emptyNote") + " " : "") + th("cache.generalNote", { total });
+  const warmNote = `<p class="b-note">${th("cache.generalNote", { total })}</p>`;
   const blocker = warmupBlocker();
-  return `<div class="b-rows b-pad">${title}<div class="b-cache"><i class="dot ${s === "ready" ? "ok" : ""}"></i><b>${label}</b></div>${packLine()}<p class="b-note">${what}</p>${blocker ? `<p class="b-note">${th(blocker)}</p>` : ""}<div class="b-acts"><button class="btn fill" data-cache="warm" ${blocker ? "disabled" : ""}>${th("cache.warmUpBtn")}</button><button class="btn" data-cache="clear" ${s === "ready" && !app.run ? "" : "disabled"}>${th("cache.clearBtn")}</button></div></div>`;
+  return `<div class="b-rows b-pad">${title}${pack}${packNote}${sharedNote}${warmTitle}${warmStatus}${warmNote}${blocker ? `<p class="b-note">${th(blocker)}</p>` : ""}<div class="b-acts"><button class="btn fill" data-cache="warm" ${blocker ? "disabled" : ""}>${th("cache.warmUpBtn")}</button><button class="btn" data-cache="clear" ${canClear ? "" : "disabled"}>${th("cache.clearBtn")}</button></div></div>`;
 }
 
 export function checkBox(): string {
