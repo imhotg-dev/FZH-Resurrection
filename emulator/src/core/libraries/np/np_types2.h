@@ -971,6 +971,17 @@ struct OrbisNpMatching2RoomUpdate {
     OrbisNpMatching2PresenceOptionData optData;
 };
 
+// Room owner update information
+struct OrbisNpMatching2RoomOwnerUpdate {
+    OrbisNpMatching2RoomMemberId prevOwner;
+    OrbisNpMatching2RoomMemberId newOwner;
+    OrbisNpMatching2EventCause eventCause;
+    u8 padding[3];
+    OrbisNpMatching2PresenceOptionData optData;
+};
+static_assert(sizeof(OrbisNpMatching2RoomOwnerUpdate) == 0x20);
+static_assert(offsetof(OrbisNpMatching2RoomOwnerUpdate, optData) == 0x8);
+
 // Room member update information
 struct OrbisNpMatching2RoomMemberUpdate {
     OrbisNpMatching2RoomMemberDataInternal* roomMemberDataInternal;

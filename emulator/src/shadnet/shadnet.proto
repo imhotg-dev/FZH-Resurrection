@@ -22,6 +22,9 @@ message LoginRequest {
     string title_id    = 4;  // running title serial (param.sfo TITLE_ID), for presence gameTitleInfo
     string title_name  = 5;  // running title name (param.sfo TITLE)
     bool appear_offline = 6; // user's Appear-Offline preference (handled as offline by others)
+    // Not in upstream shadNet. Bit 0: the client handles the RoomDestroyed (0x1104) and
+    // RoomOwnerChanged (0x1105) room events. Clients that predate the field send 0.
+    uint32 features = 7;
 }
 
 // Mid-session Appear-Offline toggle.
@@ -592,7 +595,8 @@ message GetAuthorizationCodeReply {
 // NotificationType::RoomEvent (10) — every room event maps onto
 // OrbisNpMatching2RoomEventCallback(ctxId, roomId, event, data). The Orbis
 // event id (0x11xx) is carried in `event`; the data shape depends on it:
-// member events fill `member`; room-data-updated fills bin_attrs + flags.
+// member events fill `member`; room-data-updated fills bin_attrs + flags;
+// room-owner-changed fills `member` with the new owner and prev_owner_member_id.
 message NotifyRoomEvent {
     uint32                   ctx_id      = 1;
     uint64                   room_id     = 2;
@@ -604,6 +608,7 @@ message NotifyRoomEvent {
     uint32                   flags       = 8;
     bool                     has_passwd_mask = 9;
     uint64                   passwd_slot_mask = 10;
+    uint32                   prev_owner_member_id = 11;
 }
 
 // NotificationType::RoomMessage (11) maps onto

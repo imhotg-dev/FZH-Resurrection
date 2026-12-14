@@ -67,17 +67,53 @@ struct RoomCache {
     std::vector<std::vector<u8>> bin_buffers;
     std::map<OrbisNpMatching2RoomGroupId, OrbisNpMatching2RoomGroup> groups;
     std::map<OrbisNpMatching2RoomMemberId, MemberCache> members;
+    OrbisNpMatching2RoomMemberId my_member_id = 0;
+    OrbisNpMatching2RoomMemberId owner_member_id = 0;
     bool owner = false;
+    // Signaling with the other members, room by room: a context in its squad and a lobby at once
+    // is connected to the members of both, and member ids repeat across rooms.
+    std::map<OrbisNpMatching2RoomMemberId, PeerInfo> peers;
 };
 
 struct Matching2ContextCache {
     mutable std::recursive_mutex mutex;
-    std::map<OrbisNpMatching2RoomMemberId, PeerInfo> peers;
     std::map<OrbisNpMatching2RoomId, RoomCache> rooms;
+    // Rooms the context is still in after entering another one (a squad while in a lobby). The
+    // context's room id names the one entered last; events and signaling go on in all of them.
+    std::map<OrbisNpMatching2RoomId, RoomCache> other_rooms;
+
+    RoomCache* FindRoom(OrbisNpMatching2RoomId room_id) {
+        if (const auto it = rooms.find(room_id); it != rooms.end()) {
+            return &it->second;
+        }
+        if (const auto it = other_rooms.find(room_id); it != other_rooms.end()) {
+            return &it->second;
+        }
+        return nullptr;
+    }
+
+    template <typename F>
+    void ForEachRoom(F&& f) {
+        for (auto& [room_id, room] : rooms) {
+            f(room_id, room);
+        }
+        for (auto& [room_id, room] : other_rooms) {
+            f(room_id, room);
+        }
+    }
+
+    PeerInfo* FindPeer(OrbisNpMatching2RoomId room_id, OrbisNpMatching2RoomMemberId member_id) {
+        RoomCache* room = FindRoom(room_id);
+        if (!room) {
+            return nullptr;
+        }
+        const auto it = room->peers.find(member_id);
+        return it != room->peers.end() ? &it->second : nullptr;
+    }
 
     void Reset() {
-        peers.clear();
         rooms.clear();
+        other_rooms.clear();
     }
 };
 

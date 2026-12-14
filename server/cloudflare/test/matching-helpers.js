@@ -7,21 +7,25 @@ export const Event = Object.freeze({
     MemberJoined: 0x1101,
     MemberLeft: 0x1102,
     KickedOut: 0x1103,
+    RoomDestroyed: 0x1104,
+    OwnerChanged: 0x1105,
     RoomDataInternal: 0x1106,
     MemberDataInternal: 0x1107,
 });
 
 export const OWNER = 0x80000000;
+export const AUTO_GRANT = 0x80000000;
 export const FULL = 0x20000000;
 export const HIDDEN = 0x10000000;
 
 // A title id of its own, so each test has its own room pool.
 export const newTitle = () => uniqueName("T");
 
-// A signed-in player of `titleId` with a started matching context `ctxId`.
-export async function player(titleId, { ctxId = 7, headers = {}, start = true } = {}) {
+// A signed-in player of `titleId` with a started matching context `ctxId`. `features` is the
+// login's ClientFeature bits.
+export async function player(titleId, { ctxId = 7, headers = {}, start = true, features = 0 } = {}) {
     const account = await newAccount();
-    const client = await signIn(account, { titleId }, headers);
+    const client = await signIn(account, { titleId, features }, headers);
     if (start) await ok(client, Command.ContextStart, shadnet.ContextStartRequest, { ctxId });
     client.npid = account.npid;
     return client;

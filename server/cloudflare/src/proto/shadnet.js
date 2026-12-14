@@ -32,6 +32,7 @@ export const shadnet = $root.shadnet = (() => {
         LoginRequest.prototype.titleId = "";
         LoginRequest.prototype.titleName = "";
         LoginRequest.prototype.appearOffline = false;
+        LoginRequest.prototype.features = 0;
 
         LoginRequest.encode = function (m, w, q) {
             if (!w)
@@ -52,6 +53,8 @@ export const shadnet = $root.shadnet = (() => {
                 w.uint32(42).string(m.titleName);
             if (m.appearOffline != null && $Object.hasOwnProperty.call(m, "appearOffline") && m.appearOffline !== false)
                 w.uint32(48).bool(m.appearOffline);
+            if (m.features != null && $Object.hasOwnProperty.call(m, "features") && m.features !== 0)
+                w.uint32(56).uint32(m.features);
             if (m.$unknowns != null && $Object.hasOwnProperty.call(m, "$unknowns"))
                 for (var i = 0; i < m.$unknowns.length; ++i)
                     w.raw(m.$unknowns[i]);
@@ -137,6 +140,15 @@ export const shadnet = $root.shadnet = (() => {
                             m.appearOffline = v;
                         else
                             delete m.appearOffline;
+                        continue;
+                    }
+                case 7: {
+                        if (u !== 0)
+                            break;
+                        if (v = r.uint32())
+                            m.features = v;
+                        else
+                            delete m.features;
                         continue;
                     }
                 }
@@ -9391,6 +9403,7 @@ export const shadnet = $root.shadnet = (() => {
         NotifyRoomEvent.prototype.flags = 0;
         NotifyRoomEvent.prototype.hasPasswdMask = false;
         NotifyRoomEvent.prototype.passwdSlotMask = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+        NotifyRoomEvent.prototype.prevOwnerMemberId = 0;
 
         NotifyRoomEvent.encode = function (m, w, q) {
             if (!w)
@@ -9421,6 +9434,8 @@ export const shadnet = $root.shadnet = (() => {
                 w.uint32(72).bool(m.hasPasswdMask);
             if (m.passwdSlotMask != null && $Object.hasOwnProperty.call(m, "passwdSlotMask") && (typeof m.passwdSlotMask === "object" ? m.passwdSlotMask.low || m.passwdSlotMask.high : m.passwdSlotMask !== 0))
                 w.uint32(80).uint64(m.passwdSlotMask);
+            if (m.prevOwnerMemberId != null && $Object.hasOwnProperty.call(m, "prevOwnerMemberId") && m.prevOwnerMemberId !== 0)
+                w.uint32(88).uint32(m.prevOwnerMemberId);
             if (m.$unknowns != null && $Object.hasOwnProperty.call(m, "$unknowns"))
                 for (var i = 0; i < m.$unknowns.length; ++i)
                     w.raw(m.$unknowns[i]);
@@ -9538,6 +9553,15 @@ export const shadnet = $root.shadnet = (() => {
                             m.passwdSlotMask = v;
                         else
                             delete m.passwdSlotMask;
+                        continue;
+                    }
+                case 11: {
+                        if (u !== 0)
+                            break;
+                        if (v = r.uint32())
+                            m.prevOwnerMemberId = v;
+                        else
+                            delete m.prevOwnerMemberId;
                         continue;
                     }
                 }

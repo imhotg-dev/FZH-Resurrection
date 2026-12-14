@@ -95,6 +95,7 @@ struct CallbackPayload {
     std::unique_ptr<OrbisNpMatching2RoomMemberDataInternalUpdateA>
         room_member_data_internal_update_a;
     std::unique_ptr<OrbisNpMatching2RoomUpdate> room_update;
+    std::unique_ptr<OrbisNpMatching2RoomOwnerUpdate> room_owner_update;
     std::unique_ptr<OrbisNpMatching2RoomDataInternalUpdate> room_data_internal_update;
     std::unique_ptr<OrbisNpMatching2FlagAttr> event_chg_flag_attr;
     std::unique_ptr<OrbisNpMatching2FlagAttr> event_prev_flag_attr;
@@ -162,6 +163,7 @@ struct CallbackPayload {
         room_member_data_internal_update.reset();
         room_member_data_internal_update_a.reset();
         room_update.reset();
+        room_owner_update.reset();
         room_data_internal_update.reset();
         event_chg_flag_attr.reset();
         event_prev_flag_attr.reset();
@@ -338,6 +340,9 @@ void* BuildCreateJoinRoomPayloadA(ContextObject& ctx, CallbackPayload& payload,
                                   const shadnet::CreateJoinRoomResponse& resp);
 void* BuildLeaveRoomPayload(ContextObject& ctx, CallbackPayload& payload,
                             const shadnet::LeaveRoomReply& resp);
+// With no room entered last, makes the last other room the context is still in the one entered
+// last again. The caller holds the cache.
+bool ResumeOtherRoom(ContextObject& ctx, Matching2ContextCache& cache);
 void* BuildGetWorldInfoListPayload(ContextObject& ctx, CallbackPayload& payload,
                                    const shadnet::GetWorldInfoListReply& resp);
 void* BuildSearchRoomPayload(ContextObject& ctx, CallbackPayload& payload,

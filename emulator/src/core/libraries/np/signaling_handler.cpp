@@ -617,27 +617,22 @@ void QueueMatching2DeadForTransport(s32 transport_id, s32 error_code) {
             continue;
         }
         auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
-        for (auto& [member_id, peer] : cache->peers) {
-            if (peer.conn_id != transport_id) {
-                continue;
-            }
-            const NpMatching2::OrbisNpMatching2RoomId room_id = [&]() {
-                for (const auto& [rid, room] : cache->rooms) {
-                    if (room.members.find(member_id) != room.members.end()) {
-                        return rid;
-                    }
+        cache->ForEachRoom([&](NpMatching2::OrbisNpMatching2RoomId room_id,
+                               NpMatching2::RoomCache& room) {
+            for (auto& [member_id, peer] : room.peers) {
+                if (peer.conn_id != transport_id) {
+                    continue;
                 }
-                return static_cast<NpMatching2::OrbisNpMatching2RoomId>(0);
-            }();
-            peer.status = kMatching2ConnInactive;
-            peer.sent_established = false;
-            peer.active_since_us = 0;
-            if (room_id != 0) {
-                NpMatching2::QueueMatching2SignalingEvent(
-                    *ctx, room_id, member_id, NpMatching2::ORBIS_NP_MATCHING2_SIGNALING_EVENT_DEAD,
-                    error_code);
+                peer.status = kMatching2ConnInactive;
+                peer.sent_established = false;
+                peer.active_since_us = 0;
+                if (room.members.contains(member_id)) {
+                    NpMatching2::QueueMatching2SignalingEvent(
+                        *ctx, room_id, member_id,
+                        NpMatching2::ORBIS_NP_MATCHING2_SIGNALING_EVENT_DEAD, error_code);
+                }
             }
-        }
+        });
     }
 }
 
@@ -1143,38 +1138,32 @@ void SyncMatching2Peers() {
                 continue;
             }
             auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
-            for (const auto& [member_id, peer] : cache->peers) {
-                if (peer.conn_id == 0) {
-                    continue;
-                }
-                const auto transport_it =
-                    NpHandler::GetInstance().GetSignalingState().peer_transports.find(peer.conn_id);
-                if (transport_it ==
-                    NpHandler::GetInstance().GetSignalingState().peer_transports.end()) {
-                    continue;
-                }
-                NpMatching2::OrbisNpMatching2RoomId room_id = 0;
-                for (const auto& [rid, room] : cache->rooms) {
-                    if (room.members.find(member_id) != room.members.end()) {
-                        room_id = rid;
-                        break;
+            cache->ForEachRoom([&](NpMatching2::OrbisNpMatching2RoomId room_id,
+                                   NpMatching2::RoomCache& room) {
+                for (const auto& [member_id, peer] : room.peers) {
+                    if (peer.conn_id == 0 || !room.members.contains(member_id)) {
+                        continue;
                     }
+                    const auto transport_it =
+                        NpHandler::GetInstance().GetSignalingState().peer_transports.find(
+                            peer.conn_id);
+                    if (transport_it ==
+                        NpHandler::GetInstance().GetSignalingState().peer_transports.end()) {
+                        continue;
+                    }
+                    const auto& transport = transport_it->second;
+                    snapshots.push_back({
+                        .ctx_id = ctx->ctx_id,
+                        .room_id = room_id,
+                        .member_id = member_id,
+                        .transport_id = peer.conn_id,
+                        .status = transport.status,
+                        .addr = transport.addr,
+                        .port = transport.port,
+                        .rtt = AverageRtt(transport),
+                    });
                 }
-                if (room_id == 0) {
-                    continue;
-                }
-                const auto& transport = transport_it->second;
-                snapshots.push_back({
-                    .ctx_id = ctx->ctx_id,
-                    .room_id = room_id,
-                    .member_id = member_id,
-                    .transport_id = peer.conn_id,
-                    .status = transport.status,
-                    .addr = transport.addr,
-                    .port = transport.port,
-                    .rtt = AverageRtt(transport),
-                });
-            }
+            });
         }
     }
 
@@ -1185,8 +1174,13 @@ void SyncMatching2Peers() {
             continue;
         }
         auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
-        auto& peer =
-            cache->peers[static_cast<NpMatching2::OrbisNpMatching2RoomMemberId>(s.member_id)];
+        NpMatching2::PeerInfo* const found = cache->FindPeer(
+            static_cast<NpMatching2::OrbisNpMatching2RoomId>(s.room_id),
+            static_cast<NpMatching2::OrbisNpMatching2RoomMemberId>(s.member_id));
+        if (!found) {
+            continue;
+        }
+        auto& peer = *found;
         peer.conn_id = s.transport_id;
         peer.member_id = static_cast<NpMatching2::OrbisNpMatching2RoomMemberId>(s.member_id);
         peer.addr = s.addr;
@@ -1389,13 +1383,18 @@ bool FindMatching2MemberNpId(OrbisNpAccountId account_id, OrbisNpId* out_npid) {
             continue;
         }
         auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
-        for (const auto& [room_id, room] : cache->rooms) {
+        bool found = false;
+        cache->ForEachRoom([&](NpMatching2::OrbisNpMatching2RoomId, NpMatching2::RoomCache& room) {
             for (const auto& [member_id, member] : room.members) {
-                if (member.account_id == account_id && member.np_id.handle.data[0] != '\0') {
+                if (!found && member.account_id == account_id &&
+                    member.np_id.handle.data[0] != '\0') {
                     *out_npid = member.np_id;
-                    return true;
+                    found = true;
                 }
             }
+        });
+        if (found) {
+            return true;
         }
     }
     return false;
@@ -1579,6 +1578,7 @@ void StartMatching2(NpMatching2::ContextObject& ctx) {
     }
 
     struct PeerTarget {
+        NpMatching2::OrbisNpMatching2RoomId room_id;
         NpMatching2::OrbisNpMatching2RoomMemberId member_id;
         NpMatching2::MemberCache member;
     };
@@ -1586,13 +1586,14 @@ void StartMatching2(NpMatching2::ContextObject& ctx) {
     std::vector<PeerTarget> targets;
     {
         auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
-        for (const auto& [room_id, room] : cache->rooms) {
+        cache->ForEachRoom([&](NpMatching2::OrbisNpMatching2RoomId room_id,
+                               NpMatching2::RoomCache& room) {
             for (const auto& [member_id, member] : room.members) {
-                if (ShouldConnectToPeer(room, ctx.my_member_id, member_id)) {
-                    targets.push_back({member_id, member});
+                if (ShouldConnectToPeer(room, room.my_member_id, member_id)) {
+                    targets.push_back({room_id, member_id, member});
                 }
             }
-        }
+        });
     }
 
     std::vector<s32> pending_transports;
@@ -1627,7 +1628,11 @@ void StartMatching2(NpMatching2::ContextObject& ctx) {
         }
 
         auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
-        auto& peer = cache->peers[member_id];
+        NpMatching2::RoomCache* const room = cache->FindRoom(target.room_id);
+        if (!room) {
+            continue;
+        }
+        auto& peer = room->peers[member_id];
         peer.conn_id = transport_id;
         peer.member_id = member_id;
         peer.addr = peer_addr;
@@ -1648,15 +1653,24 @@ void StopMatching2(NpMatching2::ContextObject& ctx, NpMatching2::OrbisNpMatching
     std::vector<s32> transports;
     {
         auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
-        const auto room_it = cache->rooms.find(room_id);
-        if (room_it != cache->rooms.end()) {
-            for (const auto& [member_id, member] : room_it->second.members) {
-                const auto peer_it = cache->peers.find(member_id);
-                if (peer_it != cache->peers.end() && peer_it->second.conn_id != 0) {
+        if (const NpMatching2::RoomCache* const room = cache->FindRoom(room_id)) {
+            for (const auto& [member_id, member] : room->members) {
+                const auto peer_it = room->peers.find(member_id);
+                if (peer_it != room->peers.end() && peer_it->second.conn_id != 0) {
                     transports.push_back(peer_it->second.conn_id);
                 }
             }
         }
+        // A peer met in another room the context is still in keeps its connection.
+        cache->ForEachRoom([&](NpMatching2::OrbisNpMatching2RoomId other,
+                               NpMatching2::RoomCache& room) {
+            if (other == room_id) {
+                return;
+            }
+            for (const auto& [member_id, peer] : room.peers) {
+                std::erase(transports, peer.conn_id);
+            }
+        });
     }
 
     for (const s32 transport_id : transports) {
@@ -1672,16 +1686,28 @@ void StopMatching2(NpMatching2::ContextObject& ctx, NpMatching2::OrbisNpMatching
 }
 
 void StopMatching2(NpMatching2::ContextObject& ctx, s32 error_code) {
-    std::vector<NpMatching2::OrbisNpMatching2RoomId> rooms;
+    std::vector<s32> transports;
     {
         auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
-        rooms.reserve(cache->rooms.size());
-        for (const auto& [room_id, room] : cache->rooms) {
-            rooms.push_back(room_id);
-        }
+        cache->ForEachRoom([&](NpMatching2::OrbisNpMatching2RoomId, NpMatching2::RoomCache& room) {
+            for (const auto& [member_id, peer] : room.peers) {
+                if (peer.conn_id != 0 &&
+                    std::find(transports.begin(), transports.end(), peer.conn_id) ==
+                        transports.end()) {
+                    transports.push_back(peer.conn_id);
+                }
+            }
+        });
     }
-    for (const auto room_id : rooms) {
-        StopMatching2(ctx, room_id, error_code);
+    for (const s32 transport_id : transports) {
+        bool close_transport = false;
+        {
+            NpSignaling::SignalingMutexGuard lock;
+            close_transport = !HasSig1ConnectionForTransportLocked(transport_id);
+        }
+        if (close_transport) {
+            CloseTransportAndDispatchDead(transport_id, error_code, error_code);
+        }
     }
 }
 

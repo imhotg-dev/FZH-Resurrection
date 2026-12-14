@@ -288,7 +288,7 @@ describe("leaving", () => {
         a.close();
         for (const peer of [b, c]) {
             const ev = await roomEvent(peer);
-            expectEvent(ev, { ctxId: 4, event: Event.MemberLeft, eventCause: 1 });
+            expectEvent(ev, { ctxId: 4, event: Event.MemberLeft, eventCause: 5 });
             expect(ev.body.member.npid).toBe(a.npid);
         }
         const list = await members(roomId, b);

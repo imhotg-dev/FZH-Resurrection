@@ -44,6 +44,8 @@ static constexpr u32 SHAD_CONNECT_MAX_ATTEMPTS = 4;
 static constexpr u32 SHAD_CONNECT_RETRY_BACKOFF_MS =
     1000; // base backoff, doubled per retry (cap 8s)
 static constexpr u32 SHAD_PROTOCOL_VERSION = 1;
+// LoginRequest.features: the room events beyond upstream shadNet's that this client handles.
+static constexpr u32 LoginFeatureRoomLifecycleEvents = 1;
 static constexpr u32 SHAD_MAX_PACKET_SIZE = 0x800000; // 8 MiB
 // WebSocket servers: a ping this often keeps the connection open through proxies, and a server
 // silent for the receive timeout is taken for gone.
@@ -275,6 +277,7 @@ struct NotifyRoomEvent {
     u32 flags = 0;
     bool has_passwd_mask = false;
     u64 passwd_slot_mask = 0;
+    u32 prev_owner_member_id = 0;
 
     std::string member_npid;
     u64 member_account_id = 0;

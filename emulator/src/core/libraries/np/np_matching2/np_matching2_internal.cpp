@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -157,9 +158,12 @@ void BuildCreateJoinRoomPayloadCommon(ContextObject& ctx, CallbackPayload& p,
     room.internalBinAttrs = p.room_bin_attrs.size();
 
     if (ctx.room_id != 0 && ctx.room_id != room.roomId) {
-        cache->rooms.erase(ctx.room_id);
+        if (const auto prev = cache->rooms.find(ctx.room_id); prev != cache->rooms.end()) {
+            cache->other_rooms[ctx.room_id] = std::move(prev->second);
+            cache->rooms.erase(prev);
+        }
     }
-    cache->peers.clear();
+    cache->other_rooms.erase(room.roomId);
 
     RoomCache& rc = cache->rooms[room.roomId];
     rc = RoomCache{};
@@ -178,6 +182,8 @@ void BuildCreateJoinRoomPayloadCommon(ContextObject& ctx, CallbackPayload& p,
     rc.joined_slot_mask = room.joinedSlotMask;
     rc.flags = room.flags;
     rc.owner = resp.me_member_id() == resp.owner_member_id();
+    rc.my_member_id = static_cast<OrbisNpMatching2RoomMemberId>(resp.me_member_id());
+    rc.owner_member_id = static_cast<OrbisNpMatching2RoomMemberId>(resp.owner_member_id());
     rc.signaling_type = ORBIS_NP_MATCHING2_SIGNALING_TYPE_MESH;
     rc.signaling_main_member = static_cast<OrbisNpMatching2RoomMemberId>(resp.owner_member_id());
     rc.bin_attrs_internal.resize(p.room_bin_attrs.size());
@@ -241,7 +247,7 @@ void BuildCreateJoinRoomPayloadCommon(ContextObject& ctx, CallbackPayload& p,
             peer.addr = mc.addr;
             peer.port = mc.port;
             SetNpOnlineId(peer.online_id, m.npid());
-            cache->peers[mc.member_id] = peer;
+            rc.peers[mc.member_id] = peer;
         }
     }
 }
@@ -375,6 +381,23 @@ void* BuildCreateJoinRoomPayloadA(ContextObject& ctx, CallbackPayload& p,
     return p.request_data;
 }
 
+bool ResumeOtherRoom(ContextObject& ctx, Matching2ContextCache& cache) {
+    if (ctx.room_id != 0 || cache.other_rooms.empty()) {
+        return false;
+    }
+    auto last = std::prev(cache.other_rooms.end());
+    const OrbisNpMatching2RoomId room_id = last->first;
+    RoomCache& rc = cache.rooms[room_id];
+    rc = std::move(last->second);
+    cache.other_rooms.erase(last);
+    ctx.room_id = room_id;
+    ctx.my_member_id = rc.my_member_id;
+    ctx.is_room_owner = rc.owner;
+    LOG_INFO(Lib_NpMatching2, "ctx={} back in room {} as member {}", ctx.ctx_id, room_id,
+             rc.my_member_id);
+    return true;
+}
+
 void* BuildLeaveRoomPayload(ContextObject& ctx, CallbackPayload& p,
                             const shadnet::LeaveRoomReply& resp) {
     p.Reset();
@@ -382,13 +405,14 @@ void* BuildLeaveRoomPayload(ContextObject& ctx, CallbackPayload& p,
     p.leave_room_response = std::make_unique<OrbisNpMatching2LeaveRoomResponse>();
     p.leave_room_response->roomId = static_cast<OrbisNpMatching2RoomId>(resp.room_id());
 
+    auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
+    cache->other_rooms.erase(p.leave_room_response->roomId);
     if (ctx.room_id == p.leave_room_response->roomId) {
-        auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
         cache->rooms.erase(ctx.room_id);
-        cache->peers.clear();
         ctx.room_id = 0;
         ctx.my_member_id = 0;
         ctx.is_room_owner = false;
+        ResumeOtherRoom(ctx, *cache);
     }
 
     p.request_data = p.leave_room_response.get();
@@ -1074,11 +1098,11 @@ void* BuildGetUserInfoListPayloadA(ContextObject& ctx, CallbackPayload& p,
 void* BuildGetRoomDataInternalPayload(ContextObject& ctx, CallbackPayload& p,
                                       OrbisNpMatching2RoomId room_id) {
     auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
-    const auto rc_it = cache->rooms.find(room_id);
-    if (rc_it == cache->rooms.end()) {
+    const RoomCache* const cached = cache->FindRoom(room_id);
+    if (!cached) {
         return nullptr;
     }
-    const RoomCache& rc = rc_it->second;
+    const RoomCache& rc = *cached;
 
     p.Reset();
 
@@ -1167,11 +1191,11 @@ void* BuildGetRoomMemberDataInternalPayload(
     ContextObject& ctx, CallbackPayload& p,
     const OrbisNpMatching2GetRoomMemberDataInternalRequest& request) {
     auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
-    const auto room_it = cache->rooms.find(request.roomId);
-    if (room_it == cache->rooms.end()) {
+    const RoomCache* const room_cache = cache->FindRoom(request.roomId);
+    if (!room_cache) {
         return nullptr;
     }
-    const RoomCache& room = room_it->second;
+    const RoomCache& room = *room_cache;
     const auto member_it = room.members.find(request.memberId);
     if (member_it == room.members.end()) {
         return nullptr;

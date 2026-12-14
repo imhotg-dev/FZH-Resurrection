@@ -289,6 +289,7 @@ void DispatchRequestComplete(const PendingRequest& pr, ShadNet::ErrorType error,
     }
 
     const s32 error_code = (error == ShadNet::ErrorType::NoError) ? 0 : static_cast<s32>(error);
+    bool resumed_room = false;
 
     if (pr.req_event == ORBIS_NP_MATCHING2_CONTEXT_EVENT_STARTED ||
         pr.req_event == ORBIS_NP_MATCHING2_CONTEXT_EVENT_STOPPED) {
@@ -330,10 +331,12 @@ void DispatchRequestComplete(const PendingRequest& pr, ShadNet::ErrorType error,
         } else if (pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_LEAVE_ROOM) {
             shadnet::LeaveRoomReply reply;
             if (reply.ParseFromString(proto)) {
+                const auto left = static_cast<OrbisNpMatching2RoomId>(reply.room_id());
+                const bool left_last = ctx->room_id == left;
                 QueueMatching2DeadForRoomPeers(
-                    *ctx, static_cast<OrbisNpMatching2RoomId>(reply.room_id()),
-                    ORBIS_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_MYSELF);
+                    *ctx, left, ORBIS_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_MYSELF);
                 request_data = BuildLeaveRoomPayload(*ctx, payload, reply);
+                resumed_room = left_last && ctx->room_id != 0;
             }
         } else if (pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_GET_WORLD_INFO_LIST) {
             shadnet::GetWorldInfoListReply reply;
@@ -394,6 +397,8 @@ void DispatchRequestComplete(const PendingRequest& pr, ShadNet::ErrorType error,
     } else if (error_code == 0 &&
                (pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM ||
                 pr.req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM_A)) {
+        SignalingHandler::StartMatching2(*ctx);
+    } else if (resumed_room) {
         SignalingHandler::StartMatching2(*ctx);
     }
 }
@@ -548,15 +553,23 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
     auto payload_owner = std::make_shared<CallbackPayload>();
     CallbackPayload& p = *payload_owner;
 
+    if (event == ORBIS_NP_MATCHING2_ROOM_EVENT_ROOM_DESTROYED) {
+        QueueMatching2DeadForRoomPeers(*ctx, room_id,
+                                       ORBIS_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER);
+    }
+
+    bool current = false;
+    bool resumed = false;
     {
         auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
+        current = cache->rooms.contains(room_id);
         switch (event) {
         case ORBIS_NP_MATCHING2_ROOM_EVENT_MEMBER_JOINED: {
-            auto room_it = cache->rooms.find(room_id);
-            if (room_it == cache->rooms.end()) {
+            RoomCache* rc = cache->FindRoom(room_id);
+            if (!rc) {
                 return;
             }
-            MemberCache& mc = room_it->second.members[member_id];
+            MemberCache& mc = rc->members[member_id];
             mc = MemberCache{};
             mc.member_id = member_id;
             mc.team_id = static_cast<OrbisNpMatching2TeamId>(n.member_team_id);
@@ -580,26 +593,78 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
             pi.addr = mc.addr;
             pi.port = mc.port;
             SetNpOnlineId(pi.online_id, n.member_npid);
-            cache->peers[member_id] = pi;
+            rc->peers[member_id] = pi;
 
-            BuildMemberUpdate(p, room_it->second, mc, cause, ctx->a_variant);
+            BuildMemberUpdate(p, *rc, mc, cause, ctx->a_variant);
             break;
         }
         case ORBIS_NP_MATCHING2_ROOM_EVENT_MEMBER_LEFT: {
-            auto room_it = cache->rooms.find(room_id);
-            if (room_it == cache->rooms.end()) {
+            RoomCache* rc = cache->FindRoom(room_id);
+            if (!rc) {
                 return;
             }
-            auto mem_it = room_it->second.members.find(member_id);
-            if (mem_it == room_it->second.members.end()) {
+            auto mem_it = rc->members.find(member_id);
+            if (mem_it == rc->members.end()) {
                 return;
             }
-            BuildMemberUpdate(p, room_it->second, mem_it->second, cause, ctx->a_variant);
+            BuildMemberUpdate(p, *rc, mem_it->second, cause, ctx->a_variant);
             QueueMatching2SignalingEvent(*ctx, room_id, member_id,
                                          ORBIS_NP_MATCHING2_SIGNALING_EVENT_DEAD,
                                          ORBIS_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER);
-            room_it->second.members.erase(mem_it);
-            cache->peers.erase(member_id);
+            rc->peers.erase(member_id);
+            rc->members.erase(mem_it);
+            break;
+        }
+        case ORBIS_NP_MATCHING2_ROOM_EVENT_ROOM_DESTROYED: {
+            cache->other_rooms.erase(room_id);
+            if (current) {
+                cache->rooms.erase(room_id);
+                if (ctx->room_id == room_id) {
+                    ctx->room_id = 0;
+                    ctx->my_member_id = 0;
+                    ctx->is_room_owner = false;
+                    resumed = ResumeOtherRoom(*ctx, *cache);
+                }
+            }
+            p.room_update = std::make_unique<OrbisNpMatching2RoomUpdate>();
+            OrbisNpMatching2RoomUpdate& u = *p.room_update;
+            u = OrbisNpMatching2RoomUpdate{};
+            u.eventCause = cause;
+            u.errorCode = n.error_code;
+            p.room_event_data = p.room_update.get();
+            LOG_INFO(Lib_NpMatching2, "Room {} destroyed (ctx={} cause={})", room_id, n.ctx_id,
+                     n.event_cause);
+            break;
+        }
+        case ORBIS_NP_MATCHING2_ROOM_EVENT_ROOM_OWNER_CHANGED: {
+            const auto new_owner = member_id;
+            auto prev_owner = static_cast<OrbisNpMatching2RoomMemberId>(n.prev_owner_member_id);
+            if (RoomCache* rc = cache->FindRoom(room_id)) {
+                if (prev_owner == 0) {
+                    prev_owner = rc->owner_member_id;
+                }
+                if (const auto it = rc->members.find(prev_owner); it != rc->members.end()) {
+                    it->second.flag_attr &= ~ORBIS_NP_MATCHING2_ROOMMEMBER_FLAG_ATTR_OWNER;
+                }
+                if (const auto it = rc->members.find(new_owner); it != rc->members.end()) {
+                    it->second.flag_attr |= ORBIS_NP_MATCHING2_ROOMMEMBER_FLAG_ATTR_OWNER;
+                }
+                rc->owner_member_id = new_owner;
+                rc->signaling_main_member = new_owner;
+                rc->owner = rc->my_member_id != 0 && rc->my_member_id == new_owner;
+                if (ctx->room_id == room_id) {
+                    ctx->is_room_owner = rc->owner;
+                }
+            }
+            p.room_owner_update = std::make_unique<OrbisNpMatching2RoomOwnerUpdate>();
+            OrbisNpMatching2RoomOwnerUpdate& u = *p.room_owner_update;
+            u = OrbisNpMatching2RoomOwnerUpdate{};
+            u.prevOwner = prev_owner;
+            u.newOwner = new_owner;
+            u.eventCause = cause;
+            p.room_event_data = p.room_owner_update.get();
+            LOG_INFO(Lib_NpMatching2, "Room {} owner {} -> {} (ctx={} cause={})", room_id,
+                     prev_owner, new_owner, n.ctx_id, n.event_cause);
             break;
         }
         case ORBIS_NP_MATCHING2_ROOM_EVENT_KICKEDOUT: {
@@ -612,11 +677,11 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
             break;
         }
         case ORBIS_NP_MATCHING2_ROOM_EVENT_UPDATED_ROOM_DATA_INTERNAL: {
-            auto room_it = cache->rooms.find(room_id);
-            if (room_it == cache->rooms.end()) {
+            RoomCache* room_cache = cache->FindRoom(room_id);
+            if (!room_cache) {
                 return;
             }
-            RoomCache& rc = room_it->second;
+            RoomCache& rc = *room_cache;
             const auto prev_flags = static_cast<OrbisNpMatching2FlagAttr>(rc.flags);
             const auto prev_passwd_slot_mask = rc.passwd_slot_mask;
             rc.flags = n.flags;
@@ -731,12 +796,12 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
             break;
         }
         case ORBIS_NP_MATCHING2_ROOM_EVENT_UPDATED_ROOM_MEMBER_DATA_INTERNAL: {
-            auto room_it = cache->rooms.find(room_id);
-            if (room_it == cache->rooms.end()) {
+            RoomCache* rc = cache->FindRoom(room_id);
+            if (!rc) {
                 return;
             }
-            auto member_it = room_it->second.members.find(member_id);
-            if (member_it == room_it->second.members.end()) {
+            auto member_it = rc->members.find(member_id);
+            if (member_it == rc->members.end()) {
                 return;
             }
             MemberCache& member = member_it->second;
@@ -753,7 +818,7 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
                 bin.data = attr.data;
                 attr_ids.push_back(bin.id);
             }
-            BuildMemberDataInternalUpdate(p, room_it->second, member, prev_flag_attr, attr_ids,
+            BuildMemberDataInternalUpdate(p, *rc, member, prev_flag_attr, attr_ids,
                                           ctx->a_variant);
             break;
         }
@@ -794,7 +859,7 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
     ev.payload_owner = std::move(payload_owner);
     ScheduleEvent(std::move(ev));
 
-    if (event == ORBIS_NP_MATCHING2_ROOM_EVENT_MEMBER_JOINED) {
+    if (event == ORBIS_NP_MATCHING2_ROOM_EVENT_MEMBER_JOINED || resumed) {
         SignalingHandler::StartMatching2(*ctx);
     }
 }
@@ -812,10 +877,9 @@ void HandleRoomMessage(const ShadNet::NotifyRoomMessage& n) {
     bool have_src_member = false;
     {
         auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
-        const auto room_it = cache->rooms.find(room_id);
-        if (room_it != cache->rooms.end()) {
-            const auto member_it = room_it->second.members.find(src_member_id);
-            if (member_it != room_it->second.members.end()) {
+        if (const RoomCache* const room = cache->FindRoom(room_id)) {
+            const auto member_it = room->members.find(src_member_id);
+            if (member_it != room->members.end()) {
                 src_member_copy = member_it->second;
                 have_src_member = true;
             }

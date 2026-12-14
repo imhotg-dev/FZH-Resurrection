@@ -76,6 +76,9 @@ export const Command = Object.freeze({
     GetRelays: 1001,
 });
 
+// LoginRequest.features bits.
+export const ClientFeature = Object.freeze({ RoomLifecycleEvents: 1 });
+
 export const Notification = Object.freeze({
     FriendQuery: 5,
     FriendNew: 6,

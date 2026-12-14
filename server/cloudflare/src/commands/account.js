@@ -122,6 +122,7 @@ export function login({ hub, ws, session, reader }) {
     const signedIn = signedInSession(account, req.appearOffline, session.peerAddr ?? "", matching, {
         titleId: req.titleId,
         titleName: req.titleName,
+        features: req.features,
     });
     setSession(ws, signedIn);
     // A new clients entry starts without the WebAPI presence of an earlier session.

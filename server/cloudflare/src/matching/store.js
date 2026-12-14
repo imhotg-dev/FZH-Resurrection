@@ -57,7 +57,7 @@ export class MatchingStore {
             this.rooms.set(room.roomId, room);
             let empty = false;
             for (const m of [...room.members.values()]) {
-                if (!online.has(m.npid)) empty = removeLeaver(room, m.memberId);
+                if (!online.has(m.npid)) empty = removeLeaver(room, m.memberId).ended;
             }
             if (empty) this.remove(room, "stale");
             else this.save(room);

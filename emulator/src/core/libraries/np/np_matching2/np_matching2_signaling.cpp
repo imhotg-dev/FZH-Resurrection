@@ -103,18 +103,18 @@ void QueueMatching2DeadForRoomPeers(ContextObject& ctx, OrbisNpMatching2RoomId r
     std::vector<OrbisNpMatching2RoomMemberId> dead_members;
     {
         auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
-        const auto room_it = cache->rooms.find(room_id);
-        if (room_it == cache->rooms.end()) {
+        RoomCache* const room = cache->FindRoom(room_id);
+        if (!room) {
             return;
         }
 
-        for (const auto& [member_id, member] : room_it->second.members) {
-            if (member_id == 0 || member_id == ctx.my_member_id) {
+        for (const auto& [member_id, member] : room->members) {
+            if (member_id == 0 || member_id == room->my_member_id) {
                 continue;
             }
 
-            const auto peer_it = cache->peers.find(member_id);
-            if (peer_it != cache->peers.end()) {
+            const auto peer_it = room->peers.find(member_id);
+            if (peer_it != room->peers.end()) {
                 peer_it->second.status = kMatching2ConnInactive;
             }
             dead_members.push_back(member_id);
@@ -140,19 +140,19 @@ void StopMatching2SignalingRuntime() {
 
 u32 GetRoomPingUs(const ContextObject& ctx, OrbisNpMatching2RoomId roomId) {
     auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
-    const auto room_it = cache->rooms.find(roomId);
-    if (room_it == cache->rooms.end()) {
+    RoomCache* const room = cache->FindRoom(roomId);
+    if (!room) {
         return 0;
     }
 
     u64 total_ping = 0;
     u32 ping_count = 0;
-    for (const auto& [member_id, member] : room_it->second.members) {
-        if (member_id == ctx.my_member_id) {
+    for (const auto& [member_id, member] : room->members) {
+        if (member_id == room->my_member_id) {
             continue;
         }
-        const auto peer_it = cache->peers.find(member_id);
-        if (peer_it == cache->peers.end() || peer_it->second.ping_us == 0) {
+        const auto peer_it = room->peers.find(member_id);
+        if (peer_it == room->peers.end() || peer_it->second.ping_us == 0) {
             continue;
         }
         total_ping += peer_it->second.ping_us;
@@ -167,14 +167,14 @@ void* BuildSignalingGetPingInfoPayload(ContextObject& ctx, CallbackPayload& p,
     p.Reset();
 
     auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
-    const auto room_it = cache->rooms.find(roomId);
+    const RoomCache* const room = cache->FindRoom(roomId);
     p.ping_info_response = std::make_unique<OrbisNpMatching2SignalingGetPingInfoResponse>();
     auto& out = *p.ping_info_response;
     out = {};
-    if (room_it != cache->rooms.end()) {
-        out.serverId = room_it->second.server_id;
-        out.worldId = room_it->second.world_id;
-        out.roomId = room_it->second.room_id;
+    if (room) {
+        out.serverId = room->server_id;
+        out.worldId = room->world_id;
+        out.roomId = room->room_id;
     } else {
         out.serverId = ctx.server_id;
         out.worldId = ctx.world_id;
@@ -205,8 +205,8 @@ s32 FillMatching2ConnectionInfo(const ContextObject& ctx, OrbisNpMatching2RoomId
     }
 
     auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
-    const auto room_it = cache->rooms.find(roomId);
-    if (room_it == cache->rooms.end()) {
+    RoomCache* const room = cache->FindRoom(roomId);
+    if (!room) {
         LOG_INFO(Lib_NpMatching2, "room={} not cached for connection info", roomId);
         if (a_variant) {
             *static_cast<OrbisNpMatching2SignalingConnectionInfoA*>(connInfo) = {};
@@ -216,11 +216,9 @@ s32 FillMatching2ConnectionInfo(const ContextObject& ctx, OrbisNpMatching2RoomId
         return ORBIS_OK;
     }
 
-    const auto member_it = room_it->second.members.find(memberId);
-    const MemberCache* member =
-        member_it != room_it->second.members.end() ? &member_it->second : nullptr;
-    const auto peer_it = cache->peers.find(memberId);
-    const PeerInfo* peer = peer_it != cache->peers.end() ? &peer_it->second : nullptr;
+    const auto member_it = room->members.find(memberId);
+    const MemberCache* member = member_it != room->members.end() ? &member_it->second : nullptr;
+    const PeerInfo* peer = cache->FindPeer(roomId, memberId);
 
     if (a_variant) {
         auto* out = static_cast<OrbisNpMatching2SignalingConnectionInfoA*>(connInfo);

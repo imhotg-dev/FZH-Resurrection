@@ -209,6 +209,7 @@ void ShadNetClient::ConnectThread() {
     req.set_title_name(std::string(Common::ElfInfo::Instance().Title()));
     // Appear-Offline preference. shadNet handles us as offline for everyone else while set.
     req.set_appear_offline(m_appear_offline);
+    req.set_features(LoginFeatureRoomLifecycleEvents);
 
     const u64 id = m_pkt_counter.fetch_add(1);
     if (!SendAll(BuildPacket(CommandType::Login, id, MakeProtoPayload(req)))) {
@@ -966,6 +967,7 @@ void ShadNetClient::HandleNotification(u16 cmd_raw, const std::vector<u8>& paylo
         n.flags = pb.flags();
         n.has_passwd_mask = pb.has_passwd_mask();
         n.passwd_slot_mask = pb.passwd_slot_mask();
+        n.prev_owner_member_id = pb.prev_owner_member_id();
         if (pb.has_member()) {
             const auto& m = pb.member();
             n.member_npid = m.npid();

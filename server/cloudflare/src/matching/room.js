@@ -13,7 +13,12 @@ export const Attr = Object.freeze({
     MemberBin1: 0x59,
 });
 
-export const RoomFlag = Object.freeze({ Full: 0x20000000, Hidden: 0x10000000, NatTypeRestriction: 0x04000000 });
+export const RoomFlag = Object.freeze({
+    OwnerAutoGrant: 0x80000000,
+    Full: 0x20000000,
+    Hidden: 0x10000000,
+    NatTypeRestriction: 0x04000000,
+});
 export const MEMBER_FLAG_OWNER = 0x80000000;
 export const PLATFORM = 3;
 
@@ -21,11 +26,13 @@ export const RoomEvent = Object.freeze({
     MemberJoined: 0x1101,
     MemberLeft: 0x1102,
     KickedOut: 0x1103,
+    RoomDestroyed: 0x1104,
+    RoomOwnerChanged: 0x1105,
     UpdatedRoomDataInternal: 0x1106,
     UpdatedRoomMemberDataInternal: 0x1107,
 });
 
-export const EventCause = Object.freeze({ Leave: 1, Kickout: 2, ServerOperation: 4 });
+export const EventCause = Object.freeze({ Leave: 1, Kickout: 2, ServerOperation: 4, MemberDisappeared: 5 });
 
 export function newRoom({ keyId, serverId, worldId, lobbyId, maxSlot, flagAttr }) {
     return {
@@ -98,22 +105,22 @@ export function sortedMembers(room) {
     return [...room.members.values()].sort((a, b) => a.memberId - b.memberId);
 }
 
-// LeaveRoom / DoLeaveRoom. Returns true when the room is left empty and must be destroyed.
-// shadNet promotes the first member of a QHash, whose order is unspecified; the longest-present
-// member is promoted here.
-export function removeLeaver(room, memberId) {
+// LeaveRoom / DoLeaveRoom. The room ends when it is left empty and, with `ownerLeaveEnds`, when its
+// owner leaves it without OWNER_AUTO_GRANT set, as on PSN. Otherwise a leaving owner hands it to
+// the longest-present member (shadNet promotes the first member of a QHash, whose order is
+// unspecified; RPCN a random one). `newOwner` is that member's id, or 0 when the owner stayed.
+export function removeLeaver(room, memberId, ownerLeaveEnds = false) {
     const wasOwner = memberId === room.ownerMemberId;
     room.members.delete(memberId);
-    if (room.members.size === 0) {
-        return true;
+    if (room.members.size === 0 || (wasOwner && ownerLeaveEnds && !(room.flagAttr & RoomFlag.OwnerAutoGrant))) {
+        return { ended: true, newOwner: 0 };
     }
     room.flagAttr = (room.flagAttr & ~RoomFlag.Full) >>> 0;
-    if (wasOwner) {
-        const next = room.members.values().next().value;
-        room.ownerMemberId = next.memberId;
-        next.flagAttr = (next.flagAttr | MEMBER_FLAG_OWNER) >>> 0;
-    }
-    return false;
+    if (!wasOwner) return { ended: false, newOwner: 0 };
+    const next = room.members.values().next().value;
+    room.ownerMemberId = next.memberId;
+    next.flagAttr = (next.flagAttr | MEMBER_FLAG_OWNER) >>> 0;
+    return { ended: false, newOwner: next.memberId };
 }
 
 const ALL_SLOTS = (1n << 64n) - 1n;

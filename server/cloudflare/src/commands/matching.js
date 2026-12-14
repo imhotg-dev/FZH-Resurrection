@@ -1,6 +1,12 @@
 import { reply } from "../dispatcher.js";
 import { createJoinResponse } from "../matching/build.js";
-import { sendRoomEventToTarget, sendRoomMemberEvent } from "../matching/events.js";
+import {
+    allHandleLifecycle,
+    sendRoomDestroyed,
+    sendRoomEventToTarget,
+    sendRoomMemberEvent,
+    sendRoomOwnerChanged,
+} from "../matching/events.js";
 import {
     Attr,
     EventCause,
@@ -15,7 +21,7 @@ import {
 } from "../matching/room.js";
 import { big, decodeProto, encodeProto, shadnet, u64 } from "../proto.js";
 import { ErrorType } from "../protocol.js";
-import { setSession } from "../session.js";
+import { getSession, onlineSockets, setSession } from "../session.js";
 
 // Room lifecycle commands of cmd_matching.cpp: context, create, join, leave, kick, and the
 // disconnect cleanup.
@@ -227,17 +233,26 @@ export function joinRoom({ hub, ws, session, reader }) {
 
 // The removal shared by LeaveRoom and DoLeaveRoom. Returns the leaver's member id, or 0 when
 // the room or the membership is missing. `reason` is logged when the room ends with it.
-function leave(hub, session, room, reason) {
+// The PSN rules (a room without OWNER_AUTO_GRANT ends with its owner, a new owner is announced)
+// apply only when every other member's client handles those events; otherwise the owner's
+// role passes on silently, as in shadNet and RPCN.
+function leave(hub, session, room, reason, cause) {
     const me = findByNpid(room, session.npid);
     if (!me) return 0;
-    if (removeLeaver(room, me.memberId)) {
+    const lifecycle = allHandleLifecycle(hub, room, session.npid);
+    const prevOwner = room.ownerMemberId;
+    const { ended, newOwner } = removeLeaver(room, me.memberId, lifecycle);
+    const ctxId = session.matching.ctxId;
+    if (ended) {
+        if (room.members.size > 0) {
+            sendRoomDestroyed(hub, ctxId, room, cause);
+            forgetRoom(hub, room);
+        }
         hub.matching.remove(room, reason);
     } else {
         hub.matching.save(room);
-        sendRoomMemberEvent(hub, session.matching.ctxId, room, RoomEvent.MemberLeft, EventCause.Leave, {
-            memberId: me.memberId,
-            npid: session.npid,
-        });
+        sendRoomMemberEvent(hub, ctxId, room, RoomEvent.MemberLeft, cause, { memberId: me.memberId, npid: session.npid });
+        if (newOwner !== 0) sendRoomOwnerChanged(hub, ctxId, room, cause, prevOwner);
     }
     return me.memberId;
 }
@@ -250,12 +265,21 @@ function resetRoom(ws, session, roomId) {
     }
 }
 
+// ResetMatchingRoomState for the members of a room that ended under them.
+function forgetRoom(hub, room) {
+    const online = onlineSockets(hub.ctx);
+    for (const m of room.members.values()) {
+        const ws = online.get(m.npid);
+        if (ws) resetRoom(ws, getSession(ws), room.roomId);
+    }
+}
+
 export function leaveRoom({ hub, ws, session, reader }) {
     const req = decodeProto(shadnet.LeaveRoomRequest, reader);
     if (!req) return reply(ErrorType.Malformed);
     const room = hub.matching.get(session.matching.keyId, big(req.roomId));
     if (!room || !findByNpid(room, session.npid)) return reply(ErrorType.RoomMissing);
-    leave(hub, session, room, "leave");
+    leave(hub, session, room, "leave", EventCause.Leave);
     resetRoom(ws, session, room.roomId);
     return reply(ErrorType.NoError, encodeProto(shadnet.LeaveRoomReply, { roomId: req.roomId }));
 }
@@ -293,12 +317,15 @@ export function kickoutRoomMember({ hub, session, reader }) {
     return reply(ErrorType.NoError, encodeProto(shadnet.KickoutRoomMemberReply, { roomId: req.roomId }));
 }
 
-// CleanupMatchingOnDisconnect: only with a started context, and only the session's last room.
+// CleanupMatchingOnDisconnect, only with a started context. Every room the user is in is left, as
+// RPCN does: a game can sit in two at once (its squad and a lobby), while the session only tracks
+// the last one it entered.
 export function cleanupMatchingOnDisconnect(hub, session) {
     const m = session.matching;
-    if (!m?.initialized || m.roomId === 0) return;
+    if (!m?.initialized) return;
     // Its socket may already be gone from the list the first load checks members against.
     hub.matching.load(session.npid);
-    const room = hub.matching.get(m.keyId, m.roomId);
-    if (room) leave(hub, session, room, "disconnect");
+    for (const room of hub.matching.list(m.keyId)) {
+        leave(hub, session, room, "disconnect", EventCause.MemberDisappeared);
+    }
 }

@@ -602,9 +602,8 @@ s32 PS4_SYSV_ABI sceNpMatching2SignalingGetConnectionStatus(OrbisNpMatching2Cont
     constexpr s32 kPending = 1;
     constexpr s32 kActive = 2;
     auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
-    const auto room_it = cache->rooms.find(roomId);
-    const bool in_room = room_it != cache->rooms.end() &&
-                         room_it->second.members.find(memberId) != room_it->second.members.end();
+    RoomCache* const room = cache->FindRoom(roomId);
+    const bool in_room = room != nullptr && room->members.contains(memberId);
 
     if (!in_room) {
         if (connStatus) {
@@ -614,18 +613,16 @@ s32 PS4_SYSV_ABI sceNpMatching2SignalingGetConnectionStatus(OrbisNpMatching2Cont
         return ORBIS_OK;
     }
 
-    auto peer_it = cache->peers.find(memberId);
-    if (peer_it == cache->peers.end()) {
+    auto peer_it = room->peers.find(memberId);
+    if (peer_it == room->peers.end()) {
         PeerInfo pi{};
         pi.member_id = memberId;
         pi.status = kPending;
-        const auto member_it = room_it->second.members.find(memberId);
-        if (member_it != room_it->second.members.end()) {
-            pi.addr = member_it->second.addr;
-            pi.port = member_it->second.port;
-            pi.online_id = member_it->second.np_id.handle;
-        }
-        peer_it = cache->peers.emplace(memberId, pi).first;
+        const MemberCache& member = room->members.at(memberId);
+        pi.addr = member.addr;
+        pi.port = member.port;
+        pi.online_id = member.np_id.handle;
+        peer_it = room->peers.emplace(memberId, pi).first;
     }
 
     const s32 status = peer_it->second.status == kActive ? kActive : kPending;
