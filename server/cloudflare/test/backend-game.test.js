@@ -131,6 +131,63 @@ describe("catalogue", () => {
     });
 });
 
+describe("squad leader's session", () => {
+    let leaderIp;
+    let leader;
+    const set = (body, ip = leaderIp) => parse("POST", "functions/setSessionId", body, ip);
+    const get = (netId, ip) => parse("POST", "functions/getSessionId", { netId }, ip);
+
+    beforeEach(async () => {
+        await setOpen(true);
+        leaderIp = uniqueIp();
+        leader = uniqueName("lead");
+        expect((await parse("POST", "functions/login", { uniqueNetId: leader }, leaderIp)).status).toBe(200);
+    });
+
+    afterEach(() => setOpen(false));
+
+    it("hands a member the session its leader published, and nothing once withdrawn", async () => {
+        const memberIp = uniqueIp();
+        expect((await parse("POST", "functions/login", { uniqueNetId: uniqueName("member") }, memberIp)).status).toBe(200);
+        expect((await get(leader, memberIp)).json).toEqual({ result: { sessionId: "" } });
+        const sid = "001-b8951bcf-a733-4d1f-97db-6408f228478c";
+        const r = await set({ netId: leader, sessionId: sid });
+        expect([r.status, r.json]).toEqual([200, { result: { success: true } }]);
+        const got = await get(leader, memberIp);
+        expect([got.status, got.json]).toEqual([200, { result: { sessionId: sid } }]);
+        expect((await set({ netId: leader, sessionId: "002-other" })).status).toBe(200);
+        expect((await get(leader, memberIp)).json.result.sessionId).toBe("002-other");
+        expect((await set({ netId: leader, sessionId: "" })).status).toBe(200);
+        expect((await get(leader, memberIp)).json).toEqual({ result: { sessionId: "" } });
+    });
+
+    it("lets only the player of a known net id set it, and only players ask", async () => {
+        const otherIp = uniqueIp();
+        expect((await parse("POST", "functions/login", { uniqueNetId: uniqueName("other") }, otherIp)).status).toBe(200);
+        expect((await set({ netId: leader, sessionId: "001-x" }, otherIp)).status).toBe(403);
+        expect((await set({ netId: uniqueName("unseen"), sessionId: "001-y" }, otherIp)).status).toBe(200);
+        expect((await set({ netId: uniqueName("unseen"), sessionId: "001-z" }, uniqueIp())).status).toBe(403);
+        expect((await get(leader, uniqueIp())).status).toBe(403);
+        expect((await get(leader, leaderIp)).json.result.sessionId).toBe("");
+    });
+
+    it("refuses malformed requests", async () => {
+        expect((await set({ sessionId: "001-x" })).status).toBe(400);
+        expect((await set({ netId: leader })).status).toBe(400);
+        expect((await set({ netId: leader, sessionId: "x".repeat(257) })).status).toBe(400);
+        expect((await set({ netId: "n".repeat(65), sessionId: "001-x" })).status).toBe(400);
+        expect((await parse("POST", "functions/getSessionId", {}, leaderIp)).status).toBe(400);
+    });
+
+    it("forgets a published session when it expires", async () => {
+        expect((await set({ netId: leader, sessionId: "001-old" })).status).toBe(200);
+        await sql("UPDATE backend_squad_session SET expires=? WHERE net_id=?", Date.now() / 1000 - 1, leader);
+        expect((await get(leader, leaderIp)).json.result.sessionId).toBe("");
+        expect((await set({ netId: uniqueName("unseen"), sessionId: "001-new" })).status).toBe(200);
+        expect((await sql("SELECT COUNT(*) AS n FROM backend_squad_session WHERE net_id=?", leader))[0].n).toBe(0);
+    });
+});
+
 describe("game authentication", () => {
     const clients = [];
     afterEach(() => closeAll(...clients.splice(0)));

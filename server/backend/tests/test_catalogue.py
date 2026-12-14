@@ -1,8 +1,9 @@
-import unittest
+import json, os, time, unittest
 
 from tests.support import Backend
 
 HOME, ELSEWHERE = "198.51.100.10", "203.0.113.99"
+MEMBER, STRANGER = "198.51.100.20", "203.0.113.50"
 
 
 class Catalogue(unittest.TestCase):
@@ -104,3 +105,60 @@ class Catalogue(unittest.TestCase):
         self.stats(Rank=6)
         self.assertEqual(self.claim("TrinketNightfall_0001", "Primary025")[0], 200)
         self.assertLessEqual({"TrinketNightfall_0001", "Primary025"}, self.owned())
+
+
+class SquadSession(unittest.TestCase):
+    def setUp(self):
+        self.backend = Backend("--game-login", "open")
+        self.assertEqual(self.login("lead", HOME), 200)
+
+    def tearDown(self):
+        self.backend.close()
+
+    def login(self, net_id, ip):
+        return self.backend.call("POST", "/parse/functions/login", {"uniqueNetId": net_id}, ip=ip)[0]
+
+    def set(self, body, ip=HOME):
+        return self.backend.call("POST", "/parse/functions/setSessionId", body, ip=ip)[:2]
+
+    def get(self, net_id, ip):
+        return self.backend.call("POST", "/parse/functions/getSessionId", {"netId": net_id}, ip=ip)[:2]
+
+    def test_a_member_gets_the_session_its_leader_published_and_nothing_once_withdrawn(self):
+        self.assertEqual(self.login("member", MEMBER), 200)
+        self.assertEqual(self.get("lead", MEMBER), (200, {"result": {"sessionId": ""}}))
+        sid = "001-b8951bcf-a733-4d1f-97db-6408f228478c"
+        self.assertEqual(self.set({"netId": "lead", "sessionId": sid}), (200, {"result": {"success": True}}))
+        self.assertEqual(self.get("lead", MEMBER), (200, {"result": {"sessionId": sid}}))
+        self.assertEqual(self.set({"netId": "lead", "sessionId": "002-other"})[0], 200)
+        self.assertEqual(self.get("lead", MEMBER)[1]["result"]["sessionId"], "002-other")
+        self.assertEqual(self.set({"netId": "lead", "sessionId": ""})[0], 200)
+        self.assertEqual(self.get("lead", MEMBER), (200, {"result": {"sessionId": ""}}))
+
+    def test_only_the_player_of_a_known_net_id_sets_it_and_only_players_ask(self):
+        self.assertEqual(self.login("other", ELSEWHERE), 200)
+        self.assertEqual(self.set({"netId": "lead", "sessionId": "001-x"}, ip=ELSEWHERE)[0], 403)
+        self.assertEqual(self.set({"netId": "unseen1", "sessionId": "001-y"}, ip=ELSEWHERE)[0], 200)
+        self.assertEqual(self.set({"netId": "unseen2", "sessionId": "001-z"}, ip=STRANGER)[0], 403)
+        self.assertEqual(self.get("lead", STRANGER)[0], 403)
+        self.assertEqual(self.get("lead", HOME)[1]["result"]["sessionId"], "")
+
+    def test_malformed_requests(self):
+        self.assertEqual(self.set({"sessionId": "001-x"})[0], 400)
+        self.assertEqual(self.set({"netId": "lead"})[0], 400)
+        self.assertEqual(self.set({"netId": "lead", "sessionId": "x" * 257})[0], 400)
+        self.assertEqual(self.set({"netId": "n" * 65, "sessionId": "001-x"})[0], 400)
+        self.assertEqual(self.backend.call("POST", "/parse/functions/getSessionId", {}, ip=HOME)[0], 400)
+
+    def test_a_published_session_is_forgotten_when_it_expires(self):
+        self.assertEqual(self.set({"netId": "lead", "sessionId": "001-old"})[0], 200)
+        path = os.path.join(self.backend.dir, "backend-data.json")
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        d["squad_sessions"]["lead"]["expires"] = time.time() - 1
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+        self.assertEqual(self.get("lead", HOME)[1]["result"]["sessionId"], "")
+        self.assertEqual(self.set({"netId": "unseen", "sessionId": "001-new"})[0], 200)
+        with open(path, encoding="utf-8") as f:
+            self.assertNotIn("lead", json.load(f)["squad_sessions"])

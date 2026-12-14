@@ -12,6 +12,8 @@ const MAX_FIELD_NAME = 64;
 const MAX_VALUE = 4096;
 const MAX_PREFS = 256 * 1024;
 const MAX_INCREMENT = 100000;
+const MAX_SESSION_ID = 256;
+const SQUAD_SESSION_SECONDS = 4 * 3600;
 const INVALID_SESSION = { status: 403, payload: { code: 209, error: "invalid session" } };
 const OBJECT_ID_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
@@ -151,6 +153,30 @@ function claim(hub, ctx, fields) {
     return { status: 200, payload: { result: { coins: coinsOf(p), productIds: ids } } };
 }
 
+// A squad leader publishes the online session it hosts or joins ({"netId", "sessionId"}, an empty
+// id when it leaves); a member that lost the leader asks for it ({"netId"}) every few seconds and
+// joins the session in result.sessionId, or tries again when it is missing or empty. The game
+// ignores the answer to setSessionId.
+function setSquadSession(hub, ctx, fields) {
+    const { netId, sessionId } = fields;
+    if (typeof netId !== "string" || !(pyLen(netId) > 0 && pyLen(netId) <= 64) || typeof sessionId !== "string" || pyLen(sessionId) > MAX_SESSION_ID) {
+        return { status: 400, payload: { code: 142, error: `netId and a sessionId of at most ${MAX_SESSION_ID} bytes expected` } };
+    }
+    // Only the player of that net id may set it; one the server has never seen needs a session from
+    // the address.
+    const p = hub.backend.player(netId);
+    if (p === null ? !hub.backend.anySessionFrom(ctx.ip) : !hub.backend.session(p.objectId, ctx.ip)) return INVALID_SESSION;
+    hub.backend.setSquadSession(netId, sessionId, SQUAD_SESSION_SECONDS);
+    return { status: 200, payload: { result: { success: true } } };
+}
+
+function getSquadSession(hub, ctx, fields) {
+    if (!hub.backend.anySessionFrom(ctx.ip)) return INVALID_SESSION;
+    const netId = fields.netId;
+    if (typeof netId !== "string" || !(pyLen(netId) > 0 && pyLen(netId) <= 64)) return { status: 400, payload: { code: 142, error: "netId missing" } };
+    return { status: 200, payload: { result: { sessionId: hub.backend.squadSession(netId) } } };
+}
+
 // Every task of the missions the player's rank completes, at its target.
 export function missionsProgress(p) {
     const done = p === null ? [] : missions.filter((m) => m.rank <= rankOf(p));
@@ -256,6 +282,8 @@ export function parse(hub, ctx, resource, query, body) {
         const bought = hub.backend.purchases(p.objectId).map((productId) => ({ productId }));
         return { status: 200, payload: { result: [...freeReceipts, ...bought] } };
     }
+    if (resource.startsWith("functions/setSessionId")) return setSquadSession(hub, ctx, fields);
+    if (resource.startsWith("functions/getSessionId")) return getSquadSession(hub, ctx, fields);
     if (resource.startsWith("functions/purchaseProducts")) return claim(hub, ctx, fields);
     if (resource.startsWith("functions/purchaseProduct")) return purchase(hub, ctx, fields);
     if (resource.startsWith("functions/missions")) return missionsReply(hub, query);

@@ -55,6 +55,8 @@ MAX_PREFS = 256 * 1024
 # largest observed value is a few hundred.
 MAX_INCREMENT = 100000
 MAX_GAME_STATS = 1000
+MAX_SESSION_ID = 256
+SQUAD_SESSION_SECONDS = 4 * 3600
 CATALOGUE_FIELDS = ("productId", "category", "name", "unlockLevel", "cost", "klass")
 
 API_LIMIT = (30, 600)
@@ -796,6 +798,36 @@ class Handler(BaseHTTPRequestHandler):
         owned.extend(i for i in earned if i.lower() in wanted and i not in owned)
         return 200, {"result": {"coins": int(p["Coins"]) if number(p.get("Coins")) else 0, "productIds": ids}}
 
+    def set_squad_session(self, d, fields):
+        """A squad leader publishes the online session it hosts or joins ({"netId", "sessionId"},
+        an empty id when it leaves); a member that lost the leader asks for it ({"netId"}) every
+        few seconds and joins the session in result.sessionId, or tries again when it is missing
+        or empty. The game ignores the answer to setSessionId."""
+        net_id, session_id = fields.get("netId"), fields.get("sessionId")
+        if (not isinstance(net_id, str) or not 0 < len(net_id) <= 64 or not isinstance(session_id, str)
+                or len(session_id) > MAX_SESSION_ID):
+            return 400, {"code": 142, "error": "netId and a sessionId of at most %d bytes expected" % MAX_SESSION_ID}
+        # Only the player of that net id may set it; one the server has never seen needs a session
+        # from the address.
+        p = d["players"].get(net_id)
+        if not (auth.any_session_from(self.ip) if p is None else auth.session(p["objectId"], self.ip)):
+            return INVALID_SESSION
+        now = time.time()
+        squads = {k: v for k, v in d.get("squad_sessions", {}).items() if v["expires"] > now and k != net_id}
+        if session_id:
+            squads[net_id] = {"sessionId": session_id, "expires": now + SQUAD_SESSION_SECONDS}
+        d["squad_sessions"] = squads
+        return 200, {"result": {"success": True}}
+
+    def get_squad_session(self, d, fields):
+        if not auth.any_session_from(self.ip):
+            return INVALID_SESSION
+        net_id = fields.get("netId")
+        if not isinstance(net_id, str) or not 0 < len(net_id) <= 64:
+            return 400, {"code": 142, "error": "netId missing"}
+        s = d.get("squad_sessions", {}).get(net_id)
+        return 200, {"result": {"sessionId": s["sessionId"] if s and s["expires"] > time.time() else ""}}
+
     def missions_progress(self, d, pid):
         """Every task of the missions the player's rank completes, at its target."""
         p = next((v for v in d["players"].values() if v["objectId"] == pid), None)
@@ -831,6 +863,10 @@ class Handler(BaseHTTPRequestHandler):
                 return INVALID_SESSION
             bought = d.get("purchases", {}).get(p["objectId"], [])
             return 200, {"result": free_receipts + [{"productId": i} for i in bought]}
+        if resource.startswith("functions/setSessionId"):
+            return self.set_squad_session(d, fields)
+        if resource.startswith("functions/getSessionId"):
+            return self.get_squad_session(d, fields)
         if resource.startswith("functions/purchaseProducts"):
             return self.claim(d, fields)
         if resource.startswith("functions/purchaseProduct"):

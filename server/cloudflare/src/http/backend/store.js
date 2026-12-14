@@ -37,6 +37,10 @@ const SCHEMA = [
         online_id_lower TEXT    NOT NULL PRIMARY KEY,
         data            BLOB    NOT NULL,
         updated_at      INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS backend_squad_session(
+        net_id     TEXT NOT NULL PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        expires    REAL NOT NULL)`,
     "CREATE INDEX IF NOT EXISTS account_token ON account(token)",
 ];
 
@@ -196,7 +200,26 @@ export class BackendStore {
         }
         this.sql.exec("DELETE FROM backend_grant WHERE account_id=?", accountId);
         this.sql.exec("DELETE FROM backend_session WHERE account_id=?", accountId);
+        this.sql.exec("DELETE FROM backend_squad_session WHERE net_id=?", accountId);
         return { player: Boolean(row), purchases };
+    }
+
+    // The online session a squad leader last published; an empty id withdraws it.
+    setSquadSession(netId, sessionId, seconds) {
+        const now = this.clock();
+        this.transaction(() => {
+            this.sql.exec("DELETE FROM backend_squad_session WHERE expires <= ? OR net_id=?", now, netId);
+            if (sessionId !== "") {
+                this.sql.exec("INSERT INTO backend_squad_session(net_id, session_id, expires) VALUES(?, ?, ?)", netId, sessionId, now + seconds);
+            }
+        });
+    }
+
+    squadSession(netId) {
+        const row = this.sql
+            .exec("SELECT session_id FROM backend_squad_session WHERE net_id=? AND expires > ?", netId, this.clock())
+            .toArray()[0];
+        return row ? row.session_id : "";
     }
 
     addGameStat(entry) {
