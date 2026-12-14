@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { Command, ErrorType } from "../src/protocol.js";
 import { cstrings, decodeBody, hubStub, protoPayload, shadnet, uniqueName } from "./client.js";
-import { connect, createAccount, createPayload, loggedIn, loginPayload, newAccount, sql } from "./helpers.js";
+import { connect, createAccount, createPayload, loggedIn, loginPayload, newAccount, signIn, sql, userIdOf } from "./helpers.js";
 
 async function createError(fields) {
     const client = await connect();
@@ -173,6 +173,35 @@ describe("Login", () => {
             await new Promise((r) => setTimeout(r, 20));
         }
         expect(error).toBe(ErrorType.NoError);
+    });
+
+    it("lets a login from the same address replace a session left behind", async () => {
+        const account = await newAccount();
+        const home = { "CF-Connecting-IP": "203.0.113.7" };
+        const game = { titleId: "CUSA11182_00" };
+
+        const launcher = await signIn(account, {}, home);
+        const relaunched = await signIn(account, {}, home);
+        await launcher.closed;
+
+        const playing = await signIn(account, game, home);
+        await relaunched.closed;
+
+        // The launcher never signs the player's own game out, and nobody does from elsewhere.
+        const again = await connect(home);
+        expect((await again.request(Command.Login, loginPayload({ npid: account.npid, password: account.password }))).error).toBe(
+            ErrorType.LoginAlreadyLoggedIn,
+        );
+        const elsewhere = await connect({ "CF-Connecting-IP": "198.51.100.9" });
+        expect(
+            (await elsewhere.request(Command.Login, loginPayload({ npid: account.npid, password: account.password, ...game }))).error,
+        ).toBe(ErrorType.LoginAlreadyLoggedIn);
+
+        const restarted = await signIn(account, game, home);
+        await playing.closed;
+        const reasons = await sql("SELECT reason FROM session_log WHERE user_id=? ORDER BY rowid", (await userIdOf(account.npid)));
+        expect(reasons.map((r) => r.reason)).toEqual(["takeover", "takeover", "takeover"]);
+        for (const c of [again, elsewhere, restarted]) c.close();
     });
 
     it("refuses logging in twice on the same socket", async () => {

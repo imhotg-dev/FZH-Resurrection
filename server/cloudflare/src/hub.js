@@ -176,8 +176,8 @@ export class Hub extends DurableObject {
         }
     }
 
-    closeSocket(ws, code, reason) {
-        this.endSession(ws, "server");
+    closeSocket(ws, code, reason, logged = "server") {
+        this.endSession(ws, logged);
         try {
             ws.close(code, reason);
         } catch {

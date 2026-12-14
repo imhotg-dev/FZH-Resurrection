@@ -82,6 +82,15 @@ export function registerAccount(hub, { npid, password, email, avatarUrl }) {
     }
 }
 
+// A session left behind by a client that went away without closing (a crash, a PC put to sleep)
+// would keep its account "already logged in" until the network noticed. A login from the same
+// address takes its place, unless it is the launcher's (no title) and a game holds the session:
+// the launcher must never sign the player's own game out.
+function supersedes(titleId, peerAddr, held) {
+    if (peerAddr === "" || peerAddr !== held.peerAddr) return false;
+    return titleId !== "" || (held.titleId ?? "") === "";
+}
+
 export function login({ hub, ws, session, reader }) {
     const req = decodeProto(shadnet.LoginRequest, reader);
     if (!req) {
@@ -94,9 +103,11 @@ export function login({ hub, ws, session, reader }) {
     if (account.banned) {
         return reply(ErrorType.LoginError);
     }
-    if (socketsOfUser(hub.ctx, account.userId).length > 0) {
+    const held = socketsOfUser(hub.ctx, account.userId);
+    if (held.some((other) => other === ws || !supersedes(req.titleId, session.peerAddr ?? "", getSession(other)))) {
         return reply(ErrorType.LoginAlreadyLoggedIn);
     }
+    for (const other of held) hub.closeSocket(other, 1000, "signed in again", "takeover");
 
     hub.db.updateLoginTime(account.userId);
 
