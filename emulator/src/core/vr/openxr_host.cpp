@@ -1255,7 +1255,8 @@ struct OpenXrHost::Impl {
                 LOG_INFO(Core_Vr,
                          "VR gamepad layout: left stick moves, right stick turns, "
                          "right A/B = Cross/Square, left X/Y = Circle/Triangle, "
-                         "triggers = L2/R2, grips = L1/R1, menu = OPTIONS; {} hand aims",
+                         "triggers = L2/R2, grips = L1/R1, menu = OPTIONS, right stick pressed "
+                         "in and pushed = directional buttons; {} hand aims",
                          pad_hand == 0 ? "left" : "right");
             } else {
                 LOG_INFO(Core_Vr,
@@ -1284,7 +1285,20 @@ struct OpenXrHost::Impl {
         }
         view_reset_held = view_reset;
         add(left_stick_in && !view_reset, Buttons::L3);
-        add(right_stick_in && !view_reset, gamepad_layout ? Buttons::R3 : Buttons::TouchPad);
+        // A gamepad's directional buttons, which the headset's controllers have none of: the
+        // right stick pushed to a side while it is pressed in. (The title changes the camera a
+        // dead player watches through with them.) The stick turns nothing meanwhile.
+        const bool dpad = gamepad_layout && right_stick_in && !view_reset && pushed(finger);
+        if (dpad) {
+            if (std::abs(finger.x) >= std::abs(finger.y)) {
+                add(true, finger.x > 0.0f ? Buttons::Right : Buttons::Left);
+            } else {
+                add(true, finger.y > 0.0f ? Buttons::Up : Buttons::Down);
+            }
+            finger = {0.0f, 0.0f};
+        }
+        add(right_stick_in && !view_reset && !dpad,
+            gamepad_layout ? Buttons::R3 : Buttons::TouchPad);
 
         const auto axis = [](float value) {
             return std::clamp(static_cast<int>(std::lround(128.0f + value * 127.0f)), 0, 255);
@@ -1312,7 +1326,7 @@ struct OpenXrHost::Impl {
         // One line for each press, so that a player can tell which button of the headset's
         // controllers the game was given as which of the gamepad's.
         {
-            static constexpr std::array<std::pair<Buttons, const char*>, 11> Names{{
+            static constexpr std::array<std::pair<Buttons, const char*>, 15> Names{{
                 {Buttons::Cross, "right A = Cross"},
                 {Buttons::Square, "right B = Square"},
                 {Buttons::Circle, "left X = Circle"},
@@ -1324,6 +1338,10 @@ struct OpenXrHost::Impl {
                 {Buttons::R2, "right trigger = R2"},
                 {Buttons::L3, "left stick pressed in = L3"},
                 {Buttons::R3, "right stick pressed in = R3"},
+                {Buttons::Up, "right stick pressed in and pushed away = Up"},
+                {Buttons::Down, "right stick pressed in and pulled back = Down"},
+                {Buttons::Left, "right stick pressed in and pushed left = Left"},
+                {Buttons::Right, "right stick pressed in and pushed right = Right"},
             }};
             const u32 now = static_cast<u32>(buttons);
             const u32 fresh = now & ~logged_buttons;
