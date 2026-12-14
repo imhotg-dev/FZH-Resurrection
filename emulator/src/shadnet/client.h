@@ -4,6 +4,7 @@
 
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <memory>
@@ -408,6 +409,10 @@ private:
     void DoDisconnect();
     bool RecvN(u8* buf, u32 n);
     bool SendAll(const std::vector<u8>& data);
+    // For the log when the connection drops: why, when, and how long it had lasted.
+    std::string RecvError() const;
+    std::string SendError() const;
+    std::string DropContext() const;
     std::vector<u8> BuildPacket(CommandType cmd, u64 id, const std::vector<u8>& payload) const;
     void DispatchPacket(PacketType type, u16 cmd_raw, u64 pkt_id, const std::vector<u8>& payload);
     void HandleLoginReply(const std::vector<u8>& payload);
@@ -429,6 +434,8 @@ private:
     ShadSocketHandle m_sock = SHAD_INVALID_SOCK;
     bool m_websocket = false;
     std::unique_ptr<WebSocketStream> m_ws;
+    std::string m_tcp_recv_error;
+    std::chrono::steady_clock::time_point m_connected_since{};
     std::string m_host;
     u16 m_port = 31313;
     std::string m_npid;

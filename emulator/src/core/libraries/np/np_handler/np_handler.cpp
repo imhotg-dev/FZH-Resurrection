@@ -8,6 +8,7 @@
 #include <fmt/format.h>
 #include "common/elf_info.h"
 #include "common/logging/log.h"
+#include "common/time_of_day.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/net/net_p2p.h"
 #include "core/libraries/net/net_upnp.h"
@@ -487,7 +488,8 @@ void NpHandler::WorkerThread() {
         }
 
         for (s32 uid : dropped) {
-            LOG_WARNING(NpHandler, "user_id={} connection dropped (network); will retry", uid);
+            LOG_WARNING(NpHandler, "user_id={} connection dropped (network) at {}; will retry", uid,
+                        Common::TimeOfDay());
             DisconnectUser(uid);   // reports SignedOut + stops/removes the dead client
             MarkForReconnect(uid); // schedule transparent reconnect (network drop, not logout)
         }
@@ -532,7 +534,7 @@ void NpHandler::TryReconnect() {
         std::lock_guard lock(m_mutex_clients);
         if (ok || m_clients.count(uid)) {
             m_reconnect.erase(uid);
-            LOG_INFO(NpHandler, "user_id={} reconnected to shadNet", uid);
+            LOG_INFO(NpHandler, "user_id={} reconnected to shadNet at {}", uid, Common::TimeOfDay());
         } else if (auto it = m_reconnect.find(uid); it != m_reconnect.end()) {
             it->second.backoff = std::min(it->second.backoff * 2, kMaxBackoff);
             it->second.next_attempt = std::chrono::steady_clock::now() + it->second.backoff;

@@ -716,6 +716,9 @@ pub(crate) fn prepare_launch(app: &AppHandle, mode: LaunchMode) -> Res<LaunchPla
     if log_file.is_file() {
         let _ = std::fs::rename(&log_file, log_file.with_file_name("shad_log.previous.txt"));
     }
+    for name in ["shad_log.tail.txt", "shad_log.tail.old.txt"] {
+        let _ = std::fs::remove_file(log_file.with_file_name(name));
+    }
     let env = match mode {
         LaunchMode::Warmup => settings.warmup_environment(&layout.warmup_script.display().to_string()),
         LaunchMode::Prepare => settings.prepare_environment(),

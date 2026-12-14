@@ -147,6 +147,7 @@ void ProcessSignalingPacket(const void* data, u32 len, u32 from_addr, u16 from_p
         if (rtt_us < 0) {
             rtt_us = 0;
         }
+        Net::NoteP2PSignalingRtt(from_addr, from_port, static_cast<u32>(rtt_us));
         NpSignaling::SignalingMutexGuard lock;
         const auto transport_it = NpHandler::GetInstance().GetSignalingState().peer_transports.find(
             static_cast<s32>(pong.conn_id));

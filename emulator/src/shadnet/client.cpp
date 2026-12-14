@@ -12,6 +12,7 @@
 #include "common/logging/log.h"
 #include "common/scm_rev.h"
 #include "common/thread.h"
+#include "common/time_of_day.h"
 #include "shadnet.pb.h"
 #include "shadnet/ws_stream.h"
 
@@ -235,7 +236,8 @@ void ShadNetClient::ReaderThread() {
         u8 hdr[SHAD_HEADER_SIZE];
         if (!RecvN(hdr, SHAD_HEADER_SIZE)) {
             if (!m_terminate)
-                LOG_WARNING(ShadNet, "Reader header recv failed, disconnecting");
+                LOG_WARNING(ShadNet, "Reader header recv failed, disconnecting ({}): {}",
+                            DropContext(), RecvError());
             break;
         }
         const auto ptype = static_cast<PacketType>(hdr[0]);
@@ -254,7 +256,8 @@ void ShadNetClient::ReaderThread() {
             payload.resize(payload_sz);
             if (!RecvN(payload.data(), payload_sz)) {
                 if (!m_terminate)
-                    LOG_WARNING(ShadNet, "Reader payload recv failed");
+                    LOG_WARNING(ShadNet, "Reader payload recv failed ({}): {}", DropContext(),
+                                RecvError());
                 break;
             }
         }
@@ -282,7 +285,8 @@ void ShadNetClient::WriterThread() {
                        lock, std::chrono::milliseconds(SHAD_WS_PING_INTERVAL_MS), ready)) {
             lock.unlock();
             if (m_connected && !m_ws->SendPing()) {
-                LOG_ERROR(ShadNet, "WriterThread ping failed");
+                LOG_ERROR(ShadNet, "WriterThread ping failed ({}): {}", DropContext(),
+                          SendError());
                 return;
             }
             continue;
@@ -296,7 +300,8 @@ void ShadNetClient::WriterThread() {
             if (!m_connected)
                 break;
             if (!SendAll(pkt)) {
-                LOG_ERROR(ShadNet, "WriterThread send failed");
+                LOG_ERROR(ShadNet, "WriterThread send failed ({}): {}", DropContext(),
+                          SendError());
                 return;
             }
         }
@@ -463,6 +468,7 @@ bool ShadNetClient::DoConnect() {
     ::setsockopt(m_sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&idle_timeout),
                  sizeof(idle_timeout));
 
+    m_connected_since = std::chrono::steady_clock::now();
     m_connected = true;
     return true;
 }
@@ -488,11 +494,31 @@ bool ShadNetClient::RecvN(u8* buf, u32 n) {
             return false;
         const int r = static_cast<int>(::recv(m_sock, reinterpret_cast<char*>(buf + received),
                                               static_cast<int>(n - received), 0));
-        if (r <= 0)
+        if (r == 0) {
+            m_tcp_recv_error = "the server closed the connection";
             return false;
+        }
+        if (r < 0) {
+            m_tcp_recv_error = LastSocketError();
+            return false;
+        }
         received += static_cast<u32>(r);
     }
     return true;
+}
+
+std::string ShadNetClient::RecvError() const {
+    return m_ws ? m_ws->RecvError() : m_tcp_recv_error;
+}
+
+std::string ShadNetClient::SendError() const {
+    return m_ws ? m_ws->SendError() : LastSocketError();
+}
+
+std::string ShadNetClient::DropContext() const {
+    const auto age = std::chrono::steady_clock::now() - m_connected_since;
+    return fmt::format("at {}, connected for {} s", Common::TimeOfDay(),
+                       std::chrono::duration_cast<std::chrono::seconds>(age).count());
 }
 
 bool ShadNetClient::SendAll(const std::vector<u8>& data) {
@@ -505,7 +531,7 @@ bool ShadNetClient::SendAll(const std::vector<u8>& data) {
         const int r = static_cast<int>(
             ::send(m_sock, reinterpret_cast<const char*>(data.data() + sent), total - sent, 0));
         if (r < 0) {
-            LOG_ERROR(ShadNet, "send() failed");
+            LOG_ERROR(ShadNet, "send() failed: {}", LastSocketError());
             return false;
         }
         sent += r;

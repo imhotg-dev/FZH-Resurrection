@@ -602,6 +602,18 @@ u16 GetP2PConfiguredPort() {
     return PortToBind(state, hooks);
 }
 
+void NoteP2PSignalingRtt(u32 addr, u16 port, u32 rtt_us) {
+    std::shared_ptr<P2P::Transport> transport;
+    {
+        auto& state = P2PStateInstance();
+        std::scoped_lock lock{state.mutex};
+        transport = state.transport;
+    }
+    if (transport) {
+        transport->NoteSignalingRtt(MakeEndpoint(addr, port), std::chrono::microseconds{rtt_us});
+    }
+}
+
 u16 GetP2PBoundPort() {
     auto& state = P2PStateInstance();
     std::scoped_lock lock{state.mutex};

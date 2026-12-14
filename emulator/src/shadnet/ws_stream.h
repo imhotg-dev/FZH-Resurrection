@@ -15,6 +15,9 @@ namespace ShadNet {
 // binary message. Removes the scheme from `host` and returns true for such an address.
 bool StripWebSocketScheme(std::string& host);
 
+// Why the last socket call failed, from WSAGetLastError() or errno: "receive timed out (10060)".
+std::string LastSocketError();
+
 // WebSocket client (RFC 6455) over a connected, blocking TCP socket. No TLS.
 class WebSocketStream {
 public:
@@ -28,6 +31,16 @@ public:
     bool SendBinary(const u8* data, size_t n);
     bool SendPing();
 
+    // Why the last Recv returned false: the other end closed (and its close code), or the error.
+    const std::string& RecvError() const {
+        return m_recv_error;
+    }
+    // Why the last send failed.
+    std::string SendError() {
+        std::lock_guard lock(m_mutex_send);
+        return m_send_error;
+    }
+
 private:
     bool RecvRaw(u8* buf, size_t n);
     bool SendFrame(u8 opcode, const u8* data, size_t n);
@@ -37,6 +50,8 @@ private:
     std::mutex m_mutex_send;
     std::vector<u8> m_payload; // binary payload received and not yet consumed
     size_t m_payload_pos = 0;
+    std::string m_recv_error;
+    std::string m_send_error; // written under m_mutex_send
 };
 
 } // namespace ShadNet

@@ -79,7 +79,8 @@ pub fn log(app: &AppHandle, line: impl Into<error::Msg>) {
         let dir = state.layout.data.join("logs");
         if std::fs::create_dir_all(&dir).is_ok() {
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("launcher.log")) {
-                let _ = writeln!(f, "{} {}", entry.time, entry.line);
+                // One write per line: lines logged at once by two threads must not interleave.
+                let _ = f.write_all(format!("{} {}\n", entry.time, entry.line).as_bytes());
             }
         }
     }

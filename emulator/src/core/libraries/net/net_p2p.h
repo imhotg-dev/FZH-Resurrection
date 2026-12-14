@@ -48,6 +48,8 @@ bool EnsureP2PTransport();
 bool P2PTransportIsReady();
 u16 GetP2PConfiguredPort(); // host order
 u16 GetP2PBoundPort();      // host order, 0 when not running
+// A signaling round trip to a peer, for the periodic P2P traffic report. Network order.
+void NoteP2PSignalingRtt(u32 addr, u16 port, u32 rtt_us);
 u32 GetP2PAdvertisedAddr(); // Network order, 0 if unknown.
 u16 GetP2PAdvertisedPort();
 int P2PSignalingSendTo(const void* data, u32 len, u32 dest_addr, u16 dest_port);

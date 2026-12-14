@@ -1580,9 +1580,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame) {
             VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::WithOverlays);
         }
     }
-    // Log first 64, then every 16th, always around suspected 32-present boundary.
-    const bool trace = trace_id < 64 || (trace_id % 16u) == 0u ||
-                       (trace_id >= 28 && trace_id <= 40);
+    // The first 64, then one in 4096: every 16th filled the log of a long session.
+    const bool trace = trace_id < 64 || (trace_id % 4096u) == 0u;
     // Free the frame for reuse. One that was shown again was taken out of the pool for that.
     const auto free_frame = [&] {
         std::scoped_lock fl{free_mutex};
@@ -1912,7 +1911,7 @@ Frame* Presenter::GetRenderFrame() {
 
     static std::atomic_uint32_t get_frame_traces{};
     const u32 get_id = get_frame_traces.fetch_add(1, std::memory_order_relaxed);
-    if (get_id < 64 || (get_id % 16u) == 0u || (get_id >= 28 && get_id <= 40)) {
+    if (get_id < 64 || (get_id % 4096u) == 0u) {
         LOG_INFO(Render_Vulkan,
                  "GET_RENDER_FRAME_WAIT frameGetId={} slot={} poolSize={} freeRemaining={} "
                  "readyTick={} (before waitForFences)",

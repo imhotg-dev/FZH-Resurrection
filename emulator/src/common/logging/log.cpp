@@ -237,9 +237,9 @@ void Switch(std::string_view game_filename) {
     UpdateSinks();
     UpdateLogLevels(EmulatorSettings.GetLogFilter());
 
-    g_shad_file_sink->_size_limit = EmulatorSettings.GetLogSizeLimit();
-    g_shad_file_sink->session_file_helper_.open(
-        (GetUserPath(Common::FS::PathType::LogDir) / game_filename).string(), !g_should_append);
+    g_shad_file_sink->OpenSession(
+        (GetUserPath(Common::FS::PathType::LogDir) / game_filename).string(), !g_should_append,
+        EmulatorSettings.GetLogSizeLimit());
 }
 
 void Shutdown() {
@@ -271,11 +271,11 @@ void Terminate() {
 
         std::quick_exit(std::to_underlying(ShadPs4ReturnCode::TERMINATE_WITHOUT_EXCEPTION));
     } catch (const std::exception& exception) {
-        LOG_CRITICAL(Debug, "Exception: {}", exception);
+        LOG_CRITICAL(Debug, "Unhandled Exception: {}", exception);
 
         std::quick_exit(std::to_underlying(ShadPs4ReturnCode::TERMINATE_WITH_EXCEPTION));
     } catch (...) {
-        LOG_CRITICAL(Debug, "Unknown exception caught");
+        LOG_CRITICAL(Debug, "Unhandled Exception of unknown type");
 
         std::quick_exit(std::to_underlying(ShadPs4ReturnCode::TERMINATE_WITH_UNKNOWN_EXCEPTION));
     }

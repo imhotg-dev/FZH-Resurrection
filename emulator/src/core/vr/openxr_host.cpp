@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <mutex>
 #include <thread>
 
@@ -26,6 +27,7 @@
 #include "common/polyfill_thread.h"
 #include "common/singleton.h"
 #include "common/thread.h"
+#include "common/time_of_day.h"
 #include "core/vr/late_frame_wait.h"
 #include "core/vr/openxr_banner_quad.h"
 #include "core/vr/openxr_host.h"
@@ -102,6 +104,8 @@ const char* StateName(XrSessionState state) {
         return "unknown";
     }
 }
+
+using Common::TimeOfDay;
 
 std::string ResultText(XrInstance instance, XrResult result) {
     char buffer[XR_MAX_RESULT_STRING_SIZE]{};
@@ -2591,13 +2595,14 @@ struct OpenXrHost::Impl {
             long_gaps = 0;
         }
         LOG_INFO(Core_Vr,
-                 "Headset: the title delivered {:.1f} frames a second ({:.0f} ms the longest "
+                 "{} Headset: the title delivered {:.1f} frames a second ({:.0f} ms the longest "
                  "wait for one, {} waits of more than 50 ms), {:.1f} were shown, the "
                  "headset took {:.1f} pictures a second ({}); handing one over took {:.2f} ms, "
                  "ending a picture {:.2f} ms ({:.1f} at worst); head tracked {:.0f}% of the "
                  "time, at {:.2f} {:.2f} {:.2f} facing {:.0f} degrees left; pictures were shown "
                  "{:.1f} degrees from where they were drawn for ({:.1f} at most)",
-                 static_cast<float>(delivered - reported_delivered) / seconds, gap * 1e3, gaps,
+                 TimeOfDay(), static_cast<float>(delivered - reported_delivered) / seconds,
+                 gap * 1e3, gaps,
                  static_cast<float>(copied_frames) / seconds, frames / seconds, StateName(state),
                  copied_frames != 0 ? copy_time / copied_frames * 1e3 : 0.0,
                  end_frame_time / frames * 1e3, end_frame_worst * 1e3,

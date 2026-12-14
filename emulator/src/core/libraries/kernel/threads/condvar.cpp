@@ -117,13 +117,24 @@ int PthreadCond::Wait(PthreadMutexT* mutex, const OrbisKernelTimespec* abstime, 
     curthread->mutex_obj = mp;
     SleepqAdd(this, curthread);
 
+    // A wake can come while still queued (a late deferred wake from an earlier wait that timed
+    // out, or a cancel while cancellation is disabled): like FreeBSD, go back to sleep.
+    constexpr u64 MaxRelUsec = 365ULL * 24 * 3600 * 1000000;
+    const auto rel_deadline =
+        std::chrono::steady_clock::now() + std::chrono::microseconds(std::min(usec, MaxRelUsec));
     int error = 0;
     for (;;) {
         curthread->ClearWake();
         SleepqUnlock(this);
 
+        u64 sleep_usec = usec;
+        if (abstime == THR_RELTIME) {
+            const auto left = std::chrono::duration_cast<std::chrono::microseconds>(
+                rel_deadline - std::chrono::steady_clock::now());
+            sleep_usec = left.count() > 0 ? static_cast<u64>(left.count()) : 0;
+        }
         //_thr_cancel_enter2(curthread, 0);
-        error = curthread->Sleep(abstime, usec) ? 0 : POSIX_ETIMEDOUT;
+        error = curthread->Sleep(abstime, sleep_usec) ? 0 : POSIX_ETIMEDOUT;
         //_thr_cancel_leave(curthread, 0);
 
         SleepqLock(this);
@@ -142,7 +153,7 @@ int PthreadCond::Wait(PthreadMutexT* mutex, const OrbisKernelTimespec* abstime, 
             has_user_waiters = SleepqRemove(sq, curthread);
             break;
         }
-        UNREACHABLE();
+        LOG_INFO(Kernel_Pthread, "spurious wake on cond {} in thread {}", name, curthread->name);
     }
     SleepqUnlock(this);
     curthread->mutex_obj = nullptr;

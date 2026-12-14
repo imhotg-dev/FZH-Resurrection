@@ -1004,6 +1004,7 @@ set(COMMON src/common/logging/classes.h
            src/common/string_util.h
            src/common/thread.cpp
            src/common/thread.h
+           src/common/time_of_day.h
            src/common/types.h
            src/common/uint128.h
            src/common/unique_function.h

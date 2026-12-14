@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <array>
+#include <cerrno>
 #include <cstring>
 #include <random>
 #include <string_view>
@@ -58,12 +59,49 @@ bool StripWebSocketScheme(std::string& host) {
     return true;
 }
 
+std::string LastSocketError() {
+#ifdef _WIN32
+    const int error = WSAGetLastError();
+    switch (error) {
+    case WSAETIMEDOUT:
+        return fmt::format("receive timed out ({})", error);
+    case WSAECONNRESET:
+        return fmt::format("connection reset by the other end ({})", error);
+    case WSAECONNABORTED:
+        return fmt::format("connection aborted on this side ({})", error);
+    case WSAENETRESET:
+    case WSAENETDOWN:
+    case WSAENETUNREACH:
+        return fmt::format("network failure ({})", error);
+    case WSAENOTSOCK:
+    case WSAESHUTDOWN:
+        return fmt::format("socket closed on this side ({})", error);
+    default:
+        return fmt::format("socket error {}", error);
+    }
+#else
+    const int error = errno;
+    if (error == EAGAIN || error == EWOULDBLOCK) {
+        return fmt::format("receive timed out ({})", error);
+    }
+    if (error == ECONNRESET) {
+        return fmt::format("connection reset by the other end ({})", error);
+    }
+    return fmt::format("socket error {} ({})", error, std::strerror(error));
+#endif
+}
+
 bool WebSocketStream::RecvRaw(u8* buf, size_t n) {
     size_t got = 0;
     while (got < n) {
         const int r = static_cast<int>(
             ::recv(m_sock, reinterpret_cast<char*>(buf + got), static_cast<int>(n - got), 0));
-        if (r <= 0) {
+        if (r == 0) {
+            m_recv_error = "the other end closed the connection without a close frame";
+            return false;
+        }
+        if (r < 0) {
+            m_recv_error = LastSocketError();
             return false;
         }
         got += static_cast<size_t>(r);
@@ -100,8 +138,13 @@ bool WebSocketStream::Handshake(const std::string& host, u16 port, const std::st
     std::string reply;
     while (!reply.ends_with("\r\n\r\n")) {
         u8 c = 0;
-        if (reply.size() >= MaxHandshakeReply || !RecvRaw(&c, 1)) {
-            LOG_ERROR(ShadNet, "WebSocket: no handshake reply from {}", host_header);
+        if (reply.size() >= MaxHandshakeReply) {
+            LOG_ERROR(ShadNet, "WebSocket: handshake reply from {} too long", host_header);
+            return false;
+        }
+        if (!RecvRaw(&c, 1)) {
+            LOG_ERROR(ShadNet, "WebSocket: no handshake reply from {}: {}", host_header,
+                      m_recv_error);
             return false;
         }
         reply += static_cast<char>(c);
@@ -143,6 +186,7 @@ bool WebSocketStream::SendFrame(u8 opcode, const u8* data, size_t n) {
             static_cast<int>(::send(m_sock, reinterpret_cast<const char*>(frame.data() + sent),
                                     static_cast<int>(frame.size() - sent), 0));
         if (r <= 0) {
+            m_send_error = LastSocketError();
             return false;
         }
         sent += static_cast<size_t>(r);
@@ -184,6 +228,7 @@ bool WebSocketStream::ReadFrame() {
     }
     if (len > SHAD_MAX_PACKET_SIZE) {
         LOG_ERROR(ShadNet, "WebSocket: frame of {} bytes refused", len);
+        m_recv_error = fmt::format("frame of {} bytes refused", len);
         return false;
     }
     u8 mask[4]{};
@@ -210,20 +255,28 @@ bool WebSocketStream::ReadFrame() {
         m_payload.insert(m_payload.end(), body.begin(), body.end());
         return true;
     case OpPing:
-        return SendFrame(OpPong, body.data(), body.size());
+        if (!SendFrame(OpPong, body.data(), body.size())) {
+            m_recv_error = fmt::format("pong not sent: {}", SendError());
+            return false;
+        }
+        return true;
     case OpPong:
         return true;
     case OpClose:
         if (body.size() >= 2) {
-            LOG_INFO(ShadNet, "WebSocket: closed by the server, code {} {}",
-                     (static_cast<u32>(body[0]) << 8) | body[1],
-                     std::string_view{reinterpret_cast<const char*>(body.data()) + 2,
-                                      body.size() - 2});
+            m_recv_error = fmt::format(
+                "close frame from the server, code {} reason '{}'",
+                (static_cast<u32>(body[0]) << 8) | body[1],
+                std::string_view{reinterpret_cast<const char*>(body.data()) + 2, body.size() - 2});
+        } else {
+            m_recv_error = "close frame from the server without a code";
         }
+        LOG_INFO(ShadNet, "WebSocket: {}", m_recv_error);
         return false;
     case OpText:
     default:
         LOG_ERROR(ShadNet, "WebSocket: unexpected frame type {:#x}", opcode);
+        m_recv_error = fmt::format("unexpected frame type {:#x}", opcode);
         return false;
     }
 }

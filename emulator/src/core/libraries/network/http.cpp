@@ -2117,7 +2117,7 @@ int PS4_SYSV_ABI sceHttpWaitRequest(OrbisHttpEpollHandle eh, OrbisHttpNBEvent* n
         LOG_INFO(Lib_Http, "epoll id={} woken because destroyed; returning {} events", epoll_id,
                  count);
     } else {
-        LOG_INFO(Lib_Http, "epoll id={} returned {} events after wait", epoll_id, count);
+        LOG_DEBUG(Lib_Http, "epoll id={} returned {} events after wait", epoll_id, count);
     }
     return count;
 }
@@ -2488,7 +2488,7 @@ int PS4_SYSV_ABI sceHttpTrySetNonblock(int id, int isEnable) {
 // Http Communication functions
 //***********************************
 int PS4_SYSV_ABI sceHttpReadData(s32 reqId, void* data, u64 size) {
-    LOG_INFO(Lib_Http, "called reqId={}, data={}, size={}", reqId, fmt::ptr(data), size);
+    LOG_DEBUG(Lib_Http, "called reqId={}, data={}, size={}", reqId, fmt::ptr(data), size);
     std::unique_lock<std::mutex> lock(g_state.m_mutex);
     if (!g_state.inited) {
         LOG_ERROR(Lib_Http, "Not initialized");
@@ -2519,8 +2519,8 @@ int PS4_SYSV_ABI sceHttpReadData(s32 reqId, void* data, u64 size) {
         std::memcpy(data, req.res.body.data() + req.res.read_cursor, to_copy);
         req.res.read_cursor += to_copy;
     }
-    LOG_INFO(Lib_Http, "reqId={} copied {} bytes (cursor {}/{}) ", reqId, to_copy,
-             req.res.read_cursor, req.res.body.size());
+    LOG_DEBUG(Lib_Http, "reqId={} copied {} bytes (cursor {}/{}) ", reqId, to_copy,
+              req.res.read_cursor, req.res.body.size());
     return static_cast<int>(to_copy);
 }
 

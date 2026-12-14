@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -241,6 +242,9 @@ public:
     // packets between registered addresses.
     void ServeRelay(bool on);
 
+    // A signaling round trip to a peer, shown in the periodic traffic report.
+    void NoteSignalingRtt(const Endpoint& peer, Clock::duration rtt);
+
 private:
     friend class DatagramSocket;
     friend class StreamSocket;
@@ -299,6 +303,26 @@ private:
     void RunTimers(Clock::time_point now);
     std::optional<Clock::time_point> EarliestDeadline() const;
 
+    // Game traffic (streams and datagrams) per peer since the last report.
+    struct PeerTraffic {
+        u64 sent_packets = 0;
+        u64 sent_bytes = 0;
+        u64 received_packets = 0;
+        u64 received_bytes = 0;
+        u64 dropped = 0; // datagrams dropped because the game did not read them in time
+        u64 retransmissions = 0;
+        std::optional<Clock::time_point> last_received; // kept across reports
+        Clock::duration longest_gap{};
+        Clock::duration rtt_total{};
+        Clock::duration rtt_max{};
+        u32 rtt_samples = 0;
+    };
+    PeerTraffic& Traffic(const Endpoint& peer, Clock::time_point now);
+    void CountReceived(const Endpoint& from, size_t bytes, Clock::time_point now);
+    void CountSent(const Endpoint& to, size_t bytes);
+    void ReportTraffic(Clock::time_point now);
+    std::string RouteName(const Endpoint& peer) const;
+
     std::shared_ptr<Connection> NewConnection(const ConnectionKey& key, Protection protection,
                                               std::shared_ptr<Readiness> readiness);
     void Update(const std::shared_ptr<Connection>& connection);
@@ -344,6 +368,10 @@ private:
     // (sender's real, destination's real) -> the destination's address the sender used.
     std::map<std::pair<Endpoint, Endpoint>, Endpoint> relay_client_names_;
     Clock::time_point relay_clients_swept_{};
+
+    std::map<Endpoint, PeerTraffic> traffic_; // empty while no game traffic flows
+    Clock::time_point traffic_since_{};
+    Clock::time_point traffic_report_{};
 
     std::thread thread_;
     std::atomic<bool> stop_{false};

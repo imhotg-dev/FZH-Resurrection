@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -248,6 +249,8 @@ struct Traffic {
     u64 sent_calls = 0;
     u64 received_bytes = 0;
     u64 received_calls = 0;
+    std::chrono::steady_clock::time_point last_sent{};
+    std::chrono::steady_clock::time_point last_received{};
     std::set<std::string> peers;
 };
 
@@ -262,9 +265,11 @@ void CountTraffic(OrbisNetId s, bool sent, s64 bytes) {
     if (sent) {
         t.sent_bytes += static_cast<u64>(bytes);
         ++t.sent_calls;
+        t.last_sent = std::chrono::steady_clock::now();
     } else {
         t.received_bytes += static_cast<u64>(bytes);
         ++t.received_calls;
+        t.last_received = std::chrono::steady_clock::now();
     }
 }
 
@@ -300,8 +305,27 @@ void LogSocketClosed(OrbisNetId s) {
             g_traffic.erase(it);
         }
     }
-    LOG_DEBUG(Lib_Net, "socket {} closed: sent {} bytes in {} calls, received {} bytes in {} calls",
-              s, t.sent_bytes, t.sent_calls, t.received_bytes, t.received_calls);
+    if (t.peers.empty()) {
+        LOG_DEBUG(Lib_Net,
+                  "socket {} closed: sent {} bytes in {} calls, received {} bytes in {} calls", s,
+                  t.sent_bytes, t.sent_calls, t.received_bytes, t.received_calls);
+        return;
+    }
+    // A P2P socket the title gives up on: the silence before the close tells a peer that stopped
+    // answering from a title that left on its own.
+    const auto now = std::chrono::steady_clock::now();
+    const auto ago = [&](std::chrono::steady_clock::time_point at) {
+        return at == std::chrono::steady_clock::time_point{}
+                   ? std::string{"never"}
+                   : fmt::format(
+                         "{} ms ago",
+                         std::chrono::duration_cast<std::chrono::milliseconds>(now - at).count());
+    };
+    LOG_INFO(Lib_Net,
+             "P2P socket {} closed: sent {} bytes in {} calls (last {}), received {} bytes in {} "
+             "calls (last {})",
+             s, t.sent_bytes, t.sent_calls, ago(t.last_sent), t.received_bytes, t.received_calls,
+             ago(t.last_received));
 }
 
 std::string FormatSockaddr(const OrbisNetSockaddr* addr, u32 len) {

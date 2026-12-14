@@ -4,12 +4,14 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <ctime>
 #include <iterator>
 #include <string>
 #include <tuple>
 #include <fmt/format.h>
 
 #include "common/logging/log.h"
+#include "common/time_of_day.h"
 #include "core/net/p2p_transport.h"
 
 #ifndef _WIN32
@@ -40,6 +42,7 @@ struct Connection {
     std::weak_ptr<ListenerState> listener; // during handshake
     bool pending_accept = false;           // not in accept queue yet
     bool released = true;                  // no socket owns it
+    u32 reported_retransmissions = 0;
 };
 
 struct ListenerState {
@@ -153,6 +156,14 @@ bool Within(const std::optional<Clock::time_point>& since, Clock::time_point now
             Clock::duration window) {
     return since && now - *since < window;
 }
+
+constexpr auto TrafficReportInterval = std::chrono::seconds(10);
+
+long long Milliseconds(Clock::duration d) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
+}
+
+using Common::TimeOfDay;
 
 } // namespace
 
@@ -348,11 +359,17 @@ std::optional<Clock::time_point> Transport::EarliestDeadline() const {
             }
         }
     }
+    if (!traffic_.empty() && (!earliest || traffic_report_ < *earliest)) {
+        earliest = traffic_report_;
+    }
     return earliest;
 }
 
 void Transport::RunTimers(Clock::time_point now) {
     RelayTimer(now);
+    if (!traffic_.empty() && now >= traffic_report_) {
+        ReportTraffic(now);
+    }
     std::vector<std::shared_ptr<Connection>> due;
     for (const auto& [_, connection] : connections_) {
         if (const auto d = connection->tcp->NextDeadline(); d && *d <= now) {
@@ -363,6 +380,105 @@ void Transport::RunTimers(Clock::time_point now) {
         connection->tcp->OnTimer(now);
         Update(connection);
     }
+}
+
+Transport::PeerTraffic& Transport::Traffic(const Endpoint& peer, Clock::time_point now) {
+    if (traffic_.empty()) {
+        traffic_since_ = now;
+        traffic_report_ = now + TrafficReportInterval;
+        if (traffic_report_ < sleeping_until_) {
+            sleeping_until_ = traffic_report_;
+            kick_.Signal();
+        }
+    }
+    return traffic_[peer];
+}
+
+void Transport::CountReceived(const Endpoint& from, size_t bytes, Clock::time_point now) {
+    PeerTraffic& t = Traffic(from, now);
+    ++t.received_packets;
+    t.received_bytes += bytes;
+    if (t.last_received) {
+        t.longest_gap = std::max(t.longest_gap, now - *t.last_received);
+    }
+    t.last_received = now;
+}
+
+void Transport::CountSent(const Endpoint& to, size_t bytes) {
+    PeerTraffic& t = Traffic(to, Clock::now());
+    ++t.sent_packets;
+    t.sent_bytes += bytes;
+}
+
+void Transport::NoteSignalingRtt(const Endpoint& peer, Clock::duration rtt) {
+    std::scoped_lock lock{mutex_};
+    const auto it = traffic_.find(peer);
+    if (it == traffic_.end()) {
+        return; // no game traffic with this peer
+    }
+    it->second.rtt_total += rtt;
+    it->second.rtt_max = std::max(it->second.rtt_max, rtt);
+    ++it->second.rtt_samples;
+}
+
+std::string Transport::RouteName(const Endpoint& peer) const {
+    if (!relay_) {
+        return "direct";
+    }
+    const auto it = relay_paths_.find(peer);
+    if (it == relay_paths_.end() || it->second.route == 0) {
+        return "direct";
+    }
+    std::string through;
+    for (size_t i = 0; i < relays_.size(); ++i) {
+        if (it->second.route & Bit(i)) {
+            through += (through.empty() ? "" : ", ") + Describe(relays_[i].address);
+        }
+    }
+    return "relay via " + through;
+}
+
+void Transport::ReportTraffic(Clock::time_point now) {
+    for (auto& [key, connection] : connections_) {
+        const u32 total = connection->tcp->Retransmissions();
+        if (total == connection->reported_retransmissions) {
+            continue;
+        }
+        if (const auto it = traffic_.find(key.peer); it != traffic_.end()) {
+            it->second.retransmissions += total - connection->reported_retransmissions;
+        }
+        connection->reported_retransmissions = total;
+    }
+    const std::string time = TimeOfDay();
+    for (auto it = traffic_.begin(); it != traffic_.end();) {
+        PeerTraffic& t = it->second;
+        if (t.sent_packets == 0 && t.received_packets == 0) {
+            it = traffic_.erase(it);
+            continue;
+        }
+        // A peer that went silent has its silence so far counted as the current gap.
+        std::string gap = "nothing received yet";
+        if (t.last_received) {
+            gap = fmt::format("longest gap between received packets {} ms",
+                              Milliseconds(std::max(t.longest_gap, now - *t.last_received)));
+        }
+        std::string rtt = "no signaling rtt";
+        if (t.rtt_samples != 0) {
+            rtt = fmt::format("signaling rtt {} ms (max {} ms, {} samples)",
+                              Milliseconds(t.rtt_total / t.rtt_samples), Milliseconds(t.rtt_max),
+                              t.rtt_samples);
+        }
+        LOG_INFO(Lib_Net,
+                 "{} P2P peer {} ({}): sent {} packets / {} bytes, received {} / {}, {}, {}, "
+                 "{} datagrams dropped unread, {} stream retransmissions, over {} ms",
+                 time, Describe(it->first), RouteName(it->first), t.sent_packets, t.sent_bytes,
+                 t.received_packets, t.received_bytes, gap, rtt, t.dropped, t.retransmissions,
+                 Milliseconds(now - traffic_since_));
+        t = PeerTraffic{.last_received = t.last_received};
+        ++it;
+    }
+    traffic_since_ = now;
+    traffic_report_ = now + TrafficReportInterval;
 }
 
 void Transport::Reschedule(const Connection& connection) {
@@ -982,9 +1098,11 @@ void Transport::HandlePacket(std::span<const u8> packet, const Endpoint& from,
     Codec::Decoded decoded = codec_->Decode(packet, from);
     switch (decoded.kind) {
     case Codec::Kind::Stream:
+        CountReceived(from, packet.size(), now);
         HandleStreamSegment(decoded.payload, from, now);
         break;
     case Codec::Kind::Datagram:
+        CountReceived(from, packet.size(), now);
         HandleDatagram(decoded, from);
         break;
     case Codec::Kind::Signaling: {
@@ -1012,6 +1130,7 @@ void Transport::HandleDatagram(Codec::Decoded& decoded, const Endpoint& from) {
         return; // not from the connected peer
     }
     if (binding.bytes + decoded.payload.size() > config_.datagram_queue_bytes) {
+        ++traffic_[from].dropped;
         return; // queue full, drop like UDP
     }
     binding.bytes += decoded.payload.size();
@@ -1067,7 +1186,9 @@ void Transport::HandleStreamSegment(std::span<const u8> bytes, const Endpoint& f
         pseudo = codec_->StreamPseudoHeader(from);
     }
     if (const auto rst = BuildResetFor(*pseudo, *seg)) {
-        SendPacket(codec_->EncodeStream(*rst, from, {}), from);
+        const auto packet = codec_->EncodeStream(*rst, from, {});
+        CountSent(from, packet.size());
+        SendPacket(packet, from);
     }
 }
 
@@ -1082,7 +1203,9 @@ std::shared_ptr<Connection> Transport::NewConnection(const ConnectionKey& key,
     connection->tcp = std::make_unique<TcpConnection>(
         config_.tcp, codec_->StreamPseudoHeader(peer), key.local_vport, key.peer_vport, NewIss(),
         [this, peer, protection](std::span<const u8> segment) {
-            SendPacket(codec_->EncodeStream(segment, peer, protection), peer);
+            const auto packet = codec_->EncodeStream(segment, peer, protection);
+            CountSent(peer, packet.size());
+            SendPacket(packet, peer);
         });
     connections_[key] = connection;
     return connection;
@@ -1185,6 +1308,7 @@ IoResult DatagramSocket::SendTo(std::span<const u8> data, const Endpoint* to, u1
                                 protection_.signature || extra.signature};
     const auto packet =
         transport_->codec_->EncodeDatagram(binding_->vport, to_vport, data, *to, protection);
+    transport_->CountSent(*to, packet.size());
     const Error e = transport_->SendPacket(packet, *to);
     if (e == Error::WouldBlock || e == Error::NoBufs) {
         // PS4 drops instead of returning ENOBUFS

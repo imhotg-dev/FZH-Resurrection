@@ -239,7 +239,13 @@ pub fn hide_user(text: &str, names: &[String]) -> String {
 }
 
 fn tail(path: &Path, max: u64) -> String {
-    let Ok(bytes) = std::fs::read(path) else { return "(missing)\n".into() };
+    match std::fs::read(path) {
+        Ok(bytes) => tail_text(&bytes, max),
+        Err(_) => "(missing)\n".into(),
+    }
+}
+
+fn tail_text(bytes: &[u8], max: u64) -> String {
     let skip = (bytes.len() as u64).saturating_sub(max) as usize;
     let mut text = String::from_utf8_lossy(&bytes[skip..]).into_owned();
     if skip > 0 {
@@ -330,6 +336,13 @@ pub fn build(layout: &Layout, report: &ProblemReport, version: &str) -> String {
         section("Last launch", &tail(&layout.logs_dir().join("last-launch.txt"), LAUNCHER_LOG_MAX));
         section("Launcher log", &tail(&layout.logs_dir().join("launcher.log"), LAUNCHER_LOG_MAX));
         section("Emulator log (shad_log.txt)", &tail(&layout.log_file(), EMULATOR_LOG_MAX));
+        // Past its size limit the emulator writes the rest of the session to these two.
+        let latest = layout.log_file().with_file_name("shad_log.tail.txt");
+        if let Ok(now) = std::fs::read(&latest) {
+            let mut bytes = std::fs::read(latest.with_file_name("shad_log.tail.old.txt")).unwrap_or_default();
+            bytes.extend_from_slice(&now);
+            section("Emulator log, the latest lines (shad_log.tail.txt)", &tail_text(&bytes, EMULATOR_LOG_MAX));
+        }
     }
     hide_addresses(&hide_user(&redact(&s, &secrets), &user_names()), &named_hosts(layout))
 }
@@ -451,6 +464,20 @@ mod tests {
         assert!(text.contains("Launcher: 0.1.0\n"));
         assert!(!text.contains("not-a-real-pw"));
         assert!(!text.contains("===== System") && !text.contains("===== OpenXR"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_report_has_the_end_of_a_long_session() {
+        let (dir, layout) = data_folder("long");
+        std::fs::write(layout.log_file(), "start of the session\n").unwrap();
+        let r = ProblemReport { description: "It froze".into(), attach_logs: true, attach_system: false };
+        assert!(!build(&layout, &r, "0.1.0").contains("shad_log.tail.txt"));
+        std::fs::write(layout.log_file().with_file_name("shad_log.tail.old.txt"), "older part\n").unwrap();
+        std::fs::write(layout.log_file().with_file_name("shad_log.tail.txt"), "the last line\n").unwrap();
+        let text = build(&layout, &r, "0.1.0");
+        assert!(text.contains("start of the session\n"));
+        assert!(text.contains("===== Emulator log, the latest lines (shad_log.tail.txt) =====\nolder part\nthe last line\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

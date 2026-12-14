@@ -4,6 +4,7 @@
 #include <cstring>
 #include "common/arch.h"
 #include "common/assert.h"
+#include "common/assert_scope.h"
 #include "common/crash_reporter.h"
 #include "common/decoder.h"
 #include "common/signal_context.h"
@@ -17,6 +18,9 @@
 #include "emulator.h"
 
 #ifdef _WIN32
+#include <atomic>
+#include <csignal>
+#include <string>
 #include <windows.h>
 static constexpr DWORD MS_VC_EXCEPTION = 0x406D1388;
 #else
@@ -38,6 +42,105 @@ extern std::array<OrbisKernelExceptionHandler, 32> Handlers;
 namespace Core {
 
 #if defined(_WIN32)
+
+static constexpr DWORD CPP_EXCEPTION = 0xE06D7363;
+
+static std::string ModuleName(HMODULE module) {
+    char name[MAX_PATH] = "?";
+    if (module != nullptr) {
+        GetModuleFileNameA(module, name, sizeof(name));
+    }
+    const char* file = std::strrchr(name, '\\');
+    return file ? file + 1 : name;
+}
+
+/// The thrown types of a C++ exception (MSVC ABI, also used by clang-cl), most derived first,
+/// and its message when it is a std::exception.
+static void DescribeCppException(const EXCEPTION_RECORD& record, std::string& types,
+                                 std::string& message) {
+    if (record.NumberParameters < 4) {
+        return;
+    }
+    const auto* info = record.ExceptionInformation;
+    const auto object = info[1];
+    const auto* throw_info = reinterpret_cast<const s32*>(info[2]);
+    const auto image = info[3];
+    bool is_std_exception = false;
+    if (throw_info != nullptr && image != 0) {
+        const auto* list = reinterpret_cast<const s32*>(image + throw_info[3]);
+        for (s32 t = 0; t < list[0] && t < 8; ++t) {
+            const auto* catchable = reinterpret_cast<const s32*>(image + list[1 + t]);
+            const char* name = reinterpret_cast<const char*>(image + catchable[1] + 16);
+            types += t == 0 ? name : fmt::format(" {}", name);
+            is_std_exception |= std::strcmp(name, ".?AVexception@std@@") == 0;
+        }
+    }
+    if (is_std_exception && object != 0) {
+        message = reinterpret_cast<const std::exception*>(object)->what();
+    }
+}
+
+/// A C++ exception seen first-chance: it may well be caught where it was thrown, often inside a
+/// DLL of someone else's (an OpenXR runtime), so it is only noted. One that ends the process is
+/// reported by TopLevelFilter or the terminate handler.
+static void NoteCppException(const EXCEPTION_RECORD& record) {
+    static std::atomic<u64> seen{};
+    const u64 n = seen.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n > 8 && (n & (n - 1)) != 0) {
+        return;
+    }
+    std::string types;
+    std::string message;
+    DescribeCppException(record, types, message);
+    // Thrown by the logger, perhaps with its lock held: logging it here could deadlock.
+    if (types.find("@spdlog@@") != std::string::npos) {
+        return;
+    }
+    const HMODULE module =
+        record.NumberParameters >= 4 ? reinterpret_cast<HMODULE>(record.ExceptionInformation[3])
+                                     : nullptr;
+    LOG_WARNING(Debug, "C++ exception #{} thrown in {} (left to its handler): {} {}", n,
+                ModuleName(module), types.empty() ? "?" : types, message);
+}
+
+static void LogCppExceptionDetails(const EXCEPTION_RECORD& record) {
+    std::string types;
+    std::string message;
+    DescribeCppException(record, types, message);
+    if (!types.empty()) {
+        LOG_CRITICAL(Debug, "C++ exception type: {}", types);
+    }
+    if (!message.empty()) {
+        LOG_CRITICAL(Debug, "C++ exception message: {}", message);
+    }
+    if (record.NumberParameters >= 4) {
+        LOG_CRITICAL(Debug, "C++ exception thrown in {}",
+                     ModuleName(reinterpret_cast<HMODULE>(record.ExceptionInformation[3])));
+    }
+}
+
+static LPTOP_LEVEL_EXCEPTION_FILTER previous_top_level_filter = nullptr;
+
+/// An exception no handler took: the process ends. The vectored handler has already reported
+/// every kind but C++ exceptions.
+static LONG WINAPI TopLevelFilter(EXCEPTION_POINTERS* pExp) noexcept {
+    if (pExp != nullptr && pExp->ExceptionRecord != nullptr &&
+        pExp->ExceptionRecord->ExceptionCode == CPP_EXCEPTION) {
+        LOG_CRITICAL(Debug, "Unhandled Exception code {:#x} at {}: a C++ exception nothing caught",
+                     CPP_EXCEPTION, pExp->ExceptionRecord->ExceptionAddress);
+        LogCppExceptionDetails(*pExp->ExceptionRecord);
+        Common::Singleton<Core::Emulator>::Instance()->Shutdown();
+    }
+    return previous_top_level_filter != nullptr ? previous_top_level_filter(pExp)
+                                                : EXCEPTION_CONTINUE_SEARCH;
+}
+
+/// std::terminate's default on host threads ends in abort(); SIGABRT's handler is process-wide.
+static void AbortHandler(int) {
+    LOG_CRITICAL(Debug, "Unhandled Exception: abort() called (std::terminate without a handler, "
+                        "most likely a C++ exception nothing caught)");
+    Common::Singleton<Core::Emulator>::Instance()->Shutdown();
+}
 
 static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
     const auto* signals = Signals::Instance();
@@ -86,32 +189,19 @@ static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
         return EXCEPTION_CONTINUE_EXECUTION;
     }
 
+    // A C++ exception is seen here before any catch: thrown where it is caught on purpose (work
+    // on data from outside, such as a shader pack, whose failure is contained), or by a DLL that
+    // catches its own. Whether nothing catches it is known only later: TopLevelFilter.
+    if (code == CPP_EXCEPTION) {
+        if (!Common::ThrowOnAssert::Active() && pExp->ExceptionRecord != nullptr) {
+            NoteCppException(*pExp->ExceptionRecord);
+        }
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
     // Breakpoints almost certainly come from our asserts/unreachables, no need to log it again.
     if (code != EXCEPTION_BREAKPOINT) {
         LOG_CRITICAL(Debug, "Unhandled Exception code {:#x} at {}", code, address);
-        // C++ exception thrown by host code (MSVC ABI, also used by clang-cl): log the thrown
-        // type and, for a std::exception, its message, so the throwing call can be found.
-        if (code == 0xE06D7363 && pExp && pExp->ExceptionRecord &&
-            pExp->ExceptionRecord->NumberParameters >= 4) {
-            const auto* info = pExp->ExceptionRecord->ExceptionInformation;
-            const auto object = info[1];
-            const auto* throw_info = reinterpret_cast<const s32*>(info[2]);
-            const auto image = info[3];
-            bool is_std_exception = false;
-            if (throw_info != nullptr && image != 0) {
-                const auto* types = reinterpret_cast<const s32*>(image + throw_info[3]);
-                for (s32 t = 0; t < types[0] && t < 8; ++t) {
-                    const auto* catchable = reinterpret_cast<const s32*>(image + types[1 + t]);
-                    const char* name = reinterpret_cast<const char*>(image + catchable[1] + 16);
-                    LOG_CRITICAL(Debug, "C++ exception type [{}]: {}", t, name);
-                    is_std_exception |= std::strcmp(name, ".?AVexception@std@@") == 0;
-                }
-            }
-            if (is_std_exception && object != 0) {
-                LOG_CRITICAL(Debug, "C++ exception message: {}",
-                             reinterpret_cast<const std::exception*>(object)->what());
-            }
-        }
         if (code == EXCEPTION_ACCESS_VIOLATION && pExp && pExp->ExceptionRecord &&
             pExp->ExceptionRecord->NumberParameters >= 2) {
             LOG_CRITICAL(Debug, "Access violation operation={} target={:#x}",
@@ -321,6 +411,8 @@ SignalDispatch::SignalDispatch() {
 #if defined(_WIN32)
     ASSERT_MSG(handle = AddVectoredExceptionHandler(0, SignalHandler),
                "Failed to register exception handler.");
+    previous_top_level_filter = SetUnhandledExceptionFilter(TopLevelFilter);
+    std::signal(SIGABRT, AbortHandler);
 #else
     struct sigaction action{};
     action.sa_sigaction = SignalHandler;
@@ -340,6 +432,8 @@ SignalDispatch::SignalDispatch() {
 SignalDispatch::~SignalDispatch() {
 #if defined(_WIN32)
     ASSERT_MSG(RemoveVectoredExceptionHandler(handle), "Failed to remove exception handler.");
+    SetUnhandledExceptionFilter(previous_top_level_filter);
+    std::signal(SIGABRT, SIG_DFL);
 #else
     struct sigaction action{};
     action.sa_handler = SIG_DFL;
