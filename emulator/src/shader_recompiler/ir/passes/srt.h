@@ -27,6 +27,8 @@ struct PersistentSrtInfo {
 
     PFN_SrtWalker walker_func{};
     size_t walker_func_size{};
+    /// The walker's code when it is made but not registered (StoredSources::fit_flattened).
+    std::vector<u8> walker_code;
     u32 flattened_bufsize_dw = 16; // NumUserDataRegs
 
     /// Whether the program has a walker is saved, never its code: the walker is made again by

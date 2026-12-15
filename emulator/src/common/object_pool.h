@@ -10,6 +10,11 @@
 
 namespace Common {
 
+/// Of a type given true, the objects are destroyed when the pool releases them; of the others
+/// only their storage is (their destructors may reach objects released before them).
+template <typename T>
+inline constexpr bool DestroyOnRelease = false;
+
 template <typename T>
     requires std::is_destructible_v<T>
 class ObjectPool {
@@ -77,6 +82,11 @@ private:
         }
 
         void Release() {
+            if constexpr (DestroyOnRelease<T>) {
+                for (size_t i = 0; i < used_objects; ++i) {
+                    std::destroy_at(&storage[i].object);
+                }
+            }
             std::destroy_n(storage.get(), used_objects);
             used_objects = 0;
         }

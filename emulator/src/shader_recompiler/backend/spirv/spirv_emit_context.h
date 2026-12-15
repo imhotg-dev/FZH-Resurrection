@@ -202,6 +202,8 @@ public:
     Info& info;
     const RuntimeInfo& runtime_info;
     const Profile& profile;
+    /// The setting, read once: a read of the settings takes a lock all threads share.
+    bool direct_memory_access{};
     Stage stage;
     LogicalStage l_stage{};
     u32 fma_split_replaced{};

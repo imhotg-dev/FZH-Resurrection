@@ -459,7 +459,8 @@ GraphicsPipeline::LayoutHints GraphicsPipeline::ReadLayoutHints(
 
 void GraphicsPipeline::BuildDescSetLayout(bool preloading, const LayoutHints* layout_hints) {
     boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
-    u32 binding{};
+    Shader::Backend::Bindings start{};
+    u32 num_descriptors{};
     size_t hinted_buffer{};
     size_t hinted_image{};
 
@@ -467,6 +468,10 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading, const LayoutHints* la
         if (!stage) {
             continue;
         }
+        // Where the shader's bindings start (Shader::Info::StartBindings): the numbers may leave
+        // gaps between the stages.
+        stage->StartBindings(start);
+        u32 binding = start.unified;
         const auto stage_bit = LogicalStageToStageBit[u32(stage->l_stage)];
         for (const auto& buffer : stage->buffers) {
             bool is_storage;
@@ -508,8 +513,13 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading, const LayoutHints* la
                 .stageFlags = stage_bit,
             });
         }
+        num_descriptors += binding - start.unified;
+        start.unified = binding;
+        start.buffer += static_cast<u32>(stage->buffers.size());
+        start.user_data += stage->ud_mask.NumRegs();
     }
-    uses_push_descriptors = binding < instance.MaxPushDescriptors();
+    // The limit is on the descriptors a set holds, not on their binding numbers.
+    uses_push_descriptors = num_descriptors < instance.MaxPushDescriptors();
     const auto flags = uses_push_descriptors
                            ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
                            : vk::DescriptorSetLayoutCreateFlagBits{};

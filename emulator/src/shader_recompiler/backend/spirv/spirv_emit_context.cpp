@@ -4,6 +4,7 @@
 #include "common/assert.h"
 #include "common/div_ceil.h"
 #include "common/logging/log.h"
+#include "core/emulator_settings.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
 #include "shader_recompiler/clip_cull.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
@@ -79,7 +80,8 @@ void Name(EmitContext& ctx, Id object, std::string_view format_str, Args&&... ar
 EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_info_, Info& info_,
                          Bindings& binding_)
     : Sirit::Module(profile_.supported_spirv), info{info_}, runtime_info{runtime_info_},
-      profile{profile_}, stage{info.stage}, l_stage{info.l_stage}, binding{binding_} {
+      profile{profile_}, direct_memory_access{EmulatorSettings.IsDirectMemoryAccessEnabled()},
+      stage{info.stage}, l_stage{info.l_stage}, binding{binding_} {
     if (info.uses_dma) {
         SetMemoryModel(spv::AddressingModel::PhysicalStorageBuffer64, spv::MemoryModel::GLSL450);
     } else {

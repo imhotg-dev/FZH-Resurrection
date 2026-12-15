@@ -7,6 +7,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/types.h"
@@ -48,6 +49,31 @@ public:
     /// Whether Find would find the program, without reading it.
     bool Has(u64 hash, Type type, bool exact = false) const;
 
+    /// The whole stream the program was found in, inflated: what the title's engine keeps before
+    /// and after the code (the shader's register struct, its binary info...).
+    struct Stream {
+        std::vector<u8> bytes;
+        u32 code_offset;
+        u32 code_length;
+    };
+    std::optional<Stream> FindStream(u64 hash, Type type) const;
+
+    /// Each program of the index, by hash then type.
+    void ForEachProgram(const std::function<void(u64 hash, Type type)>& func) const;
+
+    /// What the shader maps of the title's assets compiled a program as: the engine's shader type
+    /// (BasePassPS, TShadowDepthVS...) and vertex factory type (FLocalVertexFactory..., "None"
+    /// for global shaders). A program kept by many assets may have more than one; none when no
+    /// asset that keeps it could be read so.
+    struct Attribution {
+        std::string_view shader_type;
+        std::string_view vertex_factory;
+    };
+    std::vector<Attribution> Attributions(u64 hash) const;
+
+    /// Changes whenever the pak files the index was made from change.
+    u64 Identity() const;
+
     size_t NumPrograms() const {
         return records.size();
     }
@@ -77,10 +103,20 @@ private:
     void Build(const Progress& progress);
     void Save(const std::filesystem::path& index_path) const;
 
+    struct AttributionRecord {
+        u64 hash;
+        u32 shader_type;    ///< In names.
+        u32 vertex_factory; ///< In names.
+    };
+    static_assert(sizeof(AttributionRecord) == 16);
+
     std::vector<PakFile> paks;
     std::vector<Record> records; ///< By hash, then type.
+    std::vector<std::string> names;
+    std::vector<AttributionRecord> attributions; ///< By hash.
 
     const Record* FindRecord(u64 hash, Type type, bool exact) const;
+    std::optional<Stream> ReadStream(const Record& record) const;
 };
 
 } // namespace VideoCore

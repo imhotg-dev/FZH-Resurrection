@@ -58,7 +58,8 @@ bool SameResources(const Shader::Info& lhs, const Shader::InfoPersistent& rhs) {
         return a.sharp_idx == b.sharp_idx && a.used_types == b.used_types &&
                a.inline_cbuf == b.inline_cbuf && a.buffer_type == b.buffer_type &&
                a.instance_attrib == b.instance_attrib && a.is_written == b.is_written &&
-               a.is_formatted == b.is_formatted && a.used_as_readconst == b.used_as_readconst;
+               a.is_formatted == b.is_formatted && a.used_as_readconst == b.used_as_readconst &&
+               a.is_indexed == b.is_indexed;
     };
     const auto same_image = [](const Shader::ImageResource& a, const Shader::ImageResource& b) {
         return a.sharp_idx == b.sharp_idx && a.is_depth == b.is_depth &&
@@ -82,6 +83,7 @@ bool SameResources(const Shader::Info& lhs, const Shader::InfoPersistent& rhs) {
            std::ranges::equal(lhs.samplers, rhs.samplers, same_sampler) &&
            std::ranges::equal(lhs.fmasks, rhs.fmasks, same_fmask) &&
            lhs.ud_mask.mask == rhs.ud_mask.mask && lhs.mrt_mask == rhs.mrt_mask &&
+           lhs.exported_targets == rhs.exported_targets &&
            lhs.has_fetch_shader == rhs.has_fetch_shader && lhs.uses_dma == rhs.uses_dma &&
            lhs.has_bitwise_xor == rhs.has_bitwise_xor &&
            lhs.tess_consts_dword_offset == rhs.tess_consts_dword_offset &&
@@ -195,7 +197,7 @@ std::optional<PipelineCache::RebuiltShader> PipelineCache::RebuildShader(
             info, meta.runtime_info_translated ? runtime_info : GivenRuntimeInfo(meta), profile,
             meta.spec.start);
         derived.perm_hash = meta.perm_hash;
-        derived.perm_idx = meta.perm_idx;
+        derived.variant = meta.variant;
         derived.runtime_info_translated = meta.runtime_info_translated;
         derived.imported = meta.imported;
         derived.has_sharps = true;
@@ -240,7 +242,6 @@ PipelineCache::RebuildCounts PipelineCache::RebuildShaders(const std::filesystem
         u64 perm_hash{};
         u64 pgm_hash{};
         bool spv_missing{};
-        bool forced{};
         bool walker_only{};
         std::optional<RebuiltShader> result;
         std::string error;
@@ -272,8 +273,8 @@ PipelineCache::RebuildCounts PipelineCache::RebuildShaders(const std::filesystem
         }
     }
 
-    // Of the cache: what has no .spv, what MigrateCache converted, and a permutation of each
-    // program with an SRT walker, which is only ever made by translating the program.
+    // Of the cache: what has no .spv, and a permutation of each program with an SRT walker, which
+    // is only ever made by translating the program.
     std::unordered_set<u64> walker_programs;
     std::unordered_map<u64, Job> walker_candidates;
     const auto consider = [&](std::vector<u8>&& blob) {
@@ -287,7 +288,7 @@ PipelineCache::RebuildCounts PipelineCache::RebuildShaders(const std::filesystem
             return;
         }
         const u64 pgm_hash = meta.info.pgm_hash;
-        auto name = fmt::format("{:#018x}_{}", pgm_hash, meta.perm_idx);
+        auto name = ShaderBinaryName(pgm_hash, meta.variant);
         if (pack) {
             if (!referenced.contains(meta.perm_hash) || names.contains(name)) {
                 return;
@@ -319,10 +320,12 @@ PipelineCache::RebuildCounts PipelineCache::RebuildShaders(const std::filesystem
             return;
         }
         const bool spv_missing = !db.HasBlob(Storage::BlobType::ShaderBinary, name);
-        const bool forced = forced_rebuild.contains(name);
         const bool has_walker = meta.info.srt_info.walker_func_size != 0;
-        const bool needed = spv_missing || forced;
-        if (needed && names.insert(name).second) {
+        if (!spv_missing) {
+            cache_variants[pgm_hash].push_back(
+                {SpecializationKey(meta.spec), meta.perm_hash, meta.variant});
+        }
+        if (spv_missing && names.insert(name).second) {
             if (has_walker && !LacksRebuildData(meta)) {
                 walker_programs.insert(pgm_hash);
             }
@@ -330,9 +333,8 @@ PipelineCache::RebuildCounts PipelineCache::RebuildShaders(const std::filesystem
                             .meta = std::move(blob),
                             .perm_hash = meta.perm_hash,
                             .pgm_hash = pgm_hash,
-                            .spv_missing = spv_missing,
-                            .forced = forced});
-        } else if (has_walker && !needed) {
+                            .spv_missing = spv_missing});
+        } else if (has_walker && !spv_missing) {
             // Of a meta with rebuild data if there is one: that rebuild checks everything.
             auto& candidate = walker_candidates[pgm_hash];
             if (candidate.meta.empty() || (candidate.walker_only && !LacksRebuildData(meta))) {
@@ -358,19 +360,6 @@ PipelineCache::RebuildCounts PipelineCache::RebuildShaders(const std::filesystem
     }
     walker_candidates.clear();
 
-    // A converted shader that cannot be rebuilt is not kept: its meta and .spv are removed, or
-    // its .spv alone when the game's files were not read (it is rebuilt at a later start).
-    size_t num_dropped{};
-    const auto drop_converted = [&](const Job& job, bool keep_meta) {
-        std::error_code ec;
-        const auto& dir = db.GetPath();
-        std::filesystem::remove(dir / (job.name + ".spv"), ec);
-        if (!keep_meta) {
-            std::filesystem::remove(dir / fmt::format("{:#018x}.meta", job.perm_hash), ec);
-            ++num_dropped;
-        }
-    };
-
     if (jobs.empty()) {
         counts.have_index = true;
         for (const auto& [error, count] : failures) {
@@ -391,11 +380,6 @@ PipelineCache::RebuildCounts PipelineCache::RebuildShaders(const std::filesystem
     if (!counts.have_index) {
         LOG_WARNING(Render, "{} shaders cannot be rebuilt: the game's files were not read",
                     jobs.size());
-        for (const auto& job : jobs) {
-            if (job.forced) {
-                drop_converted(job, true);
-            }
-        }
         return counts;
     }
     const size_t progress_base = index_built ? std::max<size_t>(referenced.size(), 1) : 0;
@@ -454,9 +438,6 @@ PipelineCache::RebuildCounts PipelineCache::RebuildShaders(const std::filesystem
             if (failures[job.error]++ < 4) {
                 LOG_WARNING(Render, "Shader {} cannot be rebuilt: {}", job.name, job.error);
             }
-            if (job.forced) {
-                drop_converted(job, false);
-            }
             continue;
         }
         ++counts.rebuilt;
@@ -464,7 +445,7 @@ PipelineCache::RebuildCounts PipelineCache::RebuildShaders(const std::filesystem
             // Of a shader rebuilt for its SRT walker, a .spv on disk that is not what the
             // rebuild gave (damaged) is put right.
             std::vector<u32> saved;
-            if (!job.spv_missing && !job.forced) {
+            if (!job.spv_missing) {
                 db.Load(Storage::BlobType::ShaderBinary, job.name, saved);
             }
             if (saved != job.result->spv) {
@@ -485,10 +466,6 @@ PipelineCache::RebuildCounts PipelineCache::RebuildShaders(const std::filesystem
         LOG_WARNING(Render, "Shader cache: the SRT walkers of {} programs could not be made",
                     walkers_failed);
     }
-    if (num_dropped > 0) {
-        LOG_WARNING(Render, "Shader cache: {} converted shaders dropped: they could not be rebuilt",
-                    num_dropped);
-    }
     LOG_INFO(Render,
              "Rebuilt {} of {} shaders from the game's files in {:.1f} s ({:.1f} s on {} "
              "threads, {:.1f} s before)",
@@ -501,13 +478,11 @@ PipelineCache::RebuildCounts PipelineCache::RebuildShaders(const std::filesystem
 void PipelineCache::Backfill(Program& program, size_t perm_idx) {
     auto& permutation = program.modules[perm_idx];
     permutation.backfill = false;
-    const u64 pgm_hash = program.info.pgm_hash;
-    const u64 perm_hash = HashCombine(pgm_hash, perm_idx);
     BackfillJob job{
-        .perm_hash = perm_hash,
-        .spv_name = fmt::format("{:#018x}_{}", pgm_hash, perm_idx),
+        .perm_hash = program.PermHash(perm_idx),
+        .spv_name = ShaderBinaryName(program.info.pgm_hash, permutation.variant),
         .meta = MakeShaderMeta(program.info, permutation.spec.fetch_shader_data, permutation.spec,
-                               perm_hash, perm_idx, permutation.runtime_info_translated),
+                               permutation.variant, permutation.runtime_info_translated),
     };
     {
         std::scoped_lock lk{backfill_mutex};
@@ -523,12 +498,11 @@ void PipelineCache::Verify(Program& program, size_t perm_idx,
                            const Shader::SpecializationSource& source) {
     const auto& permutation = program.modules[perm_idx];
     const u64 pgm_hash = program.info.pgm_hash;
-    const u64 perm_hash = HashCombine(pgm_hash, perm_idx);
     BackfillJob job{
-        .perm_hash = perm_hash,
-        .spv_name = fmt::format("{:#018x}_{}", pgm_hash, perm_idx),
+        .perm_hash = program.PermHash(perm_idx),
+        .spv_name = ShaderBinaryName(pgm_hash, permutation.variant),
         .meta = MakeShaderMeta(program.info, permutation.spec.fetch_shader_data, permutation.spec,
-                               perm_hash, perm_idx, permutation.runtime_info_translated),
+                               permutation.variant, permutation.runtime_info_translated),
         .verify = true,
         .pgm_hash = pgm_hash,
         .perm_idx = perm_idx,

@@ -54,6 +54,7 @@ void Translator::ExportRenderTarget(const GcnInst& inst) {
 
     // Dual source blending uses MRT1 for exporting src1
     u32 color_buffer_idx = static_cast<u32>(mrt) - static_cast<u32>(IR::Attribute::RenderTarget0);
+    info.exported_targets |= 1u << color_buffer_idx;
     if (runtime_info.fs_info.dual_source_blending && mrt == IR::Attribute::RenderTarget1) {
         color_buffer_idx = 0;
     } else if (const AmdGpu::ColorBufferMask shader_mask{runtime_info.fs_info.cb_shader_mask};

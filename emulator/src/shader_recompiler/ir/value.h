@@ -13,6 +13,7 @@
 #include <boost/intrusive/list.hpp>
 
 #include "common/assert.h"
+#include "common/object_pool.h"
 #include "shader_recompiler/ir/attribute.h"
 #include "shader_recompiler/ir/opcodes.h"
 #include "shader_recompiler/ir/patch.h"
@@ -251,6 +252,15 @@ private:
     boost::container::list<IR::Use> uses;
 };
 static_assert(sizeof(Inst) <= 160, "Inst size unintentionally increased");
+
+} // namespace Shader::IR
+
+// An instruction owns the list of its uses: a translation left them all behind otherwise. Its
+// destructor reaches nothing but its own members.
+template <>
+inline constexpr bool Common::DestroyOnRelease<Shader::IR::Inst> = true;
+
+namespace Shader::IR {
 
 using U1 = TypedValue<Type::U1>;
 using U8 = TypedValue<Type::U8>;

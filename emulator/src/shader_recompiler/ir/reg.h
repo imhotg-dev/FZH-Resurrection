@@ -58,6 +58,9 @@ union BufferInstInfo {
     BitField<16, 1, u64> typed;
     BitField<17, 4, AmdGpu::DataFormat> inst_data_fmt;
     BitField<21, 3, AmdGpu::NumberFormat> inst_num_fmt;
+    /// Of a typed load or store, how many components the instruction names (1 to 4), whatever
+    /// the format turns out to give: only read by the prebuild's analysis.
+    BitField<24, 3, u64> typed_components;
     BitField<32, 16, u64> pc;
 };
 

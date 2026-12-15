@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <bit>
 #include <span>
 #include "common/types.h"
 #include "shader_recompiler/frontend/tessellation.h"
@@ -175,6 +176,49 @@ struct PsColorBuffer {
 
     bool operator==(const PsColorBuffer& other) const = default;
 };
+
+/// Reduces a render target to what the translation of a pixel shader reads of it: the number
+/// class of its format (the format itself only when keep_format, for the 8-bit rounding fix-up),
+/// its number conversion, the export format, and of the swizzle which exported component each
+/// output takes, among those the export format gives. Of a target exported as zero only the
+/// number class is read (the second output of dual source blending is declared with it).
+inline void NormalizeColorBuffer(PsColorBuffer& buffer, bool keep_format) {
+    const auto num_class = AmdGpu::GetNumberClass(buffer.num_format);
+    const auto class_format = num_class == AmdGpu::NumberClass::Uint   ? AmdGpu::NumberFormat::Uint
+                              : num_class == AmdGpu::NumberClass::Sint ? AmdGpu::NumberFormat::Sint
+                                                                       : AmdGpu::NumberFormat::Unorm;
+    if (buffer.export_format == AmdGpu::ShaderExportFormat::Zero) {
+        buffer = {};
+        buffer.num_format = class_format;
+        return;
+    }
+    if (!keep_format) {
+        buffer.data_format = AmdGpu::DataFormat::FormatInvalid;
+        buffer.num_format = class_format;
+    }
+    u32 given = 0xF;
+    switch (buffer.export_format) {
+    case AmdGpu::ShaderExportFormat::R_32:
+        given = 0x1;
+        break;
+    case AmdGpu::ShaderExportFormat::GR_32:
+        given = 0x3;
+        break;
+    case AmdGpu::ShaderExportFormat::AR_32:
+        given = 0x9;
+        break;
+    default:
+        break;
+    }
+    const u32 none = given == 0xF ? 0 : static_cast<u32>(std::countr_one(given));
+    AmdGpu::CompMapping swizzle{};
+    for (u32 i = 0; i < 4; ++i) {
+        const u32 comp = buffer.swizzle.Map(i);
+        swizzle.array[i] = static_cast<AmdGpu::CompSwizzle>(
+            static_cast<u32>(AmdGpu::CompSwizzle::Red) + (((given >> comp) & 1) ? comp : none));
+    }
+    buffer.swizzle = swizzle;
+}
 
 struct FragmentRuntimeInfo {
     struct PsInput {

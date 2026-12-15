@@ -32,14 +32,22 @@ namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 // Invalidate intermediate Farpoint shader experiments; retain upstream 0.20 ABI fixes.
 // 7: thread masks follow a scalar register through the lanes of a vector register.
-static constexpr u32 ShaderBinaryVersion = 7u;
+// 8: each stage's bindings start at a base of their own (Shader::Info::StartBindings).
+// 9: a pixel shader is translated with its render targets' number classes, not their formats
+// (Shader::NormalizeColorBuffer).
+static constexpr u32 ShaderBinaryVersion = 9u;
 // 7: written field by field (the same content gives the same bytes), without the SRT walker.
-static constexpr u32 ShaderMetaVersion = 7u;
+// 8: a permutation is known by its variant (PermutationVariant), not by the order it was made in;
+// the rebuild data are always there.
+// 9: the info keeps the targets the program exports to and which buffers it indexes; the
+// specialization only what reaches the code of them.
+// 10: a vertex input's number class and conversion are always in the specialization.
+static constexpr u32 ShaderMetaVersion = 10u;
 // 4: written field by field.
-static constexpr u32 PipelineKeyVersion = 4u;
-// The format before, which MigrateCache converts.
-static constexpr u32 LegacyShaderMetaVersion = 6u;
-static constexpr u32 LegacyPipelineKeyVersion = 3u;
+// 5: the stages' permutation hashes are those of their variants.
+// 6: those of format 9's variants.
+// 7: those of format 10's.
+static constexpr u32 PipelineKeyVersion = 7u;
 // After the Info of a meta: what rebuilding the shader from the title's files needs besides
 // (PipelineCache::RebuildShaders). The tag, flags, then the V#s of StoredSources. Only a meta
 // converted from one saved before they were kept has none (LacksRebuildData).
@@ -542,13 +550,13 @@ void ReadSharps(In& in, std::vector<Shader::StoredSources::Sharp>& sharps) {
 /// The meta of a permutation: its header, specialization and info, then the rebuild data when
 /// sharps is not null.
 void WriteShaderMeta(Archive& ar, const Shader::Info& info, const Shader::StageSpecialization& spec,
-                     u64 perm_hash, u64 perm_idx, bool runtime_info_translated, bool imported,
+                     u64 perm_hash, u64 variant, bool runtime_info_translated, bool imported,
                      const std::vector<Shader::StoredSources::Sharp>* sharps) {
     Out out{ar};
     out.Int(ShaderMetaVersion);
     out.Int(ShaderBinaryVersion);
     out.Int(perm_hash);
-    out.Int(perm_idx);
+    out.Int(variant);
     spec.Serialize(ar);
     info.Serialize(ar);
     if (sharps) {
@@ -601,23 +609,35 @@ void RegisterPipelineData(const GraphicsPipelineKey& key, u64 hash,
                                        fmt::format("g_{:#018x}", hash), ar.TakeOff());
 }
 
+u64 PermutationVariant(const Shader::StageSpecialization& spec, std::span<const u32> spv) {
+    Serialization::Archive ar;
+    spec.Serialize(ar);
+    const auto bytes = ar.TakeOff();
+    return HashCombine(XXH3_64bits(bytes.data(), bytes.size()),
+                       XXH3_64bits(spv.data(), spv.size_bytes()));
+}
+
+std::string ShaderBinaryName(u64 pgm_hash, u64 variant) {
+    return fmt::format("{:#018x}_{:016x}", pgm_hash, variant);
+}
+
 void RegisterShaderMeta(const Shader::Info& info,
                         const std::optional<Shader::Gcn::FetchShaderData>& fetch_shader_data,
-                        const Shader::StageSpecialization& spec, size_t perm_hash, size_t perm_idx,
+                        const Shader::StageSpecialization& spec, u64 variant,
                         bool runtime_info_translated) {
     if (!Storage::DataBase::Instance().IsOpened()) {
         return;
     }
     Storage::DataBase::Instance().Save(
-        Storage::BlobType::ShaderMeta, fmt::format("{:#018x}", perm_hash),
-        MakeShaderMeta(info, fetch_shader_data, spec, perm_hash, perm_idx,
-                       runtime_info_translated));
+        Storage::BlobType::ShaderMeta,
+        fmt::format("{:#018x}", PermutationHash(info.pgm_hash, variant)),
+        MakeShaderMeta(info, fetch_shader_data, spec, variant, runtime_info_translated));
 }
 
 std::vector<u8> MakeShaderMeta(const Shader::Info& info,
                                const std::optional<Shader::Gcn::FetchShaderData>& fetch_shader_data,
-                               const Shader::StageSpecialization& spec, size_t perm_hash,
-                               size_t perm_idx, bool runtime_info_translated) {
+                               const Shader::StageSpecialization& spec, u64 variant,
+                               bool runtime_info_translated) {
     // The vertex inputs' V#s, of which the translation reads more than the specialization keeps.
     std::vector<Shader::StoredSources::Sharp> sharps;
     if (fetch_shader_data) {
@@ -628,14 +648,14 @@ std::vector<u8> MakeShaderMeta(const Shader::Info& info,
         }
     }
     Serialization::Archive ar;
-    Serialization::WriteShaderMeta(ar, info, spec, perm_hash, perm_idx, runtime_info_translated,
-                                   false, &sharps);
+    Serialization::WriteShaderMeta(ar, info, spec, PermutationHash(info.pgm_hash, variant), variant,
+                                   runtime_info_translated, false, &sharps);
     return ar.TakeOff();
 }
 
 std::vector<u8> SerializeShaderMeta(const ShaderMeta& meta) {
     Serialization::Archive ar;
-    Serialization::WriteShaderMeta(ar, meta.info, meta.spec, meta.perm_hash, meta.perm_idx,
+    Serialization::WriteShaderMeta(ar, meta.info, meta.spec, meta.perm_hash, meta.variant,
                                    meta.runtime_info_translated, meta.imported,
                                    meta.has_sharps ? &meta.sharps : nullptr);
     return ar.TakeOff();
@@ -670,14 +690,13 @@ std::vector<u64> PipelineKeyStageHashes(const std::vector<u8>& key) {
     return hashes;
 }
 
-void RegisterShaderBinary(std::vector<u32>&& spv, u64 pgm_hash, size_t perm_idx) {
+void RegisterShaderBinary(std::vector<u32>&& spv, u64 pgm_hash, u64 variant) {
     if (!Storage::DataBase::Instance().IsOpened()) {
         return;
     }
 
     Storage::DataBase::Instance().Save(Storage::BlobType::ShaderBinary,
-                                       fmt::format("{:#018x}_{}", pgm_hash, perm_idx),
-                                       std::move(spv));
+                                       ShaderBinaryName(pgm_hash, variant), std::move(spv));
 }
 
 // A meta or a pipeline key of the cache is the emulator's own, but one of a shader pack comes
@@ -687,7 +706,6 @@ void RegisterShaderBinary(std::vector<u32>&& spv, u64 pgm_hash, size_t perm_idx)
 // device must take. Each check gives what is wrong, or null.
 namespace {
 
-constexpr size_t MaxPermutationIndex = 1024;
 constexpr size_t MaxFlattenedUserData = 16_KB;
 constexpr u32 MaxVgprs = 256;
 constexpr u32 MaxInputVgprs = 3;
@@ -1003,8 +1021,14 @@ const char* CheckSpecialization(const Shader::StageSpecialization& spec, const S
                             [](const auto& image) { return image.num_bindings > 16; })) {
         return "its specialization does not match its resources";
     }
-    // Where the stage's bindings start: past those of the stages before it, all in the
-    // descriptor set and the push constants (PushData) of one pipeline.
+    // A specialization tells sRGB textures apart only when a sampler forces degamma.
+    if (std::ranges::none_of(spec.samplers, [](const auto& sampler) {
+            return sampler.force_degamma;
+        }) && std::ranges::any_of(spec.images, [](const auto& image) { return image.is_srgb; })) {
+        return "its specialization tells apart what makes the same code";
+    }
+    // Where the stage's bindings start (Shader::Info::StartBindings), all in the descriptor set
+    // and the push constants (PushData) of one pipeline.
     const auto& start = spec.start;
     if (start.unified > MaxStartBinding || start.buffer > start.unified ||
         !FitsPast(start.buffer, info.buffers.size(), Shader::NUM_BUFFERS) ||
@@ -1022,11 +1046,8 @@ const char* CheckSpecialization(const Shader::StageSpecialization& spec, const S
 }
 
 const char* CheckShaderMeta(const ShaderMeta& meta) {
-    if (meta.perm_idx > MaxPermutationIndex) {
-        return "its permutation index is out of range";
-    }
-    if (meta.perm_hash != HashCombine(meta.info.pgm_hash, meta.perm_idx)) {
-        return "its permutation hash is not that of its program and index";
+    if (meta.perm_hash != PermutationHash(meta.info.pgm_hash, meta.variant)) {
+        return "its permutation hash is not that of its program and variant";
     }
     if (const char* error = CheckInfo(meta.info)) {
         return error;
@@ -1050,7 +1071,7 @@ const char* CheckShaderMeta(const ShaderMeta& meta) {
             })) {
             return "its vertex inputs' V#s are not one for each input";
         }
-    } else if (!LacksRebuildData(meta)) {
+    } else {
         return "it has no rebuild data";
     }
     return nullptr;
@@ -1098,7 +1119,7 @@ bool LoadShaderMeta(const std::vector<u8>& blob, ShaderMeta& meta, const char** 
         }
 
         meta.perm_hash = in.Int<u64>();
-        meta.perm_idx = in.Int<u64>();
+        meta.variant = in.Int<u64>();
 
         if (!meta.spec.Deserialize(ar)) {
             return fail("its specialization is malformed");
@@ -1107,9 +1128,7 @@ bool LoadShaderMeta(const std::vector<u8>& blob, ShaderMeta& meta, const char** 
             return fail("its info is malformed");
         }
 
-        // Without the rebuild data, only the first permutation of a program had the runtime
-        // information the translation left.
-        meta.runtime_info_translated = meta.perm_idx == 0;
+        meta.runtime_info_translated = false;
         meta.has_sharps = false;
         meta.imported = false;
         meta.sharps.clear();
@@ -1241,6 +1260,18 @@ bool SameSpecialization(const Shader::StageSpecialization& lhs,
     lhs.Serialize(lhs_ar);
     rhs.Serialize(rhs_ar);
     return lhs_ar.TakeOff() == rhs_ar.TakeOff();
+}
+
+u64 SpecializationKey(const Shader::StageSpecialization& spec) {
+    Serialization::Archive ar;
+    spec.Serialize(ar);
+    const auto bytes = ar.TakeOff();
+    return XXH3_64bits(bytes.data(), bytes.size());
+}
+
+u64 CacheFormatIdentity() {
+    return u64{Serialization::ShaderBinaryVersion} << 32 |
+           u64{Serialization::ShaderMetaVersion} << 16 | Serialization::PipelineKeyVersion;
 }
 
 PipelineCache::LoadResult PipelineCache::LoadComputePipeline(Serialization::Archive& ar,
@@ -1674,8 +1705,9 @@ const char* CheckGraphicsStages(const GraphicsPipelineKey& key,
 
 } // namespace
 
-// Each stage's bindings start past those of the stages before it (RefreshGraphicsStages): the
-// SPIR-V of a stage was made with the start its meta gave.
+// Each stage's bindings start where RefreshGraphicsStages has them start, at its own base or past
+// those of the stages before it (Shader::Info::StartBindings): the SPIR-V of a stage was made
+// with the start its meta gave.
 const char* PipelineCache::CheckPreloadStarts() const {
     Shader::Backend::Bindings expected{};
     for (u32 i = 0; i < MaxShaderStages; ++i) {
@@ -1683,6 +1715,7 @@ const char* PipelineCache::CheckPreloadStarts() const {
         if (!info) {
             continue;
         }
+        info->StartBindings(expected);
         const auto& start = preload_starts[i];
         const bool has_bindings =
             !info->buffers.empty() || !info->images.empty() || !info->samplers.empty();
@@ -1849,7 +1882,7 @@ bool PipelineCache::StagePipelineStage(u64 perm_hash, size_t stage, Shader::Logi
         return false;
     }
     const u64 pgm_hash = meta.info.pgm_hash;
-    const auto spv_name = fmt::format("{:#018x}_{}", pgm_hash, meta.perm_idx);
+    const auto spv_name = ShaderBinaryName(pgm_hash, meta.variant);
     auto rebuilt = rebuilt_shaders.find(spv_name);
     if (rebuilt != rebuilt_shaders.end() && rebuilt->second.meta != meta_blob) {
         rebuilt = rebuilt_shaders.end();
@@ -1885,6 +1918,14 @@ bool PipelineCache::StagePipelineStage(u64 perm_hash, size_t stage, Shader::Logi
                 Storage::DataBase::Instance().GetPath() / (spv_name + ".spv"), ec);
         }
         LOG_WARNING(Render_Vulkan, "Shader {} not preloaded: its SPIR-V is not whole", spv_name);
+        return false;
+    }
+    // Of the cache's own permutations, the specialization and SPIR-V must be the variant the
+    // meta names; a pack's is known here by what its rebuild with this GPU's profile gave.
+    staged_stage.variant = PermutationVariant(meta.spec, staged_stage.spv);
+    if (!pack && staged_stage.variant != meta.variant) {
+        LOG_WARNING(Render_Vulkan, "Shader {} not preloaded: it is not the variant its meta names",
+                    spv_name);
         return false;
     }
     // A permutation merged from a list is pinned to what it was translated from.
@@ -1940,52 +1981,30 @@ bool PipelineCache::StagePipelineStage(u64 perm_hash, size_t stage, Shader::Logi
     staged_stage.spec.info = &program->info;
     const auto& permutations = program->modules;
     const auto found_it = std::ranges::find_if(permutations, [&](const Program::Module& m) {
-        return m.spec.Valid() && SameSpecialization(m.spec, staged_stage.spec);
+        return m.spec.Valid() && m.variant == staged_stage.variant;
     });
     staged_stage.found = found_it != permutations.end();
-    const size_t found_idx =
-        static_cast<size_t>(std::distance(permutations.begin(), found_it));
+    staged_stage.local_perm_hash = PermutationHash(pgm_hash, staged_stage.variant);
     if (staged_stage.found) {
         staged_stage.module = found_it->module;
-    }
-
-    if (!pack) {
-        // Permutation hash depends on shader variation index. To prevent collisions, we need
-        // insert it at the exact position rather than append
-        staged_stage.perm_idx = meta.perm_idx;
-        if (staged_stage.found && found_idx != meta.perm_idx) {
-            LOG_WARNING(Render_Vulkan, "Permutation {} is already inserted at {}! ({}_{:x})",
-                        meta.perm_idx, found_idx, program->info.stage, pgm_hash);
-        }
-        staged_stage.local_perm_hash = perm_hash;
-    } else if (staged_stage.found) {
-        staged_stage.perm_idx = found_idx;
-        staged_stage.local_perm_hash = HashCombine(pgm_hash, found_idx);
+        staged_stage.perm_idx =
+            static_cast<size_t>(std::distance(permutations.begin(), found_it));
     } else {
-        // A permutation the cache does not have: it is added after the cache's own, past any
-        // of them that is saved but was not loaded.
-        if (permutations.size() >= MaxImportedPermutations) {
+        // A permutation the program does not have yet: it is added after those it has.
+        if (pack && permutations.size() >= MaxImportedPermutations) {
             return false;
         }
-        size_t perm_idx = permutations.size();
-        while (Storage::DataBase::Instance().HasBlob(
-            Storage::BlobType::ShaderMeta,
-            fmt::format("{:#018x}", HashCombine(pgm_hash, perm_idx)))) {
-            ++perm_idx;
+        staged_stage.perm_idx = permutations.size();
+        if (pack) {
+            ShaderMeta saved{};
+            if (!LoadShaderMeta(rebuilt->second.derived, saved)) {
+                return false;
+            }
+            saved.perm_hash = staged_stage.local_perm_hash;
+            saved.variant = staged_stage.variant;
+            saved.imported = true;
+            staged_stage.meta = SerializeShaderMeta(saved);
         }
-        if (perm_idx > MaxPermutationIndex) {
-            return false;
-        }
-        staged_stage.perm_idx = perm_idx;
-        staged_stage.local_perm_hash = HashCombine(pgm_hash, perm_idx);
-        ShaderMeta saved{};
-        if (!LoadShaderMeta(rebuilt->second.derived, saved)) {
-            return false;
-        }
-        saved.perm_hash = staged_stage.local_perm_hash;
-        saved.perm_idx = perm_idx;
-        saved.imported = true;
-        staged_stage.meta = SerializeShaderMeta(saved);
     }
 
     infos[stage] = &program->info;
@@ -2030,15 +2049,16 @@ void PipelineCache::CommitStages(const std::filesystem::path* pack) {
         const u64 pgm_hash = cached->info.pgm_hash;
         // The .spv first: a meta is never saved without the SPIR-V it names.
         if (pack && !stage->found) {
-            Storage::DataBase::Instance().Save(
-                Storage::BlobType::ShaderBinary,
-                fmt::format("{:#018x}_{}", pgm_hash, stage->perm_idx), std::move(stage->spv));
+            Storage::DataBase::Instance().Save(Storage::BlobType::ShaderBinary,
+                                               ShaderBinaryName(pgm_hash, stage->variant),
+                                               std::move(stage->spv));
             Storage::DataBase::Instance().Save(Storage::BlobType::ShaderMeta,
                                                fmt::format("{:#018x}", stage->local_perm_hash),
                                                std::move(stage->meta));
         }
         if (!stage->found || !pack) {
-            cached->InsertPermut(stage->module, std::move(stage->spec), stage->perm_idx);
+            cached->InsertPermut(stage->module, std::move(stage->spec), stage->perm_idx,
+                                 stage->variant);
             auto& inserted = cached->modules[stage->perm_idx];
             inserted.runtime_info_translated = stage->runtime_info_translated;
             if (stage->pinned) {
@@ -2276,337 +2296,66 @@ void PipelineCache::ImportShaderPack() {
 
 namespace {
 
-// The format before ShaderMetaVersion 7 and PipelineKeyVersion 4, read as it was written: parts
-// of it as the bytes of the structures of the same build.
-namespace Legacy {
-
-constexpr size_t MaxMetaPadding = 512;
-
-bool ReadSpec(Serialization::Archive& ar, Shader::StageSpecialization& spec) {
-    Serialization::Reader reader{ar};
-    reader.Read(spec.start);
-    reader.Read(spec.runtime_info);
-    if (spec.runtime_info.stage == Shader::Stage::Geometry) {
-        spec.runtime_info.gs_info.vs_copy = {};
-    }
-    std::string bits{};
-    reader.Read(bits);
-    if (bits.size() != Shader::StageSpecialization::MaxStageResources ||
-        !std::ranges::all_of(bits, [](char bit) { return bit == '0' || bit == '1'; })) {
-        return false;
-    }
-    spec.bitset = std::bitset<Shader::StageSpecialization::MaxStageResources>(bits);
-    u64 fetch_data_size{};
-    reader.Read(fetch_data_size);
-    if (fetch_data_size != 0 && fetch_data_size != sizeof(Shader::Gcn::FetchShaderData)) {
-        return false;
-    }
-    if (fetch_data_size) {
-        Shader::Gcn::FetchShaderData fetch;
-        reader.Read(fetch.size);
-        reader.Read(fetch.vertex_offset_sgpr);
-        reader.Read(fetch.instance_offset_sgpr);
-        reader.Read(fetch.attributes);
-        spec.fetch_shader_data = std::move(fetch);
-    }
-    reader.Read(spec.vs_attribs);
-    reader.Read(spec.buffers);
-    reader.Read(spec.images);
-    reader.Read(spec.fmasks);
-    reader.Read(spec.samplers);
-    return !ar.Failed();
-}
-
-bool ReadInfo(Serialization::Archive& ar, Shader::Info& info) {
-    Serialization::Reader reader{ar};
-    reader.Read(static_cast<Shader::InfoPersistent*>(&info), sizeof(Shader::InfoPersistent));
-    if (info.buffers.size() > info.buffers.capacity() ||
-        info.images.size() > info.images.capacity() ||
-        info.samplers.size() > info.samplers.capacity() ||
-        info.fmasks.size() > info.fmasks.capacity()) {
-        info.buffers.clear();
-        info.images.clear();
-        info.samplers.clear();
-        info.fmasks.clear();
-        return false;
-    }
-    reader.Read(info.flattened_ud_buf);
-    // The SRT walker's code is skipped: the walker is made again by translating the program.
-    Shader::PersistentSrtInfo srt{};
-    reader.Read(&srt, sizeof(srt));
-    if (srt.walker_func_size > 1_MB || srt.walker_func_size > ar.Remaining()) {
-        return false;
-    }
-    ar.Advance(srt.walker_func_size);
-    info.srt_info = {};
-    info.srt_info.flattened_bufsize_dw = srt.flattened_bufsize_dw;
-    info.srt_info.walker_func_size = srt.walker_func_size != 0 ? 1 : 0;
-    // A resource of the list's inline sampler is only read when it is one.
-    for (auto& sampler : info.samplers) {
-        if (!sampler.is_inline_sampler) {
-            sampler.inline_sampler = {};
-        }
-    }
-    return !ar.Failed();
-}
-
-bool ReadMeta(const std::vector<u8>& blob, ShaderMeta& meta) {
-    Serialization::Archive ar{std::vector<u8>{blob}};
-    Serialization::Reader reader{ar};
-    u32 meta_version{};
-    u32 binary_version{};
-    reader.Read(meta_version);
-    reader.Read(binary_version);
-    if (ar.Failed() || meta_version != Serialization::LegacyShaderMetaVersion ||
-        binary_version != Serialization::ShaderBinaryVersion) {
-        return false;
-    }
-    u64 perm_idx{};
-    reader.Read(meta.perm_hash);
-    reader.Read(perm_idx);
-    meta.perm_idx = perm_idx;
-    if (!ReadSpec(ar, meta.spec) || !ReadInfo(ar, meta.info)) {
-        return false;
-    }
-    meta.runtime_info_translated = meta.perm_idx == 0;
-    meta.has_sharps = false;
-    if (ar.Remaining() >= sizeof(u32)) {
-        u32 tag{};
-        reader.Read(tag);
-        if (tag == Serialization::MetaRebuildTag) {
-            u32 flags{};
-            reader.Read(flags);
-            reader.Read(meta.sharps);
-            meta.has_sharps = true;
-            meta.runtime_info_translated =
-                (flags & Serialization::MetaRuntimeInfoTranslated) != 0;
-            if ((flags & ~Serialization::MetaRuntimeInfoTranslated) != 0) {
-                return false;
-            }
-        } else if (tag != 0) {
-            return false;
-        }
-    }
-    return !ar.Failed() && ar.Remaining() <= MaxMetaPadding &&
-           std::all_of(ar.CurrPtr(), ar.CurrPtr() + ar.Remaining(),
-                       [](u8 byte) { return byte == 0; });
-}
-
-// The key in this format and the name it is saved as, or false.
-bool ConvertKey(const std::vector<u8>& blob, std::vector<u8>& key, std::string& name) {
-    Serialization::Archive ar{std::vector<u8>{blob}};
-    Serialization::Reader reader{ar};
-    u32 version{};
-    u32 is_compute{};
-    reader.Read(version);
-    reader.Read(is_compute);
-    if (ar.Failed() || version != Serialization::LegacyPipelineKeyVersion || is_compute > 1) {
-        return false;
-    }
-    Serialization::Archive out_ar;
-    Serialization::Writer out{out_ar};
-    out.Write(Serialization::PipelineKeyVersion);
-    out.Write(is_compute);
-    if (is_compute) {
-        ComputePipelineKey compute{};
-        reader.Read(compute.value);
-        if (ar.Failed() || !ar.IsEoS()) {
-            return false;
-        }
-        compute.Serialize(out_ar);
-        name = fmt::format("c_{:#018x}", compute.value);
-        key = out_ar.TakeOff();
-        return true;
-    }
-    GraphicsPipelineKey graphics{};
-    GraphicsPipeline::SerializationSupport sdata{};
-    reader.Read(&graphics, sizeof(graphics));
-    reader.Read(&sdata.vertex_attributes, sizeof(sdata.vertex_attributes));
-    reader.Read(&sdata.vertex_bindings, sizeof(sdata.vertex_bindings));
-    reader.Read(&sdata.divisors, sizeof(sdata.divisors));
-    reader.Read(sdata.multisampling);
-    reader.Read(sdata.tcs);
-    reader.Read(sdata.tes);
-    sdata.multisampling.pNext = nullptr;
-    sdata.multisampling.pSampleMask = nullptr;
-    if (sdata.vertex_attributes.size() > sdata.vertex_attributes.capacity() ||
-        sdata.vertex_bindings.size() > sdata.vertex_bindings.capacity() ||
-        sdata.divisors.size() > sdata.divisors.capacity()) {
-        sdata.vertex_attributes.clear();
-        sdata.vertex_bindings.clear();
-        sdata.divisors.clear();
-        return false;
-    }
-    if (ar.Failed() || !ar.IsEoS()) {
-        return false;
-    }
-    // Made again by the emulator when the pipeline is loaded, never taken from the file.
-    sdata.tcs.clear();
-    sdata.tes.clear();
-    graphics.Serialize(out_ar);
-    sdata.Serialize(out_ar);
-    key = out_ar.TakeOff();
-    // Named, as a pipeline saved for a draw is, by the hash of the key read back.
-    Serialization::Archive back{std::vector<u8>{key}};
-    Serialization::Reader back_reader{back};
-    u32 skip{};
-    back_reader.Read(skip);
-    back_reader.Read(skip);
-    GraphicsPipelineKey read_back{};
-    GraphicsPipeline::SerializationSupport read_sdata{};
-    if (!read_back.Deserialize(back) || !read_sdata.Deserialize(back) || !back.IsEoS()) {
-        return false;
-    }
-    name = fmt::format("g_{:#018x}", std::hash<GraphicsPipelineKey>{}(read_back));
-    return true;
-}
-
-} // namespace Legacy
-
-std::optional<std::vector<u8>> ReadCacheFile(const std::filesystem::path& path) {
-    std::error_code ec;
-    const auto status = std::filesystem::symlink_status(path, ec);
-    if (ec || !std::filesystem::is_regular_file(status)) {
-        return std::nullopt;
-    }
-    const auto size = std::filesystem::file_size(path, ec);
-    if (ec || size > 4_MB) {
-        return std::nullopt;
-    }
+// The version a cache file starts with, or 0.
+u32 FileVersion(const std::filesystem::path& path) {
     const Common::FS::IOFile file{path, Common::FS::FileAccessMode::Read};
-    std::vector<u8> data(size);
-    if (!file.IsOpen() || file.ReadRaw<u8>(data.data(), data.size()) != data.size()) {
-        return std::nullopt;
-    }
-    return data;
-}
-
-bool WriteCacheFile(const std::filesystem::path& path, const std::vector<u8>& data) {
-    auto temp = path;
-    temp += ".tmp";
-    {
-        const Common::FS::IOFile file{temp, Common::FS::FileAccessMode::Create};
-        if (!file.IsOpen() || file.WriteRaw<u8>(data.data(), data.size()) != data.size()) {
-            return false;
-        }
-    }
-    std::error_code ec;
-    std::filesystem::rename(temp, path, ec);
-    if (ec) {
-        std::filesystem::remove(temp, ec);
-        return false;
-    }
-    return true;
-}
-
-u32 FileVersion(const std::vector<u8>& data) {
     u32 version{};
-    if (data.size() >= sizeof(version)) {
-        std::memcpy(&version, data.data(), sizeof(version));
+    if (!file.IsOpen() || file.ReadRaw<u8>(&version, sizeof(version)) != sizeof(version)) {
+        return 0;
     }
     return version;
+}
+
+// A .spv named as ShaderBinaryName names it: the formats before named it by a permutation index.
+bool IsShaderBinaryName(const std::string& stem) {
+    constexpr size_t Length = 2 + 16 + 1 + 16;
+    return stem.size() == Length && stem.starts_with("0x") && stem[18] == '_' &&
+           std::all_of(stem.begin() + 2, stem.end(), [](char c) {
+               return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+           });
 }
 
 } // namespace
 
 void PipelineCache::MigrateCache() {
-    forced_rebuild.clear();
     if (EmulatorSettings.IsPipelineCacheArchived()) {
         return;
     }
     namespace fs = std::filesystem;
     const auto& dir = Storage::DataBase::Instance().GetPath();
-    std::vector<fs::path> metas;
-    std::vector<fs::path> keys;
+    std::vector<fs::path> stale;
+    size_t num_metas{};
+    size_t num_keys{};
+    size_t num_shaders{};
     std::error_code ec;
     for (fs::directory_iterator it{dir, ec}, end; !ec && it != end; it.increment(ec)) {
         const auto& path = it->path();
-        if (path.extension() == ".meta") {
-            metas.push_back(path);
-        } else if (path.extension() == ".key") {
-            keys.push_back(path);
+        const auto extension = path.extension();
+        if (extension == ".meta") {
+            if (FileVersion(path) != Serialization::ShaderMetaVersion) {
+                stale.push_back(path);
+                ++num_metas;
+            }
+        } else if (extension == ".key") {
+            if (FileVersion(path) != Serialization::PipelineKeyVersion) {
+                stale.push_back(path);
+                ++num_keys;
+            }
+        } else if (extension == ".spv" && !IsShaderBinaryName(path.stem().string())) {
+            stale.push_back(path);
+            ++num_shaders;
         }
     }
-    size_t num_metas{};
-    size_t num_keys{};
-    size_t num_dropped{};
-    size_t num_unverified{};
-    const auto remove_spv = [&dir](const ShaderMeta& meta) {
-        std::error_code remove_ec;
-        fs::remove(dir / fmt::format("{:#018x}_{}.spv", meta.info.pgm_hash, meta.perm_idx),
-                   remove_ec);
-    };
-    const auto drop = [&num_dropped](const fs::path& path) {
+    for (const auto& path : stale) {
         std::error_code remove_ec;
         fs::remove(path, remove_ec);
-        ++num_dropped;
-    };
-    for (const auto& path : metas) {
-        const auto data = ReadCacheFile(path);
-        if (data && FileVersion(*data) == Serialization::ShaderMetaVersion) {
-            continue;
-        }
-        // Nothing of the old meta is trusted: what can be rebuilt is (forced_rebuild), and
-        // its SRT walker, native code, is never read.
-        ShaderMeta meta{};
-        const char* error{};
-        bool converted = data && Legacy::ReadMeta(*data, meta);
-        if (converted) {
-            if (!meta.has_sharps && !LacksRebuildData(meta)) {
-                meta.has_sharps = true;
-            }
-            const auto bytes = SerializeShaderMeta(meta);
-            ShaderMeta check{};
-            converted = LoadShaderMeta(bytes, check, &error) &&
-                        path.stem() == fmt::format("{:#018x}", meta.perm_hash) &&
-                        WriteCacheFile(path, bytes);
-        }
-        if (!converted) {
-            if (data && Legacy::ReadMeta(*data, meta)) {
-                remove_spv(meta);
-            }
-            drop(path);
-            continue;
-        }
-        if (!meta.has_sharps) {
-            // SPIR-V that cannot be made again here is not trusted (shader packs once carried
-            // their own), and the meta alone is of no use: the permutation is translated again
-            // when the game draws with it.
-            remove_spv(meta);
-            std::error_code remove_ec;
-            fs::remove(path, remove_ec);
-            ++num_unverified;
-            continue;
-        }
-        ++num_metas;
-        forced_rebuild.insert(fmt::format("{:#018x}_{}", meta.info.pgm_hash, meta.perm_idx));
     }
-    for (const auto& path : keys) {
-        const auto data = ReadCacheFile(path);
-        if (data && FileVersion(*data) == Serialization::PipelineKeyVersion) {
-            continue;
-        }
-        std::vector<u8> key;
-        std::string name;
-        if (!data || !Legacy::ConvertKey(*data, key, name) ||
-            !WriteCacheFile(dir / (name + ".key"), key)) {
-            drop(path);
-            continue;
-        }
-        if (path.stem() != name) {
-            std::error_code remove_ec;
-            fs::remove(path, remove_ec);
-        }
-        ++num_keys;
-    }
-    if (num_metas + num_keys + num_dropped > 0) {
+    if (!stale.empty()) {
         LOG_INFO(Render,
-                 "Shader cache converted to format {}.{}.{}: {} shader metas and {} pipeline "
-                 "keys, {} entries dropped, {} shaders without rebuild data removed (translated "
-                 "again when the game draws with them)",
+                 "Shader cache of an older format removed for format {}.{}.{}: {} shader metas, {} "
+                 "pipeline keys, {} shaders (translated again when the game draws with them)",
                  Serialization::ShaderBinaryVersion, Serialization::ShaderMetaVersion,
-                 Serialization::PipelineKeyVersion, num_metas, num_keys, num_dropped,
-                 num_unverified);
+                 Serialization::PipelineKeyVersion, num_metas, num_keys, num_shaders);
     }
 }
 
@@ -2671,9 +2420,15 @@ void PipelineCache::WarmUp() {
 
     MigrateCache();
     RebuildShaders(nullptr, 0);
-    forced_rebuild.clear();
     const auto counts = LoadPipelines(nullptr);
+    coverage.keys = counts;
     rebuilt_shaders.clear();
+    // Kept for the programs of the cache not preloaded, which a draw may take from it.
+    for (auto& [pgm_hash, walker] : rebuilt_walkers) {
+        if (!program_cache.contains(pgm_hash)) {
+            cache_walkers.emplace(pgm_hash, walker);
+        }
+    }
     rebuilt_walkers.clear();
     LOG_INFO(Render, "Preloaded {} pipelines", counts.loaded);
     if (counts.total > counts.loaded) {
@@ -2717,6 +2472,7 @@ void Info::Serialize(Serialization::Archive& ar) const {
         out.Bool(buffer.is_written);
         out.Bool(buffer.is_formatted);
         out.Bool(buffer.used_as_readconst);
+        out.Bool(buffer.is_indexed);
     }
     out.Count(images.size());
     for (const auto& image : images) {
@@ -2751,6 +2507,7 @@ void Info::Serialize(Serialization::Archive& ar) const {
     out.U32(stage);
     out.U32(l_stage);
     out.Int(mrt_mask);
+    out.Int(exported_targets);
     out.Bool(has_fetch_shader);
     out.Bool(has_bitwise_xor);
     out.Bool(uses_dma);
@@ -2779,6 +2536,7 @@ bool Info::Deserialize(Serialization::Archive& ar) {
         buffer.is_written = in.Bool();
         buffer.is_formatted = in.Bool();
         buffer.used_as_readconst = in.Bool();
+        buffer.is_indexed = in.Bool();
     }
     const u32 num_images = in.Count(NUM_IMAGES);
     for (u32 i = 0; i < num_images; ++i) {
@@ -2816,6 +2574,7 @@ bool Info::Deserialize(Serialization::Archive& ar) {
     stage = static_cast<Stage>(in.U32(static_cast<u32>(Stage::Compute)));
     l_stage = static_cast<LogicalStage>(in.U32(static_cast<u32>(LogicalStage::Compute)));
     mrt_mask = in.Int<u8>();
+    exported_targets = in.Int<u8>();
     has_fetch_shader = in.Bool();
     has_bitwise_xor = in.Bool();
     uses_dma = in.Bool();
@@ -2877,6 +2636,7 @@ void StageSpecialization::Serialize(Serialization::Archive& ar) const {
         out.Int(attrib.divisor);
         out.U8(attrib.num_class);
         Serialization::WriteMapping(out, attrib.dst_select);
+        out.U32(attrib.num_conversion);
     }
     out.Count(buffers.size());
     for (const auto& buffer : buffers) {
@@ -2940,6 +2700,7 @@ bool StageSpecialization::Deserialize(Serialization::Archive& ar) {
         attrib.divisor = in.Int<u32>();
         attrib.num_class = static_cast<AmdGpu::NumberClass>(in.Int<u8>());
         attrib.dst_select = Serialization::ReadMapping(in);
+        attrib.num_conversion = in.Named<AmdGpu::NumberConversion>();
         if (!magic_enum::enum_contains(attrib.num_class)) {
             in.Refuse();
         }

@@ -5,9 +5,13 @@
 #include <chrono>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
+#include <numeric>
 #include <ranges>
+#include <xxhash.h>
 
 #include "common/assert_scope.h"
+#include "common/elf_info.h"
 #include "common/hash.h"
 #include "common/io_file.h"
 #include "common/path_util.h"
@@ -55,7 +59,7 @@ static bool IsDualSourceBlending(const AmdGpu::BlendControl& blend) {
               LiverpoolToVK::IsDualSourceBlendFactor(blend.alpha_src_factor))));
 }
 
-static u32 MapOutputs(std::span<Shader::OutputMap, 3> outputs, const AmdGpu::VsOutputControl& ctl) {
+u32 MapOutputs(std::span<Shader::OutputMap, 3> outputs, const AmdGpu::VsOutputControl& ctl) {
     u32 num_outputs = 0;
 
     if (ctl.vs_out_misc_enable) {
@@ -231,6 +235,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(Stage stage, LogicalS
         }
         for (u32 i = 0; i < Shader::MaxColorBuffers; i++) {
             info.fs_info.color_buffers[i] = graphics_key.color_buffers[i];
+            Shader::NormalizeColorBuffer(info.fs_info.color_buffers[i], profile.needs_unorm_fixup);
         }
         info.fs_info.clip_distance_emulation =
             regs.vs_output_control.clip_distance_enable &&
@@ -335,21 +340,36 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                     "Forcing buffer #0 F32 loads as U32 bitcast on {} (IEEE-bit preserving)",
                     instance_.GetModelName());
     }
+    // Before the preload, which builds the pipelines of the player's cache with it.
+    CreateVulkanPipelineCache();
     WarmUp();
 
     // SHADPS4_PREPARE_SHADERS=1: only load the cache (and import a shader pack into it), then
     // exit before the title runs.
     if (const char* prepare = std::getenv("SHADPS4_PREPARE_SHADERS");
         prepare != nullptr && std::string_view{prepare} == "1") {
+        if (const char* score = std::getenv("SHADPS4_SCORE_PREBUILT"); score && *score) {
+            ScorePrebuild(score);
+        } else if (const char* prebuild = std::getenv("SHADPS4_PREBUILD_SHADERS");
+                   prebuild == nullptr || std::string_view{prebuild} != "0") {
+            PrebuildShaders();
+        }
         Storage::DataBase::Instance().Close();
         LOG_INFO(Render, "Shaders prepared");
         std::quick_exit(0);
     }
+    OpenPrebuiltStore();
+    ReportCoverage();
+    if (const char* verify = std::getenv("SHADPS4_VERIFY_PREBUILT");
+        verify != nullptr && std::string_view{verify} == "1") {
+        verify_stored = true;
+        LOG_INFO(Render_Vulkan, "Stored shaders are translated too and compared");
+    }
 
-    auto [cache_result, cache] = instance.GetDevice().createPipelineCacheUnique({});
-    ASSERT_MSG(cache_result == vk::Result::eSuccess, "Failed to create pipeline cache: {}",
-               vk::to_string(cache_result));
-    pipeline_cache = std::move(cache);
+    if (!vk_cache_path.empty()) {
+        vk_cache_new += coverage.keys.loaded;
+        vk_cache_saver = std::jthread([this](std::stop_token stop) { VulkanCacheSaveThread(stop); });
+    }
 
     const char* async_setting = std::getenv("SHADPS4_ASYNC_PIPELINES");
     async_pipelines = instance.IsVertexInputDynamicState() && !EmulatorSettings.IsShaderCollect() &&
@@ -364,7 +384,472 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     }
 }
 
-PipelineCache::~PipelineCache() = default;
+PipelineCache::~PipelineCache() {
+    ReportMisses(true);
+    SaveVulkanPipelineCache();
+}
+
+namespace {
+
+/// In front of the data vkGetPipelineCacheData gives: what it was made on, and a hash of it.
+struct VulkanCacheFile {
+    std::array<char, 8> magic;
+    u32 vendor_id;
+    u32 device_id;
+    u32 driver_version;
+    std::array<u8, VK_UUID_SIZE> uuid;
+    u32 pad;
+    u64 size;
+    u64 hash;
+};
+static_assert(sizeof(VulkanCacheFile) == 56);
+constexpr std::array<char, 8> VulkanCacheMagic = {'F', 'Z', 'H', 'V', 'K', 'P', 'C', '1'};
+
+} // namespace
+
+void PipelineCache::CreateVulkanPipelineCache() {
+    const auto device = instance.GetDevice();
+    std::vector<u8> data;
+    const auto uuid = instance.GetPipelineCacheUUID();
+    if (EmulatorSettings.IsPipelineCacheEnabled()) {
+        const auto& elf = Common::ElfInfo::Instance();
+        vk_cache_path = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
+                        fmt::format("{}.vkcache-{:04x}-{:04x}-{:08x}.bin", elf.GameSerial(),
+                                    instance.GetVendorID(), instance.GetDeviceID(),
+                                    instance.GetDriverVersion());
+        std::ifstream file{vk_cache_path, std::ios::binary};
+        VulkanCacheFile header{};
+        if (file && file.read(reinterpret_cast<char*>(&header), sizeof(header))) {
+            vk_cache_state = "stale";
+            // The driver's own header: its size and version (one), the vendor, the device and
+            // the cache's UUID.
+            struct {
+                u32 size;
+                u32 version;
+                u32 vendor_id;
+                u32 device_id;
+                std::array<u8, VK_UUID_SIZE> uuid;
+            } vulkan{};
+            if (header.magic == VulkanCacheMagic && header.vendor_id == instance.GetVendorID() &&
+                header.device_id == instance.GetDeviceID() &&
+                header.driver_version == instance.GetDriverVersion() &&
+                std::ranges::equal(header.uuid, uuid) && header.size >= sizeof(vulkan) &&
+                header.size <= 1_GB) {
+                data.resize(header.size);
+                if (!file.read(reinterpret_cast<char*>(data.data()), data.size()) ||
+                    XXH3_64bits(data.data(), data.size()) != header.hash) {
+                    data.clear();
+                } else {
+                    std::memcpy(&vulkan, data.data(), sizeof(vulkan));
+                    if (vulkan.size < sizeof(vulkan) || vulkan.version != 1 ||
+                        vulkan.vendor_id != header.vendor_id ||
+                        vulkan.device_id != header.device_id || vulkan.uuid != header.uuid) {
+                        data.clear();
+                    }
+                }
+            }
+            if (!data.empty()) {
+                vk_cache_state = "loaded";
+            }
+        }
+    }
+    vk::PipelineCacheCreateInfo info{};
+    info.initialDataSize = data.size();
+    info.pInitialData = data.data();
+    auto [result, cache] = device.createPipelineCacheUnique(info);
+    if (result != vk::Result::eSuccess && !data.empty()) {
+        LOG_WARNING(Render_Vulkan, "Saved Vulkan pipeline cache not taken: {}",
+                    vk::to_string(result));
+        data.clear();
+        vk_cache_state = "stale";
+        auto empty = device.createPipelineCacheUnique({});
+        result = empty.result;
+        cache = std::move(empty.value);
+    }
+    ASSERT_MSG(result == vk::Result::eSuccess, "Failed to create pipeline cache: {}",
+               vk::to_string(result));
+    pipeline_cache = std::move(cache);
+    vk_cache_loaded = data.size();
+    if (!vk_cache_path.empty()) {
+        LOG_INFO(Render_Vulkan, "Vulkan pipeline cache: {} ({:.1f} MiB) from {}", vk_cache_state,
+                 vk_cache_loaded / 1048576.0, vk_cache_path.filename().string());
+    }
+}
+
+void PipelineCache::SaveVulkanPipelineCache() {
+    if (vk_cache_path.empty() || !pipeline_cache || vk_cache_new.exchange(0) == 0) {
+        return;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const auto [result, data] = instance.GetDevice().getPipelineCacheData(*pipeline_cache);
+    if (result != vk::Result::eSuccess || data.empty()) {
+        LOG_WARNING(Render_Vulkan, "Vulkan pipeline cache not saved: {}", vk::to_string(result));
+        return;
+    }
+    VulkanCacheFile header{};
+    header.magic = VulkanCacheMagic;
+    header.vendor_id = instance.GetVendorID();
+    header.device_id = instance.GetDeviceID();
+    header.driver_version = instance.GetDriverVersion();
+    const auto uuid = instance.GetPipelineCacheUUID();
+    std::ranges::copy(uuid, header.uuid.begin());
+    header.size = data.size();
+    header.hash = XXH3_64bits(data.data(), data.size());
+    // Written whole beside it, then put in its place: a start never reads half a file.
+    auto temp = vk_cache_path;
+    temp += ".tmp";
+    {
+        std::ofstream file{temp, std::ios::binary | std::ios::trunc};
+        file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+        file.write(reinterpret_cast<const char*>(data.data()), data.size());
+        if (!file.flush()) {
+            LOG_WARNING(Render_Vulkan, "Vulkan pipeline cache not saved: cannot write {}",
+                        temp.string());
+            return;
+        }
+    }
+    std::error_code ec;
+    std::filesystem::rename(temp, vk_cache_path, ec);
+    if (ec) {
+        LOG_WARNING(Render_Vulkan, "Vulkan pipeline cache not saved: {}", ec.message());
+        std::filesystem::remove(temp, ec);
+        return;
+    }
+    LOG_INFO(Render_Vulkan, "Vulkan pipeline cache saved: {:.1f} MiB in {:.1f} ms",
+             data.size() / 1048576.0,
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                 .count());
+}
+
+void PipelineCache::VulkanCacheSaveThread(std::stop_token stop) {
+    Common::SetCurrentThreadName("shadPS4:VkCacheSaver");
+    std::mutex mutex;
+    std::condition_variable_any cv;
+    std::unique_lock lk{mutex};
+    while (!cv.wait_for(lk, stop, VulkanCacheSaveInterval, [] { return false; })) {
+        if (stop.stop_requested()) {
+            return;
+        }
+        SaveVulkanPipelineCache();
+    }
+}
+
+void SpecializationDifferences(const Shader::StageSpecialization& a,
+                               const Shader::StageSpecialization& b,
+                               boost::container::small_vector<std::string_view, 8>& out) {
+    const auto add = [&out](std::string_view field) {
+        if (std::ranges::find(out, field) == out.end()) {
+            out.push_back(field);
+        }
+    };
+    if (a.start != b.start) {
+        add("start");
+    }
+    const auto& ra = a.runtime_info;
+    const auto& rb = b.runtime_info;
+    if (ra.stage != rb.stage || ra.num_user_data != rb.num_user_data ||
+        ra.num_input_vgprs != rb.num_input_vgprs ||
+        ra.num_allocated_vgprs != rb.num_allocated_vgprs ||
+        ra.fp_denorm_mode32 != rb.fp_denorm_mode32 ||
+        ra.fp_denorm_mode16_64 != rb.fp_denorm_mode16_64 ||
+        ra.fp_round_mode32 != rb.fp_round_mode32 ||
+        ra.fp_round_mode16_64 != rb.fp_round_mode16_64) {
+        add("runtime_info");
+    } else if (ra.stage == Shader::Stage::Fragment) {
+        const auto& fa = ra.fs_info;
+        const auto& fb = rb.fs_info;
+        if (!std::ranges::equal(fa.color_buffers, fb.color_buffers)) {
+            add("runtime_info.color_buffers");
+        }
+        if (fa.num_inputs != fb.num_inputs || fa.inputs != fb.inputs) {
+            add("runtime_info.ps_inputs");
+        }
+        if (fa.en_flags != fb.en_flags || fa.addr_flags != fb.addr_flags ||
+            fa.cb_shader_mask != fb.cb_shader_mask || fa.z_export_format != fb.z_export_format ||
+            fa.mrtz_mask != fb.mrtz_mask || fa.dual_source_blending != fb.dual_source_blending ||
+            fa.clip_distance_emulation != fb.clip_distance_emulation) {
+            add("runtime_info.fs_other");
+        }
+    } else if (!(ra == rb)) {
+        add("runtime_info");
+    }
+    if (a.bitset != b.bitset) {
+        add("bound_resources");
+    }
+    if (a.fetch_shader_data != b.fetch_shader_data) {
+        add("fetch_shader");
+    }
+    if (a.vs_attribs.size() != b.vs_attribs.size()) {
+        add("vs_attribs");
+    } else {
+        for (size_t i = 0; i < a.vs_attribs.size(); ++i) {
+            if (a.vs_attribs[i].divisor != b.vs_attribs[i].divisor) {
+                add("vs_attribs.divisor");
+            }
+            if (a.vs_attribs[i].num_class != b.vs_attribs[i].num_class) {
+                add("vs_attribs.num_class");
+            }
+            if (a.vs_attribs[i].dst_select != b.vs_attribs[i].dst_select) {
+                add("vs_attribs.dst_select");
+            }
+            if (a.vs_attribs[i].num_conversion != b.vs_attribs[i].num_conversion) {
+                add("vs_attribs.num_conversion");
+            }
+        }
+    }
+    if (a.buffers.size() != b.buffers.size()) {
+        add("buffers");
+    } else {
+        for (size_t i = 0; i < a.buffers.size(); ++i) {
+            const auto& x = a.buffers[i];
+            const auto& y = b.buffers[i];
+            if (!b.bitset[i] || x == y) {
+                continue;
+            }
+            if (x.stride != y.stride) {
+                add("buffers.stride");
+            }
+            if (x.is_storage != y.is_storage || x.is_formatted != y.is_formatted ||
+                x.swizzle_enable != y.swizzle_enable) {
+                add("buffers.kind");
+            }
+            if (x.data_format != y.data_format || x.num_format != y.num_format ||
+                x.dst_select != y.dst_select || x.num_conversion != y.num_conversion) {
+                add("buffers.format");
+            }
+            if (x.index_stride != y.index_stride || x.element_size != y.element_size) {
+                add("buffers.swizzle");
+            }
+        }
+    }
+    if (a.images.size() != b.images.size()) {
+        add("images");
+    } else {
+        for (size_t i = 0; i < a.images.size(); ++i) {
+            const auto& x = a.images[i];
+            const auto& y = b.images[i];
+            if (!b.bitset[a.buffers.size() + i] || x == y) {
+                continue;
+            }
+            if (x.type != y.type || x.is_1d_hosted_as_2d != y.is_1d_hosted_as_2d ||
+                x.is_cube != y.is_cube) {
+                add("images.type");
+            }
+            if (x.is_integer != y.is_integer) {
+                add("images.is_integer");
+            }
+            if (x.is_storage != y.is_storage) {
+                add("images.is_storage");
+            }
+            if (x.is_srgb != y.is_srgb) {
+                add("images.is_srgb");
+            }
+            if (x.dst_select != y.dst_select) {
+                add("images.dst_select");
+            }
+            if (x.num_conversion != y.num_conversion) {
+                add("images.num_conversion");
+            }
+            if (x.num_bindings != y.num_bindings) {
+                add("images.num_bindings");
+            }
+        }
+    }
+    if (a.fmasks != b.fmasks) {
+        add("fmasks");
+    }
+    if (a.samplers.size() != b.samplers.size()) {
+        add("samplers");
+    } else {
+        for (size_t i = 0; i < a.samplers.size(); ++i) {
+            if (a.samplers[i].force_unnormalized != b.samplers[i].force_unnormalized) {
+                add("samplers.force_unnormalized");
+            }
+            if (a.samplers[i].force_degamma != b.samplers[i].force_degamma) {
+                add("samplers.force_degamma");
+            }
+        }
+    }
+}
+
+void PipelineCache::CountMiss(const Program* program, const Shader::StageSpecialization& spec) {
+    if (program == nullptr || program->modules.empty()) {
+        ++misses.programs;
+    } else {
+        ++misses.permutations;
+        boost::container::small_vector<std::string_view, 8> nearest;
+        bool first = true;
+        for (const auto& m : program->modules) {
+            if (!m.spec.Valid()) {
+                continue;
+            }
+            boost::container::small_vector<std::string_view, 8> fields;
+            SpecializationDifferences(m.spec, spec, fields);
+            if (first || fields.size() < nearest.size()) {
+                nearest = std::move(fields);
+                first = false;
+            }
+        }
+        if (nearest.empty()) {
+            ++misses.same_specialization;
+        }
+        std::string fields;
+        for (const auto field : nearest) {
+            ++misses.fields[field];
+            fmt::format_to(std::back_inserter(fields), "{}{}", fields.empty() ? "" : ", ", field);
+        }
+        LOG_INFO(Render_Vulkan, "Shader miss: permutation {} of {} shader {:#x}, differing in: {}",
+                 program->modules.size(), program->info.stage, program->info.pgm_hash,
+                 fields.empty() ? "-" : fields);
+    }
+    ReportMisses(false);
+}
+
+void PipelineCache::ReportMisses(bool force) {
+    const u32 total = misses.programs + misses.permutations;
+    const u32 events = total + std::accumulate(coverage.new_ready.begin(),
+                                               coverage.new_ready.end(), u32{0}) +
+                       std::accumulate(coverage.new_translated.begin(),
+                                       coverage.new_translated.end(), u32{0}) +
+                       std::accumulate(store_counts.store_hits.begin(),
+                                       store_counts.store_hits.end(), u32{0}) +
+                       std::accumulate(store_counts.cache_hits.begin(),
+                                       store_counts.cache_hits.end(), u32{0}) +
+                       [this] {
+                           std::scoped_lock lk{builds_mutex};
+                           return builds.graphics[0].count + builds.graphics[1].count;
+                       }();
+    const auto now = std::chrono::steady_clock::now();
+    if (events == misses.reported_total ||
+        (!force && now - misses.reported < MissReportInterval)) {
+        return;
+    }
+    misses.reported = now;
+    misses.reported_total = events;
+    std::string fields;
+    for (const auto& [field, count] : misses.fields) {
+        fmt::format_to(std::back_inserter(fields), "{}{} {}", fields.empty() ? "" : ", ", field,
+                       count);
+    }
+    LOG_INFO(Render_Vulkan,
+             "Shader misses: {} translated while the game runs, {} new programs, {} new "
+             "permutations ({} of a list's specialization not taken; differing from the nearest "
+             "permutation in: {})",
+             total, misses.programs, misses.permutations, misses.same_specialization,
+             fields.empty() ? "-" : fields);
+
+    const auto& counts = store_counts;
+    const auto by_stage = [](const std::array<u32, 7>& values) {
+        return fmt::format("fs {}, vs {}, cs {}, other {}",
+                           values[static_cast<size_t>(Stage::Fragment)],
+                           values[static_cast<size_t>(Stage::Vertex)],
+                           values[static_cast<size_t>(Stage::Compute)],
+                           values[static_cast<size_t>(Stage::Geometry)] +
+                               values[static_cast<size_t>(Stage::Export)] +
+                               values[static_cast<size_t>(Stage::Hull)] +
+                               values[static_cast<size_t>(Stage::Local)]);
+    };
+    const auto sum = [](const std::array<u32, 7>& values) {
+        return std::accumulate(values.begin(), values.end(), u32{0});
+    };
+    const u32 hits = sum(counts.store_hits) + sum(counts.cache_hits);
+    std::string store_fields;
+    for (const auto& [field, count] : counts.fields) {
+        fmt::format_to(std::back_inserter(store_fields), "{}{} {}",
+                       store_fields.empty() ? "" : ", ", field, count);
+    }
+    LOG_INFO(Render_Vulkan,
+             "Stored shaders: {} taken from the prebuilt store ({}), {} from the player's cache "
+             "({}), {} translated ({}): {} not stored, {} stored for other draws (differing in: "
+             "{}); a stored shader took {:.3f} ms on average, {:.3f} ms at most; {} verified, {} "
+             "not what the draw translates to",
+             sum(counts.store_hits), by_stage(counts.store_hits), sum(counts.cache_hits),
+             by_stage(counts.cache_hits), sum(counts.translated), by_stage(counts.translated),
+             counts.not_stored, counts.other_specialization,
+             store_fields.empty() ? "-" : store_fields,
+             hits ? std::chrono::duration<double, std::milli>(counts.hit_total).count() / hits
+                  : 0.0,
+             std::chrono::duration<double, std::milli>(counts.hit_max).count(), counts.verified,
+             counts.verify_mismatches);
+    ReportCoverage();
+}
+
+void PipelineCache::CountNewPipeline(bool compute) {
+    const size_t kind = compute ? 1 : 0;
+    ++(coverage.lookup_translations != 0 ? coverage.new_translated : coverage.new_ready)[kind];
+    ReportMisses(false);
+}
+
+// One block of lines, each "Coverage <n> <section>: key=value ...", the same at every report:
+// tools/shader-coverage.py makes a table of the last one in a log.
+void PipelineCache::ReportCoverage() {
+    static u32 report_number = 0;
+    const u32 n = ++report_number;
+    const auto stages = [](const std::array<u32, 7>& values) {
+        const u32 other = values[static_cast<size_t>(Stage::Geometry)] +
+                          values[static_cast<size_t>(Stage::Export)] +
+                          values[static_cast<size_t>(Stage::Hull)] +
+                          values[static_cast<size_t>(Stage::Local)];
+        return fmt::format("fs={} vs={} cs={} other={}", values[static_cast<size_t>(Stage::Fragment)],
+                           values[static_cast<size_t>(Stage::Vertex)],
+                           values[static_cast<size_t>(Stage::Compute)], other);
+    };
+    const auto& c = coverage;
+    const auto& s = store_counts;
+    LOG_INFO(Render_Vulkan, "Coverage {} found: {}", n, stages(c.found));
+    std::string excluded;
+    for (const auto& [reason, count] : c.excluded) {
+        fmt::format_to(std::back_inserter(excluded), " excluded[{}]={}", reason, count);
+    }
+    LOG_INFO(Render_Vulkan, "Coverage {} prebuilt: programs {} variants {}{}", n,
+             stages(c.prebuilt), stages(c.variants), excluded);
+    LOG_INFO(Render_Vulkan,
+             "Coverage {} candidate_pipelines: keys={} not_created={} other_version={} "
+             "invalid={} skipped={}",
+             n, c.keys.total, c.keys.total - c.keys.loaded, c.keys.other_version, c.keys.invalid,
+             c.keys.skipped);
+    LOG_INFO(Render_Vulkan, "Coverage {} preloaded_pipelines: created={}", n, c.keys.loaded);
+    std::string fields;
+    for (const auto& [field, count] : s.fields) {
+        fmt::format_to(std::back_inserter(fields), " differs[{}]={}", field, count);
+    }
+    LOG_INFO(Render_Vulkan,
+             "Coverage {} play_translations: total={} {} not_stored={} other_specialization={}{}", n,
+             misses.programs + misses.permutations, stages(s.translated), s.not_stored,
+             s.other_specialization, fields);
+    LOG_INFO(Render_Vulkan, "Coverage {} play_store_hits: prebuilt={} cache={} {}", n,
+             std::accumulate(s.store_hits.begin(), s.store_hits.end(), u32{0}),
+             std::accumulate(s.cache_hits.begin(), s.cache_hits.end(), u32{0}),
+             [&] {
+                 std::array<u32, 7> all{};
+                 for (size_t i = 0; i < all.size(); ++i) {
+                     all[i] = s.store_hits[i] + s.cache_hits[i];
+                 }
+                 return stages(all);
+             }());
+    LOG_INFO(Render_Vulkan,
+             "Coverage {} play_pipelines: graphics_shaders_ready={} graphics_translated={} "
+             "compute_shaders_ready={} compute_translated={}",
+             n, c.new_ready[0], c.new_translated[0], c.new_ready[1], c.new_translated[1]);
+    const auto ms = [](std::chrono::steady_clock::duration d) {
+        return static_cast<u64>(std::chrono::duration<double, std::milli>(d).count() + 0.5);
+    };
+    const auto times = [&ms](const char* name, const BuildTimes& t) {
+        return fmt::format("{}={} {}_ms={} {}_max_ms={}", name, t.count, name, ms(t.total), name,
+                           ms(t.max));
+    };
+    PipelineBuilds b;
+    {
+        std::scoped_lock lk{builds_mutex};
+        b = builds;
+    }
+    LOG_INFO(Render_Vulkan,
+             "Coverage {} play_pipeline_builds: {} {} {} {} built_on_draw={} draw_wait_ms={} "
+             "draws_left_out={} vulkan_cache_loaded_kib={}",
+             n, times("ready", b.graphics[0]), times("translated", b.graphics[1]),
+             times("compute", b.compute), times("queued", b.queued), b.on_draw, ms(c.draw_wait),
+             c.draws_left_out, vk_cache_loaded / 1024);
+}
 
 void PipelineCache::BuildThread(std::stop_token stop) {
     Common::SetCurrentThreadName("shadPS4:PipelineBuilder");
@@ -405,7 +890,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
     // in RefreshGraphicsKey, and the pipeline is built below. Both hold up the frame. (Timed
     // where they are done: nearly every draw does neither, and read the clock twice for it.)
     compile_wait = {};
+    coverage.lookup_translations = 0;
     const auto report_wait = [&](bool compiled) {
+        coverage.draw_wait += compile_wait;
         const auto waited = std::chrono::duration<double, std::milli>(compile_wait).count();
         if (waited >= 4.0) {
             LOG_INFO(Render_Vulkan, "Pipeline wait {:.1f} ms ({})", waited,
@@ -436,6 +923,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
         }
         const auto pending = pending_it->second;
         if (!pending->done.load(std::memory_order_acquire)) {
+            ++coverage.draws_left_out;
             return nullptr;
         }
         pending_graphics.erase(pending_it);
@@ -446,7 +934,11 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
         RegisterPipelineData(graphics_key, std::hash<GraphicsPipelineKey>{}(graphics_key),
                              pending->sdata);
         ++num_new_pipelines;
+        ReportMisses(false);
         return it->second.get();
+    }
+    if (is_new) {
+        CountNewPipeline(false);
     }
     if (is_new && async_pipelines) {
         const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(graphics_key);
@@ -457,7 +949,10 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
         auto job = [this, pending, pipeline_hash, key = graphics_key, stage_infos = infos,
                     stage_runtime = runtime_infos, stage_modules = modules,
                     fetch = OwnFetchShader(fetch_shader),
-                    hints = GraphicsPipeline::ReadLayoutHints(infos)]() mutable {
+                    hints = GraphicsPipeline::ReadLayoutHints(infos),
+                    translated = coverage.lookup_translations != 0,
+                    queued = std::chrono::steady_clock::now()]() mutable {
+            const auto began = std::chrono::steady_clock::now();
             try {
                 // A pipeline the driver cannot make fails its assertion on this thread.
                 const Common::ThrowOnAssert throw_on_assert;
@@ -469,6 +964,12 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
                           pipeline_hash, ex.what());
                 pending->failed = true;
             }
+            {
+                std::scoped_lock lk{builds_mutex};
+                builds.graphics[translated ? 1 : 0].Add(std::chrono::steady_clock::now() - began);
+                builds.queued.Add(began - queued);
+            }
+            ++vk_cache_new;
             pending->done.store(true, std::memory_order_release);
         };
         {
@@ -485,12 +986,19 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
 
         GraphicsPipeline::SerializationSupport sdata{};
         const struct AddOnExit {
+            PipelineCache& cache;
             std::chrono::steady_clock::time_point start;
-            std::chrono::steady_clock::duration& total;
+            bool translated;
             ~AddOnExit() {
-                total += std::chrono::steady_clock::now() - start;
+                const auto took = std::chrono::steady_clock::now() - start;
+                cache.compile_wait += took;
+                std::scoped_lock lk{cache.builds_mutex};
+                cache.builds.graphics[translated ? 1 : 0].Add(took);
+                ++cache.builds.on_draw;
+                ++cache.vk_cache_new;
             }
-        } add_on_exit{std::chrono::steady_clock::now(), compile_wait};
+        } add_on_exit{*this, std::chrono::steady_clock::now(),
+                      coverage.lookup_translations != 0};
         try {
             const Common::ThrowOnAssert throw_on_assert;
             if (const auto* vs = infos[u32(Shader::LogicalStage::Vertex)]) {
@@ -534,18 +1042,26 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
 }
 
 const ComputePipeline* PipelineCache::GetComputePipeline() {
+    coverage.lookup_translations = 0;
     if (!RefreshComputeKey()) {
         return nullptr;
     }
     const auto [it, is_new] = compute_pipelines.try_emplace(compute_key);
     if (is_new) {
+        CountNewPipeline(true);
         const auto pipeline_hash = std::hash<ComputePipelineKey>{}(compute_key);
         LOG_INFO(Render_Vulkan, "Compiling compute pipeline {:#x}", pipeline_hash);
 
         ComputePipeline::SerializationSupport sdata{};
+        const auto began = std::chrono::steady_clock::now();
         it.value() = std::make_unique<ComputePipeline>(instance, scheduler, desc_heap, profile,
                                                        *pipeline_cache, compute_key, *infos[0],
                                                        modules[0], sdata, false);
+        {
+            std::scoped_lock lk{builds_mutex};
+            builds.compute.Add(std::chrono::steady_clock::now() - began);
+        }
+        ++vk_cache_new;
         RegisterPipelineData(compute_key, sdata);
         ++num_new_pipelines;
 
@@ -820,7 +1336,9 @@ bool PipelineCache::RefreshComputeKey() {
 
 vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
                                               const std::span<const u32>& code, size_t perm_idx,
-                                              Shader::Backend::Bindings& binding) {
+                                              Shader::Backend::Bindings& binding,
+                                              Shader::Backend::Bindings& start,
+                                              std::vector<u32>& spv) {
     LOG_INFO(Render_Vulkan, "Compiling {} shader {:#x} {}", info.stage, info.pgm_hash,
              perm_idx != 0 ? "(permutation)" : "");
     const struct AddOnExit {
@@ -830,10 +1348,20 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
             total += std::chrono::steady_clock::now() - start;
         }
     } add_on_exit{std::chrono::steady_clock::now(), compile_wait};
+    ++coverage.lookup_translations;
     DumpShader(code, info.pgm_hash, info.stage, perm_idx, "bin");
 
     const auto ir_program = Shader::TranslateProgram(code, pools, info, runtime_info, profile);
-    auto spv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir_program, binding);
+    // Only now are the program's resources known, which its start may go by.
+    info.StartBindings(binding);
+    start = binding;
+    spv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir_program, binding);
+    if (binding.unified - start.unified > Shader::Info::StageBindingSpacing) {
+        LOG_WARNING(Render_Vulkan,
+                    "{} shader {:#x} has {} bindings, more than a stage has set apart: the "
+                    "stages after it follow on",
+                    info.stage, info.pgm_hash, binding.unified - start.unified);
+    }
     DumpShader(spv, info.pgm_hash, info.stage, perm_idx, "spv");
     if (Shader::Backend::SPIRV::ShouldSplitFmaNoContraction(info.pgm_hash, info.stage) &&
         EmulatorSettings.IsDumpShaders()) {
@@ -867,8 +1395,6 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
         module = CompileSPV(spv, instance.GetDevice());
     }
 
-    RegisterShaderBinary(std::move(spv), info.pgm_hash, perm_idx);
-
     const auto name = GetShaderName(info.stage, info.pgm_hash, perm_idx);
     Vulkan::SetObjectName(instance.GetDevice(), module, name);
     if (EmulatorSettings.IsShaderCollect()) {
@@ -884,18 +1410,29 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
     const auto& built_runtime_info = BuildRuntimeInfo(stage, l_stage);
     auto [it_pgm, new_program] = program_cache.try_emplace(params.hash);
     if (new_program) {
+        if (TakeStoredProgram(it_pgm.value(), stage, l_stage, params, binding,
+                              built_runtime_info)) {
+            auto& program = it_pgm.value();
+            return std::make_tuple(&program->info, program->modules[0].module,
+                                   FetchShaderOf(program->modules[0].spec), program->PermHash(0));
+        }
         auto runtime_info = built_runtime_info;
         it_pgm.value() = std::make_unique<Program>(stage, l_stage, params);
         auto& program = it_pgm.value();
-        auto start = binding;
-        const auto module = CompileModule(program->info, runtime_info, params.code, 0, binding);
+        Shader::Backend::Bindings start{};
+        std::vector<u32> spv;
+        const auto module =
+            CompileModule(program->info, runtime_info, params.code, 0, binding, start, spv);
         auto spec = Shader::StageSpecialization(program->info, runtime_info, profile, start);
-        const auto perm_hash = HashCombine(params.hash, 0);
+        const u64 variant = PermutationVariant(spec, spv);
+        CountMiss(nullptr, spec);
 
-        RegisterShaderMeta(program->info, spec.fetch_shader_data, spec, perm_hash, 0, true);
-        program->AddPermut(module, std::move(spec));
-        return std::make_tuple(&program->info, module,
-                               FetchShaderOf(program->modules[0].spec), perm_hash);
+        // The .spv first: a meta is never saved without the SPIR-V it names.
+        RegisterShaderBinary(std::move(spv), params.hash, variant);
+        RegisterShaderMeta(program->info, spec.fetch_shader_data, spec, variant, true);
+        program->AddPermut(module, std::move(spec), variant);
+        return std::make_tuple(&program->info, module, FetchShaderOf(program->modules[0].spec),
+                               program->PermHash(0));
     }
 
     auto& program = it_pgm.value();
@@ -903,6 +1440,7 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
     info.pgm_base = params.Base(); // Needs to be actualized for inline cbuffer address fixup
     info.user_data = params.user_data;
     info.RefreshFlatBuf();
+    info.StartBindings(binding);
 
     // Made from the same as for the last draw with the program: the same permutation.
     const auto is_tessellation = [](LogicalStage logical) {
@@ -924,7 +1462,7 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
             }
             return std::make_tuple(&program->info, program->modules[last_idx].module,
                                    FetchShaderOf(program->modules[last_idx].spec),
-                                   HashCombine(params.hash, last_idx));
+                                   program->PermHash(last_idx));
         }
         last_use.valid = false;
     }
@@ -933,8 +1471,6 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
     auto spec = Shader::StageSpecialization(info, runtime_info, profile, binding);
 
     size_t perm_idx = program->modules.size();
-    u64 perm_hash = HashCombine(params.hash, perm_idx);
-
     vk::ShaderModule module{};
 
     // A permutation merged from a shader list is taken only for a draw that gives all it was
@@ -973,19 +1509,33 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
         }
         program_pending = true;
         return std::make_tuple(&program->info, vk::ShaderModule{}, nullptr,
-                               HashCombine(params.hash, idx));
+                               program->PermHash(idx));
+    }
+    if (it == program->modules.end() &&
+        TakeStored(*program, spec, params, built_runtime_info)) {
+        it = std::prev(program->modules.end());
     }
     if (it == program->modules.end()) {
+        CountMiss(program.get(), spec);
         auto new_info = Shader::Info(stage, l_stage, params);
-        module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding);
-
-        RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx, false);
-        program->AddPermut(module, std::move(spec));
+        Shader::Backend::Bindings new_start{};
+        std::vector<u32> spv;
+        module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding, new_start,
+                               spv);
+        if (new_start != start) {
+            LOG_ERROR(Render_Vulkan,
+                      "Permutation of {} shader {:#x} translated with other resources than the "
+                      "program's",
+                      info.stage, info.pgm_hash);
+        }
+        const u64 variant = PermutationVariant(spec, spv);
+        RegisterShaderBinary(std::move(spv), params.hash, variant);
+        RegisterShaderMeta(info, spec.fetch_shader_data, spec, variant, false);
+        program->AddPermut(module, std::move(spec), variant);
     } else {
         info.AddBindings(binding);
         module = it->module;
         perm_idx = std::distance(program->modules.begin(), it);
-        perm_hash = HashCombine(params.hash, perm_idx);
         if (it->backfill) [[unlikely]] {
             Backfill(*program, perm_idx);
         }
@@ -998,7 +1548,7 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
         }
     }
     return std::make_tuple(&program->info, module, FetchShaderOf(program->modules[perm_idx].spec),
-                           perm_hash);
+                           program->PermHash(perm_idx));
 }
 
 std::optional<vk::ShaderModule> PipelineCache::ReplaceShader(vk::ShaderModule module,
@@ -1036,7 +1586,7 @@ bool PipelineCache::ReplaceDiagnosticGroundShader(std::span<const u32> spv_code)
     // The debug module-to-pipeline index is populated only when shader collection
     // is enabled. Find matching keys directly, including preloaded pipelines.
     std::vector<GraphicsPipelineKey> invalidate;
-    const auto stage_hash = HashCombine(0x17153927d25e6e32ULL, 0);
+    const auto stage_hash = it.value()->PermHash(0);
     for (const auto& [key, pipeline] : graphics_pipelines) {
         if (key.stage_hashes[static_cast<u32>(Shader::LogicalStage::Fragment)] == stage_hash) {
             invalidate.push_back(key);

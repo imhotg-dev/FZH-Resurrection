@@ -38,6 +38,8 @@ struct BufferResource {
     bool is_written{};
     bool is_formatted{};
     bool used_as_readconst{};
+    /// Some access indexes the buffer: the V#'s stride is in the code.
+    bool is_indexed{};
 
     bool IsSpecial() const noexcept {
         return buffer_type != BufferType::Guest;

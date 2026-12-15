@@ -74,6 +74,8 @@ struct InfoPersistent {
     LogicalStage l_stage;
 
     u8 mrt_mask{};
+    /// The render targets the program's exports name, before CB_SHADER_MASK moves them.
+    u8 exported_targets{};
     bool has_fetch_shader{};
     bool has_bitwise_xor{};
     bool uses_dma{};
@@ -102,6 +104,9 @@ struct StoredSources {
     std::vector<u32> flattened_ud_buf;
     const Gcn::FetchShaderData* fetch_shader{};
     std::vector<Sharp> sharps;
+    /// The user data are made up, not kept (PipelineCache::PrebuildShaders): cut or padded with
+    /// zeros to the size the program's translation finds.
+    bool fit_flattened{};
 };
 
 struct Info : InfoPersistent {
@@ -223,6 +228,38 @@ struct Info : InfoPersistent {
         }
     }
 
+    /// Descriptor bindings set apart for each graphics stage (by logical stage, in the order
+    /// the stages are bound), and where the vertex stage's buffer offsets and user data start
+    /// in the push constants (PushData).
+    static constexpr u32 StageBindingSpacing = 128;
+    static constexpr u32 VertexBufferBase = 24;
+    static constexpr u32 VertexUserDataBase = 8;
+
+    /// Moves bnd, past the stages bound before this one, to where this stage's bindings start:
+    /// a base of its own, so that its SPIR-V does not depend on the stages it is drawn with.
+    /// Where the stages before reach past that base, or its own do not fit after it, they
+    /// follow those of the stages before. Only the vertex stage has a base in the push
+    /// constants, which are too few to set apart for every stage.
+    void StartBindings(Backend::Bindings& bnd) const {
+        if (l_stage == LogicalStage::Compute) {
+            return;
+        }
+        const u32 unified_base = static_cast<u32>(l_stage) * StageBindingSpacing;
+        if (bnd.unified <= unified_base) {
+            bnd.unified = unified_base;
+        }
+        if (l_stage != LogicalStage::Vertex) {
+            return;
+        }
+        if (bnd.buffer <= VertexBufferBase && VertexBufferBase + buffers.size() <= NUM_BUFFERS) {
+            bnd.buffer = VertexBufferBase;
+        }
+        if (bnd.user_data <= VertexUserDataBase &&
+            VertexUserDataBase + ud_mask.NumRegs() <= NUM_USER_DATA_REGS) {
+            bnd.user_data = VertexUserDataBase;
+        }
+    }
+
     void AddBindings(Backend::Bindings& bnd) const {
         bnd.buffer += buffers.size();
         bnd.unified += buffers.size() + images.size() + samplers.size();
@@ -231,6 +268,11 @@ struct Info : InfoPersistent {
 
     void RefreshFlatBuf() {
         if (stored) {
+            if (stored->fit_flattened) {
+                flattened_ud_buf = stored->flattened_ud_buf;
+                flattened_ud_buf.resize(srt_info.flattened_bufsize_dw);
+                return;
+            }
             if (stored->flattened_ud_buf.size() != srt_info.flattened_bufsize_dw) {
                 throw std::runtime_error("the kept user data is not the size of the program's");
             }

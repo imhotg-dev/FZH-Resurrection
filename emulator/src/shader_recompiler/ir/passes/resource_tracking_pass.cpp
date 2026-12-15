@@ -882,6 +882,9 @@ void PatchBufferArgs(IR::Block& block, IR::Inst& inst, Info& info) {
         return;
     }
 
+    if (inst.Flags<IR::BufferInstInfo>().index_enable) {
+        info.buffers[handle.U32()].is_indexed = true;
+    }
     IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
     inst.SetArg(IR::LoadBufferArgs::Address,
                 CalculateBufferAddress(ir, inst, info, buffer, buffer.stride));

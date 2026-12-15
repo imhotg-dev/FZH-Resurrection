@@ -261,6 +261,15 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
     c.ret();
     c.ready();
 
+    // Translated ahead of the title, the walker is kept, not registered: it runs only once
+    // a draw takes the shader.
+    if (info.stored && info.stored->fit_flattened) {
+        info.srt_info.walker_code.assign(c.getCode(), c.getCode() + c.getSize());
+        info.srt_info.walker_func_size = c.getSize();
+        info.srt_info.flattened_bufsize_dw = pass_info.dst_off_dw;
+        return;
+    }
+
     info.srt_info.walker_func_size = c.getSize();
     info.srt_info.walker_func = RegisterWalkerCode(c.getCode(), c.getSize());
     if (!info.srt_info.walker_func) {
@@ -602,6 +611,13 @@ void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
         VisitPointer(static_cast<u32>(sgpr_base), root, pass_info, emitter);
     }
     emitter.End();
+
+    if (info.stored && info.stored->fit_flattened) {
+        info.srt_info.walker_code.assign(emitter.Data(), emitter.Data() + emitter.Size());
+        info.srt_info.walker_func_size = emitter.Size();
+        info.srt_info.flattened_bufsize_dw = pass_info.dst_off_dw;
+        return;
+    }
 
     info.srt_info.walker_func = RegisterWalkerCode(emitter.Data(), emitter.Size());
     ASSERT(info.srt_info.walker_func != nullptr);

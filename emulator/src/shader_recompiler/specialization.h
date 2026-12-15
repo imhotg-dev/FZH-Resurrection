@@ -18,6 +18,7 @@ struct VsAttribSpecialization {
     u32 divisor{};
     AmdGpu::NumberClass num_class{};
     AmdGpu::CompMapping dst_select{};
+    AmdGpu::NumberConversion num_conversion{};
 
     bool operator==(const VsAttribSpecialization&) const = default;
 };
@@ -99,10 +100,25 @@ struct StageSpecialization {
                         Backend::Bindings start_)
         : info{&info_}, runtime_info{runtime_info_}, start{start_} {
         fetch_shader_data = Gcn::ParseFetchShader(info_);
+        // The length of the fetch shader's code is not in the translation.
+        if (fetch_shader_data) {
+            fetch_shader_data->size = 0;
+        }
+        // The translation reads only the render targets the program exports to (and the first,
+        // for dual source blending), as long as CB_SHADER_MASK does not move them.
+        if (info_.stage == Stage::Fragment && runtime_info.fs_info.cb_shader_mask == 0) {
+            auto& fs = runtime_info.fs_info;
+            for (u32 i = 0; i < MaxColorBuffers; ++i) {
+                if (((info_.exported_targets >> i) & 1) == 0 &&
+                    !(fs.dual_source_blending && i == 0)) {
+                    fs.color_buffers[i] = {};
+                }
+            }
+        }
         if (info_.stage == Stage::Vertex && fetch_shader_data) {
             // Specialize shader on VS input number types to follow spec.
             ForEachSharp(vs_attribs, fetch_shader_data->attributes,
-                         [&profile_, this](auto& spec, const auto& desc, AmdGpu::Buffer sharp) {
+                         [this](auto& spec, const auto& desc, AmdGpu::Buffer sharp) {
                              using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
                              if (const auto step_rate = desc.GetStepRate();
                                  step_rate != InstanceIdType::None) {
@@ -112,16 +128,21 @@ struct StageSpecialization {
                                                            ? runtime_info.vs_info.step_rate_1
                                                            : 1);
                              }
-                             spec.num_class = profile_.support_legacy_vertex_attributes
-                                                  ? AmdGpu::NumberClass{}
-                                                  : AmdGpu::GetNumberClass(sharp.GetNumberFmt());
+                             // The input is declared with the format's number class, and
+                             // converted as the V# says, with legacy vertex attributes too.
+                             spec.num_class = AmdGpu::GetNumberClass(sharp.GetNumberFmt());
                              spec.dst_select = sharp.DstSelect();
+                             spec.num_conversion = sharp.GetNumberConversion();
                          });
         }
         u32 binding{};
         ForEachSharp(binding, buffers, info->buffers,
                      [](auto& spec, const auto& desc, AmdGpu::Buffer sharp) {
-                         spec.stride = sharp.GetStride();
+                         // The stride is in the code only of a buffer that is indexed.
+                         spec.stride = desc.is_indexed || sharp.swizzle_enable ||
+                                               sharp.add_tid_enable
+                                           ? sharp.GetStride()
+                                           : 0;
                          spec.is_storage = desc.IsStorage(sharp);
                          spec.is_formatted = desc.is_formatted;
                          spec.swizzle_enable = sharp.swizzle_enable;
@@ -161,6 +182,14 @@ struct StageSpecialization {
                          spec.force_unnormalized = sharp.force_unnormalized;
                          spec.force_degamma = sharp.force_degamma;
                      });
+        // A texture's sRGB number format reaches the SPIR-V only through a sampler that forces
+        // degamma, which converts what it samples unless the texture is sRGB: without one, an
+        // sRGB texture and a linear one give the same code.
+        if (std::ranges::none_of(samplers, [](const auto& spec) { return spec.force_degamma; })) {
+            for (auto& spec : images) {
+                spec.is_srgb = false;
+            }
+        }
 
         // Initialize runtime_info fields that rely on analysis in tessellation passes
         if (info->l_stage == LogicalStage::TessellationControl ||
