@@ -135,7 +135,8 @@
       "title": "Mod",
       "subtitle": "Modifiche facoltative al gioco. Tutte spente all'inizio.",
       "comfort": "Comfort",
-      "aiming": "Mira"
+      "aiming": "Mira",
+      "interface": "Interfaccia"
     },
     "gamepad": {
       "title": "Controller",
@@ -331,6 +332,7 @@
     "fpsCounter": { "label": "Contatore FPS", "note": "Fotogrammi al secondo, mostrato nella finestra di gioco." },
     "modFreeTurn": { "label": "Disattiva l'avviso FACE CAMERA", "note": "Toglie la scritta FACE CAMERA con le frecce, che copre la visuale quando ti giri di spalle. Vale dal prossimo avvio del gioco." },
     "modTwoHandAim": { "label": "Mira a due mani", "note": "Avvicina l'altro controller all'impugnatura anteriore per mirare con entrambe le mani; allontanalo per tornare a una mano. Vale dal prossimo avvio del gioco." },
+    "modControllerIcons": { "label": "Icone dei tasti del controller", "note": "Il gioco mostra i tasti dei tuoi controller, come impostati nella mappa dei tasti, al posto di quelli PlayStation. Il tutorial mantiene le immagini PlayStation. Vale dal prossimo avvio del gioco." },
     "frameStats": { "label": "Diagnostica fotogrammi", "note": "Registra i tempi dei fotogrammi per la diagnosi." },
     "usePrivateServer": { "label": "Usa un server privato", "note": "Se spento, giochi sul server della community." },
     "privateServer": { "label": "Indirizzo del server", "note": "Incolla l'indirizzo così come te l'ha dato chi gestisce il server." }

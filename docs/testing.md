@@ -13,6 +13,12 @@ python tools/modpak.py pack launcher/src-tauri/tests/fixtures/pak-src launcher/s
 python tools/modpak.py mod --ini-dir launcher/src-tauri/tests/fixtures/pak-src --out launcher/src-tauri/tests/fixtures/mod-reference.pak <lines of mod-inputs.txt>
 ```
 
+The controller icons of the mod pak are checked against a real dump by hand: with
+`FZH_MOD_GAME_PAK` set to the dump's `firewall-ps4.pak` and `FZH_MOD_OUT` to a file,
+`cargo test --lib live_icons -- --ignored` writes the mod pak with the icons of the default button
+map (`FZH_MOD_ICONS` for another). `python tools/controller-icons.py --sheet <png>` redraws the icons
+and shows them all in one picture; commit the `controller-icons.bin` it writes.
+
 ## A local server
 
 On the same PC, with shadNet built from `server/shadnet/` (or a Linux machine with `server/bare/`):

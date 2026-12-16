@@ -61,6 +61,7 @@ export const M: Partial<Record<SettingKey, SettingMeta>> = {
   frameStats: { t: "tog" },
   modFreeTurn: { t: "tog" },
   modTwoHandAim: { t: "tog" },
+  modControllerIcons: { t: "tog" },
   usePrivateServer: { t: "tog" },
   privateServer: { t: "txt" },
 };

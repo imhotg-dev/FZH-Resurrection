@@ -78,6 +78,8 @@ export interface Settings {
   modFreeTurn: boolean;
   /** Mod: the other controller near the foregrip aims the Aim controller along both hands (SHADPS4_VR_TWO_HAND=1). */
   modTwoHandAim: boolean;
+  /** Mod: the game shows the headset controllers' buttons, as they are bound, where it shows PlayStation ones. */
+  modControllerIcons: boolean;
   usePrivateServer: boolean;
   privateServer: string;
 }
@@ -118,6 +120,7 @@ export const DEFAULT_SETTINGS: Settings = {
   frameStats: false,
   modFreeTurn: false,
   modTwoHandAim: false,
+  modControllerIcons: false,
   usePrivateServer: false,
   privateServer: "",
 };

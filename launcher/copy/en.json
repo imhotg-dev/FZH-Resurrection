@@ -135,7 +135,8 @@
       "title": "Mods",
       "subtitle": "Optional changes to the game. All off by default.",
       "comfort": "Comfort",
-      "aiming": "Aiming"
+      "aiming": "Aiming",
+      "interface": "Interface"
     },
     "gamepad": {
       "title": "Controllers",
@@ -331,6 +332,7 @@
     "fpsCounter": { "label": "FPS counter", "note": "Frames per second, shown in the game window." },
     "modFreeTurn": { "label": "Disable the FACE CAMERA warning", "note": "Removes the FACE CAMERA text and arrows that cover the view when you turn your back. Applies the next time the game starts." },
     "modTwoHandAim": { "label": "Two-hand aiming", "note": "Bring your other controller near the foregrip to aim with both hands; pull it away to return to one hand. Applies the next time the game starts." },
+    "modControllerIcons": { "label": "Controller button icons", "note": "The game shows your controller buttons, as set in the button map, in place of the PlayStation ones. The tutorial keeps its PlayStation pictures. Applies the next time the game starts." },
     "frameStats": { "label": "Frame diagnostics", "note": "Logs frame timing for troubleshooting." },
     "usePrivateServer": { "label": "Use a private server", "note": "Off: you play on the community server." },
     "privateServer": { "label": "Server address", "note": "Paste the address exactly as the owner gave it to you." }

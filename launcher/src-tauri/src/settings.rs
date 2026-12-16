@@ -116,6 +116,9 @@ pub struct Settings {
     /// Mod: the other controller near the foregrip aims the Aim controller with both hands
     /// (`SHADPS4_VR_TWO_HAND=1`, Aim controller only).
     pub mod_two_hand_aim: bool,
+    /// Mod: the game shows the headset controllers' buttons, as they are bound, where it shows
+    /// PlayStation ones (`icons.rs`).
+    pub mod_controller_icons: bool,
     pub use_private_server: bool,
     pub private_server: String,
 }
@@ -159,6 +162,7 @@ impl Default for Settings {
             frame_stats: false,
             mod_free_turn: false,
             mod_two_hand_aim: false,
+            mod_controller_icons: false,
             use_private_server: false,
             private_server: String::new(),
         }
@@ -253,6 +257,7 @@ impl Settings {
             frame_stats: self.frame_stats,
             mod_free_turn: self.mod_free_turn,
             mod_two_hand_aim: self.mod_two_hand_aim,
+            mod_controller_icons: self.mod_controller_icons,
             use_private_server: self.use_private_server,
             private_server,
         })
@@ -478,9 +483,17 @@ impl Settings {
         v
     }
 
+    /// What the controller icons show: the bindings and the input held for the directional buttons.
+    pub fn icons_spec(&self) -> String {
+        format!("{};{}", self.bindings(), self.dpad_shift)
+    }
+
     /// The pak inputs; the pak is rebuilt when this changes. The lobby keeps the game's own rules.
     pub fn pak_inputs(&self) -> Vec<String> {
         let mut v = self.engine_entries();
+        if self.mod_controller_icons {
+            v.push(format!("{}{}", crate::modpak::ICONS, self.icons_spec()));
+        }
         let address = self.server();
         let server = Server::services(&address);
         if server != LOCAL_SERVER {
@@ -700,6 +713,25 @@ mod tests {
         let stored = Settings::from_stored(&json!({"controller": "pad", "bindCross": "b", "bindL1": "pedal"}));
         assert_eq!((stored.bind_cross.as_str(), stored.bind_l1.as_str(), stored.scripted_pad), ("b", "lgrip", false));
         assert_eq!(serde_json::to_value(Settings::default()).unwrap().get("scriptedPad"), None);
+    }
+
+    #[test]
+    fn controller_icons_follow_the_bindings_into_the_pak() {
+        let icons = |s: &Settings| s.pak_inputs().into_iter().find(|a| a.starts_with("--icons="));
+        assert_eq!(icons(&Settings::default()), None);
+        let on = Settings { mod_controller_icons: true, ..Settings::default() };
+        assert_eq!(
+            icons(&on).unwrap(),
+            "--icons=cross=a,circle=x,square=b,triangle=y,l1=lgrip,r1=rgrip,l2=ltrigger,r2=rtrigger,l3=lstick,r3=rstick,options=menu;rgrip"
+        );
+        // Another binding or another shift is another pak.
+        let rebound = Settings { bind_cross: "b".into(), ..on.clone() };
+        let shifted = Settings { dpad_shift: "menu".into(), ..on.clone() };
+        assert_ne!(icons(&rebound), icons(&on));
+        assert!(icons(&shifted).unwrap().ends_with(";menu"));
+        // With the mod off the bindings leave the pak alone.
+        assert_eq!(Settings { bind_cross: "b".into(), ..Settings::default() }.pak_inputs(), Settings::default().pak_inputs());
+        assert!(Settings::from_stored(&json!({"modControllerIcons": true})).mod_controller_icons);
     }
 
     #[test]

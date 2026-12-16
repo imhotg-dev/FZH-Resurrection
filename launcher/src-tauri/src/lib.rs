@@ -10,6 +10,7 @@ pub mod error;
 mod files;
 pub mod game;
 mod hardware;
+mod icons;
 pub mod install;
 mod instance;
 pub mod layout;
