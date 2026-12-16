@@ -8,10 +8,12 @@
 #include <fstream>
 #include <numeric>
 #include <ranges>
+#include <thread>
 #include <xxhash.h>
 
 #include "common/assert_scope.h"
 #include "common/elf_info.h"
+#include "common/frame_costs.h"
 #include "common/hash.h"
 #include "common/io_file.h"
 #include "common/path_util.h"
@@ -375,7 +377,16 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     async_pipelines = instance.IsVertexInputDynamicState() && !EmulatorSettings.IsShaderCollect() &&
                       !(async_setting != nullptr && async_setting[0] == '0');
     if (async_pipelines) {
-        const u32 threads = std::clamp(std::thread::hardware_concurrency() / 4, 2u, 6u);
+        const char* gate_setting = std::getenv("SHADPS4_PIPELINE_DEPTH_GATE");
+        depth_gate = gate_setting != nullptr && gate_setting[0] == '1';
+        if (const char* wait = std::getenv("SHADPS4_PIPELINE_WAIT_MS")) {
+            hole_wait_budget = std::chrono::microseconds{
+                static_cast<s64>(std::clamp(std::atof(wait), 0.0, 8.0) * 1000.0)};
+        }
+        u32 threads = std::clamp(std::thread::hardware_concurrency() / 4, 2u, 6u);
+        if (const char* setting = std::getenv("SHADPS4_PIPELINE_THREADS")) {
+            threads = static_cast<u32>(std::clamp(std::atoi(setting), 1, 32));
+        }
         for (u32 i = 0; i < threads; ++i) {
             build_threads.emplace_back([this](std::stop_token stop) { BuildThread(stop); });
         }
@@ -857,11 +868,14 @@ void PipelineCache::BuildThread(std::stop_token stop) {
         std::function<void()> job;
         {
             std::unique_lock lk{build_mutex};
-            if (!build_cv.wait(lk, stop, [this] { return !build_queue.empty(); })) {
+            if (!build_cv.wait(lk, stop, [this] {
+                    return !build_queue_first.empty() || !build_queue.empty();
+                })) {
                 return;
             }
-            job = std::move(build_queue.front());
-            build_queue.pop_front();
+            auto& queue = build_queue_first.empty() ? build_queue : build_queue_first;
+            job = std::move(queue.front());
+            queue.pop_front();
         }
         job();
     }
@@ -885,14 +899,155 @@ std::optional<const Shader::Gcn::FetchShaderData> OwnFetchShader(
 
 } // namespace
 
+PipelineCache::DrawRole PipelineCache::RoleOfDraw() const {
+    const auto& regs = liverpool->regs;
+    const auto& depth = regs.depth_control;
+    if (!depth.depth_enable || regs.depth_buffer.DepthAddress() == 0) {
+        return DrawRole::Other;
+    }
+    bool colour = false;
+    bool blended = false;
+    for (u32 cb = 0; cb < graphics_key.num_color_attachments; ++cb) {
+        if (graphics_key.write_masks[cb]) {
+            colour = true;
+            blended |= graphics_key.blend_controls[cb].enable != 0;
+        }
+    }
+    if (depth.depth_write_enable) {
+        return colour ? DrawRole::Other : DrawRole::DepthOnly;
+    }
+    const auto func = depth.depth_func;
+    const bool over_drawn = func == AmdGpu::CompareFunc::Equal ||
+                            func == AmdGpu::CompareFunc::LessEqual ||
+                            func == AmdGpu::CompareFunc::GreaterEqual;
+    return colour && !blended && over_drawn ? DrawRole::OverDepth : DrawRole::Other;
+}
+
+namespace {
+// Long enough for the base pass of the same object (asked for in the same frame) to be built;
+// not so long that a pipeline that never comes keeps it away.
+constexpr auto SameTime = std::chrono::milliseconds{100};
+} // namespace
+
+bool PipelineCache::DepthPrepassLeftOut(const PendingGraphics& pending) const {
+    for (const auto& [key, other] : pending_graphics) {
+        if (other->role == DrawRole::DepthOnly && other->depth_address == pending.depth_address &&
+            other->asked + SameTime >= pending.asked && other->asked <= pending.asked + SameTime) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool PipelineCache::LeaveOutForHole(u64 shape, bool has_pipeline) {
+    // Some frames of a hole left between frames, in case a frame skips the object.
+    static constexpr auto Keep = std::chrono::milliseconds{50};
+    if (!depth_gate) {
+        return false;
+    }
+    if (!has_pipeline) {
+        if (last_left_out_hole) {
+            last_left_out_hole = false;
+            const auto now = std::chrono::steady_clock::now();
+            if (hole_shapes.size() >= 1024) {
+                for (auto it = hole_shapes.begin(); it != hole_shapes.end();) {
+                    it = now - it->second > Keep ? hole_shapes.erase(it) : std::next(it);
+                }
+            }
+            hole_shapes[shape] = now;
+        }
+        return false;
+    }
+    if (hole_shapes.empty()) {
+        return false;
+    }
+    const auto it = hole_shapes.find(shape);
+    if (it == hole_shapes.end()) {
+        return false;
+    }
+    const auto role = RoleOfDraw();
+    if (role == DrawRole::OverDepth || std::chrono::steady_clock::now() - it->second > Keep) {
+        hole_shapes.erase(it);
+        return false;
+    }
+    if (role != DrawRole::DepthOnly) {
+        return false;
+    }
+    ++depth_left_out_for_holes;
+    return true;
+}
+
+bool PipelineCache::WaitForHole(PendingGraphics& pending) {
+    static constexpr auto Window = std::chrono::microseconds{11111};
+    const auto now = std::chrono::steady_clock::now();
+    if (now - hole_wait_window >= Window) {
+        hole_wait_window = now;
+        hole_wait_used = {};
+    }
+    const auto deadline = now + (hole_wait_budget - hole_wait_used);
+    while (!pending.done.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    const auto waited = std::chrono::steady_clock::now() - now;
+    hole_wait_used += waited;
+    compile_wait += waited;
+    return pending.done.load(std::memory_order_acquire);
+}
+
+bool PipelineCache::HoldDepthPrepass(PendingGraphics& pending) {
+    static constexpr auto MaxHold = std::chrono::milliseconds{1500};
+    const auto now = std::chrono::steady_clock::now();
+    if (pending.held_since == std::chrono::steady_clock::time_point{}) {
+        pending.held_since = now;
+    }
+    if (now - pending.held_since >= MaxHold) {
+        return false;
+    }
+    for (const auto& [key, other] : pending_graphics) {
+        if (other->role == DrawRole::OverDepth && other->depth_address == pending.depth_address &&
+            !other->done.load(std::memory_order_acquire) &&
+            other->asked + SameTime >= pending.asked && other->asked <= pending.asked + SameTime) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void PipelineCache::LogLeftOut(const PendingGraphics& pending, u64 pipeline_hash) const {
+    const auto ms = [](auto time) {
+        return std::chrono::duration<double, std::milli>(time).count();
+    };
+    const auto now = std::chrono::steady_clock::now();
+    const char* role = pending.role == DrawRole::DepthOnly   ? "depth prepass"
+                       : pending.role == DrawRole::OverDepth ? "base pass"
+                                                             : "other";
+    LOG_INFO(Render_Vulkan,
+             "draws left out: pipeline {:#x} ({}) vs {:#x} [{}] ps {:#x} [{}] depth {:#x}: {} "
+             "draws ({} over depth drawn) over {:.0f} ms; queued {:.1f} ms, built {:.1f} ms, "
+             "held {:.0f} ms{}; depth prepass draws left out for holes so far {}",
+             pipeline_hash, role, pending.vs_hash, PassOf(pending.vs_hash), pending.ps_hash,
+             PassOf(pending.ps_hash), pending.depth_address, pending.draws_left_out,
+             pending.holes,
+             ms(now - pending.asked), ms(pending.queued), ms(pending.built),
+             pending.held_since == std::chrono::steady_clock::time_point{}
+                 ? 0.0
+                 : ms(now - pending.held_since),
+             pending.failed ? " (failed)" : "", depth_left_out_for_holes);
+}
+
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
     // How long the title's draw waits here: the shaders of a pipeline never seen are translated
     // in RefreshGraphicsKey, and the pipeline is built below. Both hold up the frame. (Timed
     // where they are done: nearly every draw does neither, and read the clock twice for it.)
     compile_wait = {};
+    last_left_out_hole = false;
     coverage.lookup_translations = 0;
     const auto report_wait = [&](bool compiled) {
         coverage.draw_wait += compile_wait;
+        if (compile_wait.count() != 0 && Common::FrameCosts::Enabled()) {
+            Common::FrameCosts::Add(Common::FrameCosts::Cost::PipelineWait, compile_wait);
+        }
         const auto waited = std::chrono::duration<double, std::milli>(compile_wait).count();
         if (waited >= 4.0) {
             LOG_INFO(Render_Vulkan, "Pipeline wait {:.1f} ms ({})", waited,
@@ -922,11 +1077,25 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
             return nullptr;
         }
         const auto pending = pending_it->second;
-        if (!pending->done.load(std::memory_order_acquire)) {
+        if (hole_wait_budget.count() != 0 && pending->role == DrawRole::OverDepth &&
+            !pending->done.load(std::memory_order_acquire) && !DepthPrepassLeftOut(*pending)) {
+            WaitForHole(*pending);
+        }
+        if (!pending->done.load(std::memory_order_acquire) ||
+            (depth_gate && pending->role == DrawRole::DepthOnly && !pending->failed &&
+             HoldDepthPrepass(*pending))) {
             ++coverage.draws_left_out;
+            ++pending->draws_left_out;
+            if (pending->role == DrawRole::OverDepth && !DepthPrepassLeftOut(*pending)) {
+                ++pending->holes;
+                last_left_out_hole = true;
+            }
             return nullptr;
         }
         pending_graphics.erase(pending_it);
+        if (Vulkan::FrameStats::Enabled()) {
+            LogLeftOut(*pending, std::hash<GraphicsPipelineKey>{}(graphics_key));
+        }
         if (pending->failed) {
             return nullptr;
         }
@@ -944,6 +1113,18 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
         const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(graphics_key);
         LOG_INFO(Render_Vulkan, "Compiling graphics pipeline {:#x} (off the draw)", pipeline_hash);
         auto pending = std::make_shared<PendingGraphics>();
+        pending->role = RoleOfDraw();
+        pending->depth_address = liverpool->regs.depth_buffer.DepthAddress();
+        pending->asked = std::chrono::steady_clock::now();
+        pending->draws_left_out = 1;
+        last_left_out_hole = pending->role == DrawRole::OverDepth && !DepthPrepassLeftOut(*pending);
+        pending->holes = last_left_out_hole ? 1 : 0;
+        for (const auto stage : {Shader::LogicalStage::Vertex, Shader::LogicalStage::Fragment}) {
+            if (const auto* info = infos[u32(stage)]) {
+                (stage == Shader::LogicalStage::Vertex ? pending->vs_hash : pending->ps_hash) =
+                    info->pgm_hash;
+            }
+        }
         pending_graphics.emplace(graphics_key, pending);
         // What the layout needs from the title's memory is read here, where it may be read.
         auto job = [this, pending, pipeline_hash, key = graphics_key, stage_infos = infos,
@@ -969,12 +1150,15 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
                 builds.graphics[translated ? 1 : 0].Add(std::chrono::steady_clock::now() - began);
                 builds.queued.Add(began - queued);
             }
+            pending->queued = began - queued;
+            pending->built = std::chrono::steady_clock::now() - began;
             ++vk_cache_new;
             pending->done.store(true, std::memory_order_release);
         };
         {
             std::scoped_lock lk{build_mutex};
-            build_queue.emplace_back(std::move(job));
+            (depth_gate && pending->role == DrawRole::OverDepth ? build_queue_first : build_queue)
+                .emplace_back(std::move(job));
         }
         build_cv.notify_one();
         fetch_shader = nullptr;

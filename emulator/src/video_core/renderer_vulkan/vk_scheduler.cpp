@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <iterator>
+#include <string>
 #include <utility>
 
 #ifdef _WIN32
@@ -20,6 +22,7 @@
 
 #include "common/assert.h"
 #include "common/debug.h"
+#include "common/frame_costs.h"
 #include "common/logging/log.h"
 #include "common/thread.h"
 #include "imgui/renderer/texture_manager.h"
@@ -309,6 +312,82 @@ const bool g_draw_reuse = [] {
     return off == nullptr || off[0] == '\0' || off[0] == '0';
 }();
 
+namespace {
+struct LateFrames {
+    u32 frames;
+    u32 late;
+    u32 over_20_ms;
+    double worst_ms;
+};
+// (Only the present thread shows frames and logs the statistics.)
+LateFrames g_late_frames{};
+
+double LateFrameMs() {
+    static const double late_ms = [] {
+        const char* value = std::getenv("SHADPS4_LATE_FRAME_MS");
+        const double ms = value != nullptr ? std::atof(value) : 0.0;
+        return ms > 0.0 ? ms : 50.0;
+    }();
+    return late_ms;
+}
+} // namespace
+
+void FrameStats::FrameShown(const FrameStamps& stamps) {
+    if (!Enabled()) {
+        return;
+    }
+    using Clock = std::chrono::steady_clock;
+    static FrameStamps last{};
+    const auto costs = Common::FrameCosts::Take();
+    const auto ms = [](std::chrono::nanoseconds time) {
+        return std::chrono::duration<double, std::milli>(time).count();
+    };
+    const auto apart = [&](Clock::time_point now, Clock::time_point before) {
+        return now != Clock::time_point{} && before != Clock::time_point{} ? ms(now - before)
+                                                                            : -1.0;
+    };
+    if (last.shown != Clock::time_point{}) {
+        const double gap = ms(stamps.shown - last.shown);
+        auto& late = g_late_frames;
+        ++late.frames;
+        late.worst_ms = std::max(late.worst_ms, gap);
+        late.over_20_ms += gap >= 20.0 ? 1 : 0;
+        if (gap >= LateFrameMs()) {
+            ++late.late;
+            std::string spent;
+            for (size_t i = 0; i < costs.size(); ++i) {
+                if (costs[i].calls != 0) {
+                    fmt::format_to(std::back_inserter(spent), "; {} {} for {:.2f} ms ({:.2f})",
+                                   Common::FrameCosts::Names[i], costs[i].calls,
+                                   costs[i].ns / 1e6, costs[i].longest_ns / 1e6);
+                }
+            }
+            const auto wall = std::chrono::system_clock::now();
+            const std::time_t seconds = std::chrono::system_clock::to_time_t(wall);
+            std::tm local{};
+#ifdef _WIN32
+            localtime_s(&local, &seconds);
+#else
+            localtime_r(&seconds, &local);
+#endif
+            const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    wall.time_since_epoch())
+                                    .count() %
+                                1000;
+            LOG_INFO(Render_Vulkan,
+                     "late frame at {:02}:{:02}:{:02}.{:03}: shown {:.1f} ms after the last; "
+                     "against the last one, the title started it {:.1f} ms and handed it over "
+                     "{:.1f} ms later, the GPU thread had it ready {:.1f} ms later ({:.1f} ms of "
+                     "its processor); meanwhile (calls for ms, longest){}",
+                     local.tm_hour, local.tm_min, local.tm_sec, millis, gap,
+                     apart(stamps.started, last.started),
+                     apart(stamps.handed_over, last.handed_over),
+                     apart(stamps.prepared, last.prepared), ms(stamps.gpu_thread_time), spent);
+        }
+    }
+    last = stamps;
+}
+
 void FrameStats::EndFrame() {
     if (!Enabled()) {
         return;
@@ -404,6 +483,14 @@ void FrameStats::EndFrame() {
                  per_frame(Counter::ImageLookupsShort), lookups,
                  per_frame(Counter::ImageRegistrations), per_frame(Counter::PipelineBindsShort),
                  binds, per_frame(Counter::Vertices) / 1e3);
+    }
+    if (g_late_frames.frames != 0) {
+        LOG_INFO(Render_Vulkan,
+                 "late frames: {} of {} shown {:.0f} ms or more after the one before, {} 20 ms "
+                 "or more; {:.1f} ms the longest",
+                 g_late_frames.late, g_late_frames.frames, LateFrameMs(),
+                 g_late_frames.over_20_ms, g_late_frames.worst_ms);
+        g_late_frames = {};
     }
     c.frames = 0;
     c.since = now;
@@ -834,6 +921,7 @@ void Scheduler::Wait(u64 tick) {
     // From here on the tick has been submitted and the wait is for the GPU: milliseconds. A
     // driver that has lost track of the tick only finds it again when something newer is
     // submitted, and the thread that would do that is this one.
+    Common::FrameCosts::Timer wait{Common::FrameCosts::Cost::FenceWait};
     while (!master_semaphore.Wait(tick, std::chrono::seconds{1})) {
         LOG_WARNING(Render_Vulkan,
                     "Tick {} was not reached within a second (the GPU is at {}): submitting again "

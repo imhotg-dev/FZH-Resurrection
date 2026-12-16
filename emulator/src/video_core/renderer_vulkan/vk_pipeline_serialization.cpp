@@ -5,8 +5,12 @@
 #include <bit>
 #include <bitset>
 #include <chrono>
+#include <condition_variable>
+#include <cstdlib>
+#include <deque>
 #include <cstdio>
 #include <filesystem>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <magic_enum/magic_enum.hpp>
@@ -1849,6 +1853,22 @@ PipelineCache::LoadResult PipelineCache::LoadGraphicsPipeline(Serialization::Arc
     }
 
     const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(graphics_key);
+    if (preload_builds && !pack) {
+        // The shaders are kept now, as they would be were the pipeline left out; the pipeline
+        // is built on a preload thread, and left out after all if that fails (LoadPipelines).
+        CompileStages();
+        CommitStages(nullptr);
+        auto build = std::make_unique<PreloadBuild>();
+        build->key = graphics_key;
+        std::ranges::copy(infos, build->infos.begin());
+        build->runtime_infos = runtime_infos;
+        build->fetch_shader = preload_fetch_shader;
+        std::ranges::copy(modules, build->modules.begin());
+        build->sdata = std::move(sdata);
+        QueuePreloadBuild(std::move(build));
+        DropStages();
+        return LoadResult::Loaded;
+    }
     try {
         CompileStages();
         it.value() = std::make_unique<GraphicsPipeline>(
@@ -2123,10 +2143,84 @@ void PipelineCache::ReportPackReject(std::string_view what, const char* reason) 
     }
 }
 
+struct PipelineCache::PreloadBuilds {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::deque<PreloadBuild*> queue;
+    std::vector<std::unique_ptr<PreloadBuild>> all;
+    bool done{};
+    std::vector<std::thread> threads;
+
+    /// Lets the threads finish what was queued, and waits for them.
+    void Finish() {
+        {
+            std::scoped_lock lk{mutex};
+            done = true;
+        }
+        cv.notify_all();
+        for (auto& thread : threads) {
+            if (thread.joinable()) {
+                thread.join();
+            }
+        }
+    }
+    ~PreloadBuilds() {
+        Finish();
+    }
+};
+
+void PipelineCache::QueuePreloadBuild(std::unique_ptr<PreloadBuild> build) {
+    {
+        std::scoped_lock lk{preload_builds->mutex};
+        preload_builds->queue.push_back(build.get());
+        preload_builds->all.push_back(std::move(build));
+    }
+    preload_builds->cv.notify_one();
+}
+
+void PipelineCache::PreloadThread() {
+    auto& builds = *preload_builds;
+    while (true) {
+        PreloadBuild* build;
+        {
+            std::unique_lock lk{builds.mutex};
+            builds.cv.wait(lk, [&] { return builds.done || !builds.queue.empty(); });
+            if (builds.queue.empty()) {
+                return;
+            }
+            build = builds.queue.front();
+            builds.queue.pop_front();
+        }
+        const auto began = std::chrono::steady_clock::now();
+        try {
+            const Common::ThrowOnAssert throw_on_assert;
+            build->pipeline = std::make_unique<GraphicsPipeline>(
+                instance, scheduler, desc_heap, profile, build->key, *pipeline_cache,
+                build->infos, build->runtime_infos, build->fetch_shader, build->modules,
+                build->sdata, true);
+        } catch (const std::exception& ex) {
+            LOG_ERROR(Render_Vulkan, "Cached graphics pipeline {:#x} failed: {}",
+                      std::hash<GraphicsPipelineKey>{}(build->key), ex.what());
+        }
+        build->took = std::chrono::steady_clock::now() - began;
+    }
+}
+
 PipelineCache::LoadCounts PipelineCache::LoadPipelines(const std::filesystem::path* pack,
                                                        size_t progress_before) {
     auto& db = Storage::DataBase::Instance();
     LoadCounts counts{};
+    const auto began = std::chrono::steady_clock::now();
+    PreloadBuilds builds;
+    if (const char* setting = std::getenv("SHADPS4_PRELOAD_THREADS"); setting && !pack) {
+        const u32 threads = static_cast<u32>(std::clamp(std::atoi(setting), 0, 64));
+        if (threads > 1) {
+            preload_builds = &builds;
+            for (u32 i = 0; i < threads; ++i) {
+                builds.threads.emplace_back([this] { PreloadThread(); });
+            }
+        }
+    }
     const size_t total = pack ? Storage::CountBlobs(*pack, Storage::BlobType::PipelineKey)
                               : db.CountBlobs(Storage::BlobType::PipelineKey);
     const size_t progress_step = std::max<size_t>(1, (total + 49) / 50);
@@ -2184,6 +2278,34 @@ PipelineCache::LoadCounts PipelineCache::LoadPipelines(const std::filesystem::pa
         Storage::ForEachBlob(*pack, Storage::BlobType::PipelineKey, load);
     } else {
         db.ForEachBlob(Storage::BlobType::PipelineKey, load);
+    }
+    std::chrono::steady_clock::duration built{};
+    if (preload_builds) {
+        const auto staged = std::chrono::steady_clock::now();
+        builds.Finish();
+        preload_builds = nullptr;
+        for (auto& build : builds.all) {
+            built += build->took;
+            if (build->pipeline) {
+                graphics_pipelines[build->key] = std::move(build->pipeline);
+            } else {
+                graphics_pipelines.erase(build->key);
+                --counts.loaded;
+                ++counts.skipped;
+            }
+        }
+        LOG_INFO(Render,
+                 "Preloaded pipelines built on {} threads: {} of them, {:.0f} ms of building; "
+                 "staging was done {:.0f} ms after the start",
+                 builds.threads.size(), builds.all.size(),
+                 std::chrono::duration<double, std::milli>(built).count(),
+                 std::chrono::duration<double, std::milli>(staged - began).count());
+    }
+    if (!pack) {
+        LOG_INFO(Render, "Preloading {} pipeline keys took {:.0f} ms", counts.total,
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                           began)
+                     .count());
     }
     return counts;
 }

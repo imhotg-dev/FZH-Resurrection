@@ -13,6 +13,7 @@
 #include <unistd.h>
 #endif
 #include "common/elf_info.h"
+#include "common/frame_costs.h"
 #include "core/emulator_settings.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/kernel/memory.h"
@@ -241,7 +242,9 @@ u64 MemoryManager::ClampRangeSize(VAddr virtual_addr, u64 size) {
         return size;
     }
 
+    Common::FrameCosts::Timer lock_wait{Common::FrameCosts::Cost::MemoryReaderLock};
     std::shared_lock lk{mutex};
+    lock_wait.Stop();
     ASSERT_MSG(IsValidMapping(virtual_addr), "Attempted to access invalid address {:#x}",
                virtual_addr);
 
@@ -311,13 +314,18 @@ void MemoryManager::CopySparseMemory(VAddr virtual_addr, u8* dest, u64 size) {
         known_table = std::make_unique<std::array<KnownMapped, 1024>>();
     }
     auto& known = (*known_table)[(virtual_addr >> 16) & 1023];
-    if (size != 0 && known.begin <= virtual_addr && virtual_addr + size <= known.end &&
-        removal_log.Untouched(known.begin, known.end - known.begin, known.removals)) {
-        std::memcpy(dest, std::bit_cast<const u8*>(virtual_addr), size);
-        return;
+    if (size != 0 && known.begin <= virtual_addr && virtual_addr + size <= known.end) {
+        // Without it a decommit could unmap the range between the check and the copy.
+        MemoryRemovalLog::LocklessRead reading{removal_log};
+        if (removal_log.Untouched(known.begin, known.end - known.begin, known.removals)) {
+            std::memcpy(dest, std::bit_cast<const u8*>(virtual_addr), size);
+            return;
+        }
     }
 
+    Common::FrameCosts::Timer lock_wait{Common::FrameCosts::Cost::MemoryReaderLock};
     std::shared_lock lk{mutex};
+    lock_wait.Stop();
     ASSERT_MSG(IsValidMapping(virtual_addr), "Attempted to access invalid address {:#x}",
                virtual_addr);
 
@@ -375,7 +383,9 @@ bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
         return true;
     }
 
+    Common::FrameCosts::Timer lock_wait{Common::FrameCosts::Cost::MemoryReaderLock};
     std::shared_lock lk{mutex};
+    lock_wait.Stop();
     ASSERT_MSG(IsValidMapping(virtual_addr, size), "Attempted to access invalid address {:#x}",
                virtual_addr);
 
@@ -465,6 +475,7 @@ PAddr MemoryManager::PoolExpand(PAddr search_start, PAddr search_end, u64 size, 
 
 PAddr MemoryManager::Allocate(PAddr search_start, PAddr search_end, u64 size, u64 alignment,
                               s32 memory_type) {
+    Common::FrameCosts::Timer cost{Common::FrameCosts::Cost::MemoryOther};
     std::scoped_lock lk{mutex, unmap_mutex};
     alignment = alignment > 0 ? alignment : 16_KB;
 
@@ -512,6 +523,7 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
         return ORBIS_OK;
     }
 
+    Common::FrameCosts::Timer cost{Common::FrameCosts::Cost::MemoryOther};
     std::scoped_lock lk{unmap_mutex};
     // If this is a checked free, then all direct memory in range must be allocated.
     std::vector<std::pair<PAddr, u64>> free_list;
@@ -598,8 +610,16 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
 
 s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32 mtype) {
     PoolCallTimer timer{false};
+    using Common::FrameCosts::Cost;
+    Common::FrameCosts::Timer cost{Cost::PoolCommit};
+    Common::FrameCosts::Timer lock_wait{Cost::PoolCommitLock};
     std::scoped_lock lk{unmap_mutex};
     std::unique_lock lk2{mutex};
+    lock_wait.Stop();
+    const auto search_begin = Common::FrameCosts::Enabled()
+                                  ? std::chrono::steady_clock::now()
+                                  : std::chrono::steady_clock::time_point{};
+    std::chrono::nanoseconds host_map{};
     auto mapping_mutation = mapping_generation.BeginMutation();
     ASSERT_MSG(IsValidMapping(virtual_addr, size), "Attempted to access invalid address {:#x}",
                virtual_addr);
@@ -671,7 +691,13 @@ s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32
         MergeAdjacent(new_vma.phys_areas, new_vma.phys_areas.find(current_addr - mapped_addr));
 
         // Perform an address space mapping for each physical area
+        const auto map_begin =
+            Common::FrameCosts::Enabled() ? std::chrono::steady_clock::now()
+                                          : std::chrono::steady_clock::time_point{};
         void* out_addr = impl.Map(current_addr, size_to_map, new_dmem_area.base);
+        if (Common::FrameCosts::Enabled()) {
+            host_map += std::chrono::steady_clock::now() - map_begin;
+        }
         // Tracy memory tracking breaks from merging memory areas. Disabled for now.
         // TRACK_ALLOC(out_addr, size_to_map, "VMEM");
 
@@ -690,8 +716,17 @@ s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32
     }
     mapping_mutation.Finish();
     lk2.unlock();
+    if (Common::FrameCosts::Enabled()) {
+        Common::FrameCosts::Add(Cost::PoolCommitSearch,
+                                std::chrono::steady_clock::now() - search_begin - host_map);
+        Common::FrameCosts::Add(Cost::PoolCommitMap, host_map);
+    }
     if (IsValidGpuMapping(mapped_addr, size)) {
         rasterizer->MapMemory(mapped_addr, size);
+        // Watched memory loses its execute permission (PageManager::Protect).
+        if (False(prot & MemoryProt::CpuExec)) {
+            rasterizer->NotePoolCommit(mapped_addr, size);
+        }
     }
 
     return ORBIS_OK;
@@ -750,6 +785,7 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
                   total_flexible_size - flexible_usage, size);
         return ORBIS_KERNEL_ERROR_EINVAL;
     }
+    Common::FrameCosts::Timer cost{Common::FrameCosts::Cost::MemoryOther};
     std::scoped_lock lk{unmap_mutex};
 
     PhysHandle dmem_area;
@@ -899,7 +935,6 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
         MergeAdjacent(vma_map, new_vma_handle);
     }
 
-    *out_addr = std::bit_cast<void*>(mapped_addr);
     if (type != VMAType::Reserved && type != VMAType::PoolReserved) {
         // Flexible address space mappings were performed while finding direct memory areas.
         if (type != VMAType::Flexible) {
@@ -915,14 +950,21 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
         if (IsValidGpuMapping(mapped_addr, size)) {
             rasterizer->MapMemory(mapped_addr, size);
         }
+    } else {
+        mapping_mutation.Finish();
+        lk2.unlock();
     }
 
+    // Written with the lock released: a write that faults is handled by the GPU caches, and the
+    // GPU thread may be waiting for this lock with theirs held.
+    *out_addr = std::bit_cast<void*>(mapped_addr);
     return ORBIS_OK;
 }
 
 s32 MemoryManager::MapFile(void** out_addr, VAddr virtual_addr, u64 size, MemoryProt prot,
                            MemoryMapFlags flags, s32 fd, s64 phys_addr) {
     uintptr_t handle = 0;
+    Common::FrameCosts::Timer cost{Common::FrameCosts::Cost::MemoryOther};
     std::scoped_lock lk{unmap_mutex};
     // Get the file to map
     auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
@@ -987,8 +1029,8 @@ s32 MemoryManager::MapFile(void** out_addr, VAddr virtual_addr, u64 size, Memory
     }
 
     // Aquire writer lock
-    std::scoped_lock lk2{mutex};
-    const auto mapping_mutation = mapping_generation.BeginMutation();
+    std::unique_lock lk2{mutex};
+    auto mapping_mutation = mapping_generation.BeginMutation();
     removal_log.NoteAll();
 
     // Update VMA map and map to address space.
@@ -1016,13 +1058,19 @@ s32 MemoryManager::MapFile(void** out_addr, VAddr virtual_addr, u64 size, Memory
     }
 #endif
 
+    mapping_mutation.Finish();
+    lk2.unlock();
     *out_addr = std::bit_cast<void*>(mapped_addr);
     return ORBIS_OK;
 }
 
 s32 MemoryManager::PoolDecommit(VAddr virtual_addr, u64 size) {
     PoolCallTimer timer{true};
+    using Common::FrameCosts::Cost;
+    Common::FrameCosts::Timer cost{Cost::PoolDecommit};
+    Common::FrameCosts::Timer lock_wait{Cost::PoolDecommitLock};
     std::scoped_lock lk{unmap_mutex};
+    lock_wait.Stop();
     ASSERT_MSG(IsValidMapping(virtual_addr, size), "Attempted to access invalid address {:#x}",
                virtual_addr);
 
@@ -1038,11 +1086,15 @@ s32 MemoryManager::PoolDecommit(VAddr virtual_addr, u64 size) {
 
     // Perform early GPU unmap to avoid potential deadlocks
     if (IsValidGpuMapping(virtual_addr, size)) {
+        Common::FrameCosts::Timer gpu{Cost::PoolDecommitGpu};
         rasterizer->UnmapMemory(virtual_addr, size);
     }
 
     // Aquire writer mutex
+    Common::FrameCosts::Timer writer_wait{Cost::PoolDecommitLock};
     std::scoped_lock lk2{mutex};
+    writer_wait.Stop();
+    Common::FrameCosts::Timer upkeep{Cost::PoolDecommitMaps};
     const auto mapping_mutation = mapping_generation.BeginMutation();
     removal_log.Note(virtual_addr, size);
 
@@ -1099,7 +1151,9 @@ s32 MemoryManager::PoolDecommit(VAddr virtual_addr, u64 size) {
         remaining_size -= size_in_vma;
     }
 
+    upkeep.Stop();
     // Unmap from address space
+    Common::FrameCosts::Timer host_unmap{Cost::PoolDecommitUnmap};
     impl.Unmap(virtual_addr, size);
     // Tracy memory tracking breaks from merging memory areas. Disabled for now.
     // TRACK_FREE(virtual_addr, "VMEM");
@@ -1112,6 +1166,7 @@ s32 MemoryManager::UnmapMemory(VAddr virtual_addr, u64 size) {
         return ORBIS_OK;
     }
 
+    Common::FrameCosts::Timer cost{Common::FrameCosts::Cost::MemoryOther};
     std::scoped_lock lk{unmap_mutex};
     // Align address and size appropriately
     virtual_addr = Common::AlignDown(virtual_addr, 16_KB);
@@ -1229,20 +1284,23 @@ s32 MemoryManager::QueryProtection(VAddr addr, void** start, void** end, u32* pr
         LOG_TRACE(Kernel_Vmm, "Address {:#x} is not mapped", addr);
         return ORBIS_KERNEL_ERROR_EACCES;
     }
+    const u64 found_generation = mapping_generation.Load();
+    const VAddr base = vma.base;
+    const u64 vma_size = vma.size;
+    const auto vma_prot = static_cast<u32>(vma.prot);
+    lk.unlock();
     if (generation != nullptr) {
-        *generation = mapping_generation.Load();
+        *generation = found_generation;
     }
-
     if (start != nullptr) {
-        *start = reinterpret_cast<void*>(vma.base);
+        *start = reinterpret_cast<void*>(base);
     }
     if (end != nullptr) {
-        *end = reinterpret_cast<void*>(vma.base + vma.size);
+        *end = reinterpret_cast<void*>(base + vma_size);
     }
     if (prot != nullptr) {
-        *prot = static_cast<u32>(vma.prot);
+        *prot = vma_prot;
     }
-
     return ORBIS_OK;
 }
 
@@ -1346,6 +1404,7 @@ s32 MemoryManager::Protect(VAddr addr, u64 size, MemoryProt prot) {
     }
 
     // Ensure the range to modify is valid
+    Common::FrameCosts::Timer cost{Common::FrameCosts::Cost::MemoryOther};
     std::scoped_lock lk{mutex, unmap_mutex};
     const auto mapping_mutation = mapping_generation.BeginMutation();
     ASSERT_MSG(IsValidMapping(addr, size), "Attempted to access invalid address {:#x}", addr);
@@ -1397,6 +1456,9 @@ s32 MemoryManager::VirtualQuery(VAddr addr, s32 flags,
     }
 
     const auto& vma = it->second;
+    ::Libraries::Kernel::OrbisVirtualQueryInfo found{};
+    const auto out = info;
+    info = &found;
     info->start = vma.base;
     info->end = vma.base + vma.size;
     info->offset = 0;
@@ -1419,7 +1481,8 @@ s32 MemoryManager::VirtualQuery(VAddr addr, s32 flags,
     }
 
     strncpy(info->name, vma.name.data(), ::Libraries::Kernel::ORBIS_KERNEL_MAXIMUM_NAME_LENGTH);
-
+    lk.unlock();
+    *out = found;
     return ORBIS_OK;
 }
 
@@ -1442,6 +1505,9 @@ s32 MemoryManager::DirectMemoryQuery(PAddr addr, bool find_next,
         return ORBIS_KERNEL_ERROR_EACCES;
     }
 
+    ::Libraries::Kernel::OrbisQueryInfo found{};
+    const auto out = out_info;
+    out_info = &found;
     out_info->start = dmem_area->second.base;
     out_info->memoryType = dmem_area->second.memory_type;
 
@@ -1453,7 +1519,8 @@ s32 MemoryManager::DirectMemoryQuery(PAddr addr, bool find_next,
         out_info->end = dmem_area->second.GetEnd();
         dmem_area++;
     }
-
+    lk.unlock();
+    *out = found;
     return ORBIS_OK;
 }
 
@@ -1499,6 +1566,7 @@ s32 MemoryManager::DirectQueryAvailable(PAddr search_start, PAddr search_end, u6
         dmem_area++;
     }
 
+    lk.unlock();
     *phys_addr_out = paddr;
     *size_out = max_size;
     return ORBIS_OK;
@@ -1609,9 +1677,13 @@ s32 MemoryManager::GetDirectMemoryType(PAddr addr, s32* directMemoryTypeOut,
         return ORBIS_KERNEL_ERROR_ENOENT;
     }
 
-    *directMemoryStartOut = reinterpret_cast<void*>(dmem_area.base);
-    *directMemoryEndOut = reinterpret_cast<void*>(dmem_area.GetEnd());
-    *directMemoryTypeOut = dmem_area.memory_type;
+    const PAddr base = dmem_area.base;
+    const PAddr end = dmem_area.GetEnd();
+    const s32 memory_type = dmem_area.memory_type;
+    lk.unlock();
+    *directMemoryStartOut = reinterpret_cast<void*>(base);
+    *directMemoryEndOut = reinterpret_cast<void*>(end);
+    *directMemoryTypeOut = memory_type;
     return ORBIS_OK;
 }
 
@@ -1629,6 +1701,7 @@ s32 MemoryManager::IsStack(VAddr addr, void** start, void** end) {
         stack_start = vma.base;
         stack_end = vma.base + vma.size;
     }
+    lk.unlock();
 
     if (start != nullptr) {
         *start = reinterpret_cast<void*>(stack_start);
@@ -1655,6 +1728,7 @@ s32 MemoryManager::GetMemoryPoolStats(::Libraries::Kernel::OrbisKernelMemoryPool
         dma_handle++;
     }
 
+    lk.unlock();
     stats->allocated_flushed_blocks = committed_size / block_size;
     stats->available_flushed_blocks = committed_size / block_size;
     // TODO: Determine how "cached blocks" work

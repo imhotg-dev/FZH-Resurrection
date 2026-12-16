@@ -117,7 +117,9 @@ private:
         /// When the title started on the frame and when it was ready to be shown, for the
         /// frame statistics.
         std::chrono::steady_clock::time_point started{};
+        std::chrono::steady_clock::time_point handed_over{};
         std::chrono::steady_clock::time_point prepared{};
+        std::chrono::nanoseconds gpu_thread_time{};
         /// The same picture for the headset of the machine itself, where it has one: `frame`
         /// is then what the window shows of it, and may be missing.
         Vulkan::Frame* export_frame{};

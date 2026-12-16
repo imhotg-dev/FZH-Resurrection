@@ -9,6 +9,7 @@
 
 #include "common/assert.h"
 #include "common/debug.h"
+#include "common/frame_costs.h"
 #include "common/polyfill_thread.h"
 #include "common/thread.h"
 #include "core/debug_state.h"
@@ -128,6 +129,7 @@ void Liverpool::Process(std::stop_token stoken) {
 
     while (!stoken.stop_requested()) {
         {
+            Common::FrameCosts::Timer idle{Common::FrameCosts::Cost::GpuThreadIdle};
             std::unique_lock lk{submit_mutex};
             Common::CondvarWait(submit_cv, lk, stoken,
                                 [this] { return num_commands || num_submits || submit_done; });

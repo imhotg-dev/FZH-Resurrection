@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <optional>
 #include <fmt/ranges.h>
 
@@ -298,6 +299,15 @@ void VideoOutDriver::Flip(const Request& req) {
             FrameStats::Time(FrameStats::Stage::GpuWait, now - taken);
             FrameStats::Time(FrameStats::Stage::Latency, now - req.started);
         }
+        if (req.is_hmd) {
+            FrameStats::FrameShown({
+                .started = req.started,
+                .handed_over = req.handed_over,
+                .prepared = req.prepared,
+                .shown = Clock::now(),
+                .gpu_thread_time = req.gpu_thread_time,
+            });
+        }
     };
     if (req.is_hmd) {
         Core::Vr::Runtime::Instance().NotifyFramePresented(req.hmd_frame);
@@ -529,14 +539,15 @@ void VideoOutDriver::SubmitHmdFrameInternal(VideoOutPort* port, const HmdFrame& 
     Vulkan::FrameStats::Time(Vulkan::FrameStats::Stage::CatchUp,
                              std::chrono::steady_clock::now() - handed_over);
 
+    std::chrono::nanoseconds gpu_thread_time{};
     if (Vulkan::FrameStats::Enabled()) {
         // This runs on the GPU thread, once per frame: what it has used of the processor
         // since the last time is what the frame cost it.
         static std::chrono::nanoseconds last_thread_time{};
         const auto thread_time = Vulkan::FrameStats::ThreadTime();
         if (last_thread_time.count() != 0) {
-            Vulkan::FrameStats::Time(Vulkan::FrameStats::Stage::Translate,
-                                     thread_time - last_thread_time);
+            gpu_thread_time = thread_time - last_thread_time;
+            Vulkan::FrameStats::Time(Vulkan::FrameStats::Stage::Translate, gpu_thread_time);
         }
         last_thread_time = thread_time;
     }
@@ -558,7 +569,9 @@ void VideoOutDriver::SubmitHmdFrameInternal(VideoOutPort* port, const HmdFrame& 
             .eye_height = eye_height,
         },
         .started = started,
+        .handed_over = handed_over,
         .prepared = std::chrono::steady_clock::now(),
+        .gpu_thread_time = gpu_thread_time,
         .export_frame = frames.exported,
     });
 }
@@ -781,7 +794,31 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     // How many refreshes of the display two of the headset's last.
     u32 pace = 2;
 
+    // SHADPS4_VR_SIMULATED_DISPLAY=<Hz>: with the virtual headset, a host display of that rate
+    // is made up for the emulated headset to follow as it follows a real one, so that tests
+    // without a headset see the title at the pace it keeps in one.
+    const double simulated_display = [] {
+        const char* value = std::getenv("SHADPS4_VR_SIMULATED_DISPLAY");
+        const double rate = value != nullptr ? std::atof(value) : 0.0;
+        return rate >= 30.0 && rate <= 400.0 ? rate : 0.0;
+    }();
+    const auto simulated_start = std::chrono::steady_clock::now();
+    s64 simulated_refreshes = -1;
+
     while (!token.stop_requested()) {
+        if (simulated_display > 0.0) {
+            const auto now = std::chrono::steady_clock::now();
+            const double since = std::chrono::duration<double>(now - simulated_start).count();
+            const auto refreshes = static_cast<s64>(since * simulated_display);
+            if (refreshes != simulated_refreshes) {
+                simulated_refreshes = refreshes;
+                const auto at = simulated_start + std::chrono::nanoseconds{static_cast<s64>(
+                                                      refreshes * 1e9 / simulated_display)};
+                Core::Vr::Runtime::Instance().NoteDisplayRefresh(
+                    static_cast<float>(simulated_display),
+                    static_cast<u64>(at.time_since_epoch().count()));
+            }
+        }
         if (precise_pacing && early_flips) {
             // The runtime may change from the startup/default rate (or change it live).
             const float rate = vr.HeadsetRefreshRate();

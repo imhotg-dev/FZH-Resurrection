@@ -112,6 +112,20 @@ struct FrameStats {
     /// Processor time the calling thread has used so far.
     static std::chrono::nanoseconds ThreadTime();
 
+    /// The way of one frame shown: when the title started on it and handed it over, when the
+    /// GPU thread had it ready (and what that cost the thread's processor), when it was shown.
+    struct FrameStamps {
+        std::chrono::steady_clock::time_point started;
+        std::chrono::steady_clock::time_point handed_over;
+        std::chrono::steady_clock::time_point prepared;
+        std::chrono::steady_clock::time_point shown;
+        std::chrono::nanoseconds gpu_thread_time;
+    };
+    /// Called for every frame shown to the headset. A frame shown SHADPS4_LATE_FRAME_MS (50)
+    /// or more after the one before is logged with the way it took against the one before and
+    /// with what the threads spent their time on meanwhile (Common::FrameCosts).
+    static void FrameShown(const FrameStamps& stamps);
+
     /// How busy the GPU is with what the title draws, whether statistics are logged or not.
     /// Somebody looks many times a second whether the GPU still has work of the title's
     /// before it (GpuLook); the share of looks that found it busy since the last asking is the

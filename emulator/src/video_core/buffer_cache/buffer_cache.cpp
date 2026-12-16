@@ -376,6 +376,7 @@ void BufferCache::BindIndexBuffer(u32 index_offset) {
 void BufferCache::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds) {
     ASSERT_MSG(address % 4 == 0, "GDS offset must be dword aligned");
     if (!is_gds) {
+        texture_cache.NoteGpuWrite(address, num_bytes);
         texture_cache.ClearMeta(address);
         if (!IsRegionGpuModified(address, num_bytes)) {
             u32* buffer = std::bit_cast<u32*>(address);
@@ -394,6 +395,9 @@ void BufferCache::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gd
 }
 
 void BufferCache::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, bool src_gds) {
+    if (!dst_gds) {
+        texture_cache.NoteGpuWrite(dst, num_bytes);
+    }
     if (!dst_gds && !IsRegionGpuModified(dst, num_bytes)) {
         if (!src_gds && !IsRegionGpuModified(src, num_bytes) &&
             !texture_cache.FindImageFromRange(src, num_bytes)) {
@@ -564,6 +568,7 @@ std::pair<Buffer*, u32> BufferCache::ObtainBuffer(VAddr device_addr, u32 size, b
     SynchronizeBuffer(buffer, device_addr, size, is_written, is_texel_buffer);
     if (is_written) {
         gpu_modified_ranges.Add(device_addr, size);
+        texture_cache.NoteGpuWrite(device_addr, size);
     }
     return {&buffer, buffer.Offset(device_addr)};
 }
@@ -606,7 +611,7 @@ u64 BufferCache::MakeStreamCopy(VAddr device_addr, u32 size) {
     // The title may be writing the range right now: what is kept and what the GPU gets must
     // be the same bytes, so the second is a copy of the first.
     u8* const kept = stream_copies_kept.get() + stream_copies_kept_used;
-    std::memcpy(kept, std::bit_cast<const void*>(device_addr), size);
+    memory->CopySparseMemory(device_addr, kept, size);
     const u64 gpu_marks = memory_tracker->GpuMarks();
     const u64 offset = stream_buffer.Copy(kept, size, instance.UniformMinAlignment());
     (*stream_copies)[((device_addr * 0x9E3779B97F4A7C15ULL) ^
@@ -642,8 +647,11 @@ u64 BufferCache::MakeDeferredCopy(VAddr device_addr, u32 size) {
     }
     const auto [data, offset] = stream_buffer.Map(size, instance.UniformMinAlignment());
     stream_buffer.Commit();
-    scheduler.Record([data, device_addr, size](vk::CommandBuffer, const u8*) {
-        std::memcpy(data, std::bit_cast<const void*>(device_addr), size);
+    // The recording thread runs this later, when the title may already have unmapped or
+    // decommitted some of the range (a buffer declared past the end of its block): what is
+    // no longer mapped is read as zeros.
+    scheduler.Record([memory = memory, data, device_addr, size](vk::CommandBuffer, const u8*) {
+        memory->CopySparseMemory(device_addr, data, size);
     });
     known = {
         .address = device_addr,
@@ -940,6 +948,60 @@ void BufferCache::EnsureDetileSourceWritable(Buffer& buffer, u32 size) {
                     key, lease.generation, lease.tick, wait_ms, free_now ? 1 : 0);
     }
     lease.busy = false;
+}
+
+std::pair<Buffer*, u32> BufferCache::ObtainBufferForImageHoles(
+    VAddr gpu_addr, u32 size, std::span<const std::pair<VAddr, VAddr>> holes) {
+    if (!holes_buffer || holes_buffer->SizeBytes() < size) {
+        if (holes_buffer) {
+            scheduler.DeferOperation(
+                [buffer = std::move(holes_buffer)]() mutable { buffer.reset(); });
+        }
+        holes_buffer = std::make_unique<Buffer>(instance, scheduler, MemoryUsage::DeviceLocal, 0,
+                                                AllFlags, size);
+    }
+    Buffer* const buffer = holes_buffer.get();
+    scheduler.EndRendering();
+    const auto cmdbuf = scheduler.CommandBuffer();
+    // Whatever read it the last time, the detiling included, is done with it first.
+    const vk::MemoryBarrier2 reads_done = {
+        .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+        .srcAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+        .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+    };
+    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+        .memoryBarrierCount = 1,
+        .pMemoryBarriers = &reads_done,
+    });
+    buffer->GetBarrier(vk::AccessFlagBits2::eTransferWrite, vk::PipelineStageFlagBits2::eTransfer);
+    cmdbuf.fillBuffer(buffer->Handle(), 0, size, 0);
+    const vk::MemoryBarrier2 fill_done = {
+        .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+        .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+        .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+    };
+    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+        .memoryBarrierCount = 1,
+        .pMemoryBarriers = &fill_done,
+    });
+    for (const auto& [begin, end] : holes) {
+        const u32 hole_size = static_cast<u32>(end - begin);
+        const auto [source, source_offset] = ObtainBuffer(begin, hole_size, false, false);
+        // (Obtaining it may have recorded commands of its own.)
+        const auto copy_cmdbuf = scheduler.CommandBuffer();
+        if (auto barrier = source->GetBarrier(vk::AccessFlagBits2::eTransferRead,
+                                              vk::PipelineStageFlagBits2::eTransfer)) {
+            copy_cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+                .bufferMemoryBarrierCount = 1,
+                .pBufferMemoryBarriers = &barrier.value(),
+            });
+        }
+        copy_cmdbuf.copyBuffer(source->Handle(), buffer->Handle(),
+                               vk::BufferCopy{source_offset, begin - gpu_addr, hole_size});
+    }
+    return {buffer, 0};
 }
 
 std::pair<Buffer*, u32> BufferCache::ObtainBufferForImage(VAddr gpu_addr, u32 size) {

@@ -166,6 +166,11 @@ public:
     /// Attempts to obtain a buffer without modifying the cache contents.
     [[nodiscard]] std::pair<Buffer*, u32> ObtainBufferForImage(VAddr gpu_addr, u32 size);
 
+    /// A buffer with what an image of [gpu_addr, gpu_addr + size) is to read when only the
+    /// `holes` of that memory hold anything: those, as they are now, and zeros around them.
+    [[nodiscard]] std::pair<Buffer*, u32> ObtainBufferForImageHoles(
+        VAddr gpu_addr, u32 size, std::span<const std::pair<VAddr, VAddr>> holes);
+
     /// Strict-stream multi-slot host-visible upload (mode C/D). Frees only after Wait.
     [[nodiscard]] std::pair<Buffer*, u32> AcquireImageStagingSlot(u32 size);
     void RefreshImageStagingCompletions();
@@ -268,6 +273,8 @@ private:
     FaultManager fault_manager;
     std::unique_ptr<MemoryTracker> memory_tracker;
     StreamBuffer staging_buffer;
+    /// What ObtainBufferForImageHoles hands out, kept for the next one.
+    std::unique_ptr<Buffer> holes_buffer;
     StreamBuffer stream_buffer;
     StreamBuffer download_buffer;
     StreamBuffer device_buffer;

@@ -5,6 +5,7 @@
 #include <thread>
 
 #include "common/assert.h"
+#include "common/frame_costs.h"
 #include "common/native_clock.h"
 #include "common/thread.h"
 #include "core/libraries/kernel/kernel.h"
@@ -81,6 +82,7 @@ static s32 posix_nanosleep_impl(const OrbisKernelTimespec* rqtp, OrbisKernelTime
     if (sleep_stats && duration < std::chrono::milliseconds{5}) {
         static std::atomic<u64> calls{}, asked_ns{}, took_ns{}, told_s{};
         const auto sleep_end = std::chrono::steady_clock::now();
+        Common::FrameCosts::Add(Common::FrameCosts::Cost::ShortSleep, sleep_end - sleep_begin);
         calls.fetch_add(1, std::memory_order_relaxed);
         asked_ns.fetch_add(duration.count(), std::memory_order_relaxed);
         took_ns.fetch_add((sleep_end - sleep_begin).count(), std::memory_order_relaxed);

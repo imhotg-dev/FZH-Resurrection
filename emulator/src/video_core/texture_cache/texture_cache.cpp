@@ -15,6 +15,7 @@
 #include "common/elf_info.h"
 #include "common/debug.h"
 #include "common/div_ceil.h"
+#include "common/frame_costs.h"
 #include "common/logging/log.h"
 #include "common/scope_exit.h"
 #include "common/path_util.h"
@@ -119,6 +120,11 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     // Create basic null image at fixed image ID.
     const auto null_id = GetNullImage(vk::Format::eR8G8B8A8Unorm);
     ASSERT(null_id.index == NULL_IMAGE_ID.index);
+
+    // Targets put aside take at most a sixteenth of the card's memory (eight eye-sized ones on
+    // a card of 16 GB, four on one of 8 GB).
+    max_unmapped_targets_memory =
+        instance.CanReportMemoryUsage() ? instance.GetTotalMemoryBudget() / 16 : 1_GB;
 
     // Set up garbage collection parameters.
     if (!instance.CanReportMemoryUsage()) {
@@ -271,9 +277,24 @@ void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
 }
 
 void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
+    Common::FrameCosts::Timer lock_wait{Common::FrameCosts::Cost::TextureCacheFaultLock};
     std::scoped_lock lock{mutex};
+    lock_wait.Stop();
     const auto pages_start = PageManager::GetPageAddr(addr);
     const auto pages_end = PageManager::GetNextPageAddr(addr + size - 1);
+    given_back_targets.Forget(pages_start, pages_end);
+    if (!watched_taken.empty()) {
+        // Memory just taken is written a stretch at a time: what is around the write stops being
+        // watched with it, for a fault every 64 KiB rather than every page. (Not more: Unreal
+        // writes right after its targets, and what is forgotten of a target has to be read.)
+        const VAddr block_begin = Common::AlignDown(pages_start, 64_KB);
+        const VAddr block_end = Common::AlignUp(pages_end, 64_KB);
+        if (boost::icl::intersects(watched_taken, boost::icl::interval_set<VAddr>::interval_type::
+                                                      right_open(block_begin, block_end))) {
+            UnwatchTaken(block_begin, block_end);
+            given_back_targets.Forget(block_begin, block_end);
+        }
+    }
     ForEachImageInRegion(pages_start, pages_end - pages_start, [&](ImageId image_id, Image& image) {
         const auto image_begin = image.info.guest_address;
         const auto image_end = image.info.guest_address + image.info.guest_size;
@@ -303,6 +324,7 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
 
 void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
     std::scoped_lock lock{mutex};
+    given_back_targets.Forget(address, address + max_size);
     ForEachImageInRegion(address, max_size, [&](ImageId image_id, Image& image) {
         // Only consider images that match base address.
         // TODO: Maybe also consider subresources
@@ -315,14 +337,174 @@ void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
 }
 
 void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
+    Common::FrameCosts::Timer lock_wait{Common::FrameCosts::Cost::TextureCacheUnmapLock};
     std::scoped_lock lk{mutex};
+    lock_wait.Stop();
 
+    UnwatchTaken(cpu_addr, cpu_addr + size);
     ImageIds deleted_images;
     ForEachImageInRegion(cpu_addr, size, [&](ImageId id, Image&) { deleted_images.push_back(id); });
     for (const ImageId id : deleted_images) {
+        if (SetAsideUnmappedTarget(id, cpu_addr, size)) {
+            continue;
+        }
         // TODO: Download image data back to host.
         FreeImage(id);
     }
+}
+
+void TextureCache::NotePoolCommit(VAddr cpu_addr, size_t size) {
+    // Unreal takes its eye-sized targets' memory a target at a time, 13 to 102 MiB.
+    static constexpr size_t MinWatchedTaken = 16_MB;
+    const VAddr begin = cpu_addr;
+    const VAddr end = cpu_addr + size;
+    std::scoped_lock lk{mutex};
+    if (size >= MinWatchedTaken) {
+        given_back_targets.NoteTaken(begin, end);
+    }
+    // What of it holds nothing to read for a target, this included, is watched: a write the
+    // title makes there before an image is made in it is seen, and the memory forgotten.
+    for (auto [from, to] : given_back_targets.Known(begin, end)) {
+        from = PageManager::GetPageAddr(from);
+        to = std::min(PageManager::GetNextPageAddr(to - 1), end);
+        boost::icl::interval_set<VAddr> part;
+        part += boost::icl::interval_set<VAddr>::interval_type::right_open(from, to);
+        part -= watched_taken;
+        for (const auto& range : part) {
+            tracker.UpdatePageWatchers<true>(range.lower(), range.upper() - range.lower());
+        }
+        watched_taken += part;
+    }
+}
+
+void TextureCache::UnwatchTaken(VAddr begin, VAddr end) {
+    if (watched_taken.empty()) {
+        return;
+    }
+    const auto range = boost::icl::interval_set<VAddr>::interval_type::right_open(begin, end);
+    for (const auto& part : watched_taken & range) {
+        tracker.UpdatePageWatchers<false>(part.lower(), part.upper() - part.lower());
+    }
+    watched_taken -= range;
+}
+
+void TextureCache::ClearNewImage(Image& image) {
+    scheduler.EndRendering();
+    image.Transit(vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite, {});
+    const vk::ImageSubresourceRange range = {
+        .aspectMask = image.aspect_mask,
+        .baseMipLevel = 0,
+        .levelCount = VK_REMAINING_MIP_LEVELS,
+        .baseArrayLayer = 0,
+        .layerCount = VK_REMAINING_ARRAY_LAYERS,
+    };
+    const auto cmdbuf = scheduler.CommandBuffer();
+    if (image.info.props.is_depth) {
+        cmdbuf.clearDepthStencilImage(image.GetImage(), vk::ImageLayout::eTransferDstOptimal,
+                                      vk::ClearDepthStencilValue{}, range);
+    } else {
+        cmdbuf.clearColorImage(image.GetImage(), vk::ImageLayout::eTransferDstOptimal,
+                               vk::ClearColorValue{}, range);
+    }
+}
+
+bool TextureCache::SetAsideUnmappedTarget(ImageId image_id, VAddr cpu_addr, size_t size) {
+    static constexpr size_t MaxUnmappedTargets = 8;
+    Image& image = slot_images[image_id];
+    const VAddr begin = image.info.guest_address;
+    const VAddr end = begin + image.info.guest_size;
+    // Only what the GPU drew and nothing has written over since: that is all of what it holds.
+    const bool drawn = (image.usage.render_target || image.usage.depth_target) &&
+                       True(image.flags & ImageFlagBits::GpuModified) &&
+                       False(image.flags & ImageFlagBits::Dirty);
+    if (given_back_targets.NoteUnmapped(drawn, begin, end, cpu_addr, cpu_addr + size) !=
+        GivenBackTargets::Unmapped::SetAside) {
+        return false;
+    }
+    UntrackImage(image_id);
+    UnregisterImage(image_id);
+    // (What deleting it would do to its meta areas.)
+    const auto& meta_info = image.info.meta_info;
+    if (meta_info.cmask_addr) {
+        surface_metas.erase(meta_info.cmask_addr);
+    }
+    if (meta_info.fmask_addr) {
+        surface_metas.erase(meta_info.fmask_addr);
+    }
+    if (meta_info.htile_addr) {
+        surface_metas.erase(meta_info.htile_addr);
+    }
+    DropUnmappedTargets(begin, end);
+    unmapped_targets.push_back(image_id);
+    const u64 kept = Common::AlignUp(image.info.guest_size, 1024);
+    unmapped_targets_memory += kept;
+    // (Counted as when it was registered.)
+    total_used_memory += kept;
+    while (unmapped_targets.size() > MaxUnmappedTargets ||
+           (unmapped_targets_memory > max_unmapped_targets_memory &&
+            unmapped_targets.size() > 1)) {
+        const ImageId evicted = unmapped_targets.front();
+        unmapped_targets.erase(unmapped_targets.begin());
+        const u64 evicted_memory = Common::AlignUp(slot_images[evicted].info.guest_size, 1024);
+        unmapped_targets_memory -= evicted_memory;
+        total_used_memory -= evicted_memory;
+        // Its meta areas are gone already, and by now may be another image's.
+        DeleteImage(evicted, false);
+    }
+    return true;
+}
+
+ImageId TextureCache::TakeUnmappedTarget(const ImageDesc& desc) {
+    if (desc.type != BindingType::RenderTarget && desc.type != BindingType::DepthTarget) {
+        return {};
+    }
+    const auto& info = desc.info;
+    for (auto it = unmapped_targets.begin(); it != unmapped_targets.end(); ++it) {
+        Image& image = slot_images[*it];
+        const auto& kept = image.info;
+        if (kept.guest_address == info.guest_address && kept.guest_size == info.guest_size &&
+            kept.size == info.size && kept.pixel_format == info.pixel_format &&
+            kept.num_samples == info.num_samples && kept.resources == info.resources &&
+            kept.type == info.type && kept.tile_mode == info.tile_mode &&
+            kept.props.is_depth == info.props.is_depth) {
+            const ImageId image_id = *it;
+            unmapped_targets.erase(it);
+            const u64 kept_memory = Common::AlignUp(kept.guest_size, 1024);
+            unmapped_targets_memory -= kept_memory;
+            total_used_memory -= kept_memory;
+            image.flags = ImageFlagBits::GpuModified;
+            image.binding = {};
+            // SHADPS4_FRAME_STATS: one line in every 50.
+            static u64 taken = 0;
+            if (++taken % 50 == 1 && Vulkan::FrameStats::Enabled()) {
+                LOG_INFO(Render_Vulkan,
+                         "target #{} put aside when its memory was given back drawn into "
+                         "again: {:#x} {}x{} {}",
+                         taken, kept.guest_address, kept.size.width, kept.size.height,
+                         vk::to_string(kept.pixel_format));
+            }
+            return image_id;
+        }
+    }
+    return {};
+}
+
+void TextureCache::DropUnmappedTargets(VAddr begin, VAddr end) {
+    std::erase_if(unmapped_targets, [&](ImageId image_id) {
+        const auto& kept = slot_images[image_id].info;
+        if (kept.guest_address >= end || kept.guest_address + kept.guest_size <= begin) {
+            return false;
+        }
+        const u64 kept_memory = Common::AlignUp(kept.guest_size, 1024);
+        unmapped_targets_memory -= kept_memory;
+        total_used_memory -= kept_memory;
+        DeleteImage(image_id, false);
+        return true;
+    });
+}
+
+void TextureCache::DropAllUnmappedTargets() {
+    DropUnmappedTargets(0, ~VAddr{0});
 }
 
 ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, BindingType binding,
@@ -1081,8 +1263,32 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt, BoundTexture* r
                      vk::to_string(info.pixel_format), static_cast<u32>(desc.type),
                      image_ids.size());
         }
-        image_id = slot_images.insert(instance, scheduler, blit_helper, slot_image_views, info);
+        const VAddr begin = info.guest_address;
+        const VAddr end = begin + info.guest_size;
+        const bool target =
+            desc.type == BindingType::RenderTarget || desc.type == BindingType::DepthTarget;
+        using Read = GivenBackTargets::Read;
+        const Read read = given_back_targets.ReadFor(target, !image_ids.empty(), begin, end);
+        if (read == Read::None) {
+            image_id = TakeUnmappedTarget(desc);
+        }
+        const bool made = !image_id;
+        if (made) {
+            image_id =
+                slot_images.insert(instance, scheduler, blit_helper, slot_image_views, info);
+        }
+        if (!target) {
+            given_back_targets.Forget(begin, end);
+        }
         RegisterImage(image_id);
+        if (made && read == Read::None) {
+            Image& made_image = slot_images[image_id];
+            made_image.flags &= ~ImageFlagBits::Dirty;
+            ClearNewImage(made_image);
+        } else if (made && read == Read::Holes) {
+            const auto holes = given_back_targets.Holes(begin, end);
+            RefreshImage(slot_images[image_id], holes);
+        }
     }
 
     Image& image = slot_images[image_id];
@@ -1269,13 +1475,18 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
     return image.FindView(view_info, false);
 }
 
-void TextureCache::RefreshImage(Image& image) {
+void TextureCache::RefreshImage(Image& image, std::span<const std::pair<VAddr, VAddr>> only_holes) {
     if (False(image.flags & ImageFlagBits::Dirty) || image.info.num_samples > 1) {
         return;
     }
 
     RENDERER_TRACE;
     TRACE_HINT(fmt::format("{:x}:{:x}", image.info.guest_address, image.info.guest_size));
+    Common::FrameCosts::Timer cost{Common::FrameCosts::Cost::TextureUpload};
+    using StatClock = std::chrono::steady_clock;
+    const bool stats = Common::FrameCosts::Enabled();
+    const auto stat_begin = stats ? StatClock::now() : StatClock::time_point{};
+    const u32 flags_before = static_cast<u32>(image.flags);
     scheduler.BeforeGuestRead(image.info.guest_address, image.info.guest_size);
 
     if (True(image.flags & ImageFlagBits::MaybeCpuDirty) &&
@@ -1298,6 +1509,7 @@ void TextureCache::RefreshImage(Image& image) {
         image.hash = hash;
     }
 
+    const auto stat_hash = stats ? StatClock::now() : StatClock::time_point{};
     const u32 num_layers = image.info.resources.layers;
     const u32 num_mips = image.info.resources.levels;
     const bool is_gpu_modified = True(image.flags & ImageFlagBits::GpuModified);
@@ -1345,8 +1557,14 @@ void TextureCache::RefreshImage(Image& image) {
 
     scheduler.EndRendering();
 
+    const auto stat_copy = stats ? StatClock::now() : StatClock::time_point{};
+    // With holes given, the rest of the memory has nothing to read: it is left zeros.
     const auto [in_buffer, in_offset] =
-        buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);
+        only_holes.empty()
+            ? buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size)
+            : buffer_cache.ObtainBufferForImageHoles(image.info.guest_address,
+                                                     image.info.guest_size, only_holes);
+    const auto stat_detile = stats ? StatClock::now() : StatClock::time_point{};
     if (auto barrier = in_buffer->GetBarrier(vk::AccessFlagBits2::eTransferRead,
                                              vk::PipelineStageFlagBits2::eTransfer)) {
         scheduler.CommandBuffer().pipelineBarrier2(vk::DependencyInfo{
@@ -1402,6 +1620,29 @@ void TextureCache::RefreshImage(Image& image) {
     }
 
     image.Upload(image_copies, buffer, offset);
+    if (stats) {
+        const auto end = StatClock::now();
+        Common::FrameCosts::Add(Common::FrameCosts::Cost::TextureUploadHash, stat_copy - stat_hash);
+        Common::FrameCosts::Add(Common::FrameCosts::Cost::TextureUploadCopy,
+                                stat_detile - stat_copy);
+        Common::FrameCosts::Add(Common::FrameCosts::Cost::TextureUploadDetile, end - stat_detile);
+        const auto ms = [](StatClock::duration time) {
+            return std::chrono::duration<double, std::milli>(time).count();
+        };
+        if (end - stat_begin >= std::chrono::milliseconds{8}) {
+            LOG_INFO(Render_Vulkan,
+                     "slow image upload: {:.1f} ms for {:#x} {}x{}x{} {} ({} mips, {} layers, "
+                     "{} KiB, tile mode {}, flags {:#x}): waiting {:.1f}, hashing {:.1f}, "
+                     "copying {:.1f}, detiling and uploading {:.1f}",
+                     ms(end - stat_begin), image.info.guest_address, image.info.size.width,
+                     image.info.size.height, image.info.size.depth,
+                     vk::to_string(image.info.pixel_format), num_mips, num_layers,
+                     image.info.guest_size / 1024, static_cast<u32>(image.info.tile_mode),
+                     flags_before, ms(stat_hash - stat_begin),
+                     ms(stat_copy - stat_hash), ms(stat_detile - stat_copy),
+                     ms(end - stat_detile));
+        }
+    }
     if (upload_capture) {
         // Finish only after the upload has consumed any temporary source buffers.
         scheduler.Finish();
@@ -1437,6 +1678,10 @@ void TextureCache::RegisterImage(ImageId image_id) {
                "Trying to register an already registered image");
     image.flags |= ImageFlagBits::Registered;
     NoteRegistration(image.info.guest_address, image.info.guest_size);
+    if (!unmapped_targets.empty()) {
+        DropUnmappedTargets(image.info.guest_address,
+                            image.info.guest_address + image.info.guest_size);
+    }
     Vulkan::FrameStats::Add(Vulkan::FrameStats::Counter::ImageRegistrations);
     total_used_memory += Common::AlignUp(image.info.guest_size, 1024);
     image.lru_id = lru_cache.Insert(image_id, gc_tick);
@@ -1632,6 +1877,11 @@ void TextureCache::RunGarbageCollector() {
         }
         return false;
     };
+
+    // Targets put aside go first: losing one costs only making it again.
+    if (total_used_memory >= pressure_gc_memory && !unmapped_targets.empty()) {
+        DropAllUnmappedTargets();
+    }
 
     // Try to remove anything old enough and not high priority.
     configure(false);

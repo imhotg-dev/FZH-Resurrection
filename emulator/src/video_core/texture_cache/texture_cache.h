@@ -17,6 +17,7 @@
 #include "shader_recompiler/resource.h"
 #include "video_core/multi_level_page_table.h"
 #include "video_core/texture_cache/blit_helper.h"
+#include "video_core/texture_cache/given_back_targets.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/sampler.h"
@@ -91,8 +92,18 @@ public:
     /// Marks an image as dirty if it exists at the provided address.
     void InvalidateMemoryFromGPU(VAddr address, size_t max_size);
 
+    /// The GPU writes to memory through a buffer.
+    void NoteGpuWrite(VAddr address, size_t size) {
+        std::scoped_lock lock{mutex};
+        given_back_targets.Forget(address, address + size);
+    }
+
     /// Evicts any images that overlap the unmapped range.
     void UnmapMemory(VAddr cpu_addr, size_t size);
+
+    /// The title takes memory of its pool: a large stretch is watched for writes until one is
+    /// seen or it is given back, and holds nothing for a target to read until then.
+    void NotePoolCommit(VAddr cpu_addr, size_t size);
 
     /// Schedules a copy of pending images for download back to CPU memory.
     void ProcessDownloadImages();
@@ -146,7 +157,8 @@ public:
     [[nodiscard]] ImageId ExpandImage(const ImageInfo& info, ImageId image_id);
 
     /// Reuploads image contents.
-    void RefreshImage(Image& image);
+    void RefreshImage(Image& image,
+                      std::span<const std::pair<VAddr, VAddr>> only_holes = {});
 
     /// Retrieves the sampler that matches the provided S# descriptor.
     [[nodiscard]] vk::Sampler GetSampler(const AmdGpu::Sampler& sampler,
@@ -392,6 +404,37 @@ private:
     /// Images of memory a title draws into as an array and reads as a volume, put aside while
     /// it is the other one's turn. Neither registered nor tracked.
     std::vector<ImageId> volume_twins;
+
+    /// Puts aside a target the GPU drew, whose memory the title gives back, instead of freeing
+    /// it (see GivenBackTargets). False where the image is not such a target, or more of it
+    /// than the memory going away.
+    bool SetAsideUnmappedTarget(ImageId image_id, VAddr cpu_addr, size_t size);
+
+    /// The target put aside for exactly the image `desc` asks for, if there is one: the title
+    /// gets it as it left it, with nothing read from memory.
+    ImageId TakeUnmappedTarget(const ImageDesc& desc);
+
+    /// Deletes the targets put aside whose memory [begin, end) has become another image's.
+    void DropUnmappedTargets(VAddr begin, VAddr end);
+
+    /// Deletes all the targets put aside.
+    void DropAllUnmappedTargets();
+
+    /// Stops watching for writes what of [begin, end) is watched as memory just taken.
+    void UnwatchTaken(VAddr begin, VAddr end);
+
+    /// Fills an image made with nothing to read with zeros, so that what it shows before the
+    /// title draws into it is defined.
+    void ClearNewImage(Image& image);
+
+    /// Targets whose memory was given back, put aside, and the memory they take on the host.
+    /// Neither registered nor tracked.
+    std::vector<ImageId> unmapped_targets;
+    u64 unmapped_targets_memory = 0;
+    u64 max_unmapped_targets_memory = 0;
+    GivenBackTargets given_back_targets;
+    /// Memory just taken that is watched for writes (see NotePoolCommit).
+    boost::icl::interval_set<VAddr> watched_taken;
 
     const Vulkan::Instance& instance;
     Vulkan::Scheduler& scheduler;

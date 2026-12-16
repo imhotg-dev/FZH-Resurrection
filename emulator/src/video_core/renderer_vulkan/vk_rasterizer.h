@@ -96,6 +96,8 @@ public:
     bool ReadMemory(VAddr addr, u64 size);
     bool IsMapped(VAddr addr, u64 size);
     void MapMemory(VAddr addr, u64 size);
+    /// The title has taken memory of its pool, mapped just before.
+    void NotePoolCommit(VAddr addr, u64 size);
     void UnmapMemory(VAddr addr, u64 size);
 
     void CpSync();

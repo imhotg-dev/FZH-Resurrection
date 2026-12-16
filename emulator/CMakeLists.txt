@@ -972,6 +972,7 @@ set(COMMON src/common/logging/classes.h
            src/common/error.cpp
            src/common/error.h
            src/common/fixed_value.h
+           src/common/frame_costs.h
            src/common/func_traits.h
            src/common/native_clock.cpp
            src/common/native_clock.h
@@ -1355,6 +1356,7 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/renderer_vulkan/host_passes/pp_pass.h
                src/video_core/texture_cache/blit_helper.cpp
                src/video_core/texture_cache/blit_helper.h
+               src/video_core/texture_cache/given_back_targets.h
                src/video_core/texture_cache/host_compatibility.cpp
                src/video_core/texture_cache/host_compatibility.h
                src/video_core/texture_cache/image.cpp
@@ -1496,6 +1498,15 @@ add_executable(shadps4
 # Checks of VR helpers that need no headset; build.ps1 builds and runs them with the emulator.
 add_executable(vr_checks tests/vr/two_hand_aim_check.cpp)
 target_include_directories(vr_checks PRIVATE src)
+
+add_executable(texture_cache_checks tests/video_core/given_back_targets_check.cpp)
+target_include_directories(texture_cache_checks PRIVATE src)
+target_link_libraries(texture_cache_checks PRIVATE Boost::headers)
+
+if (WIN32)
+    add_executable(memory_race_checks tests/core/memory_removal_race_check.cpp)
+    target_include_directories(memory_race_checks PRIVATE src)
+endif()
 
 if (ENABLE_BACHATA_RUNTIME)
     target_compile_definitions(shadps4 PRIVATE ENABLE_BACHATA_RUNTIME)

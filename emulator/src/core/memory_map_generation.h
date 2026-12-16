@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <thread>
 
 namespace Core {
 
@@ -60,9 +61,33 @@ private:
 class MemoryRemovalLog final {
 public:
     /// By the thread that holds the mapping lock for writing, before it unmaps anything.
+    /// Returns once no reader that may have missed the entry is still copying.
     void Note(std::uint64_t address, std::uint64_t size) {
         Write(address, size & ~Added);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        while (readers.load(std::memory_order_seq_cst) != 0) {
+            std::this_thread::yield();
+        }
     }
+
+    /// Held by a thread that checks with Untouched and then reads guest memory without the
+    /// mapping lock, from before the check until the copy is done: the unmapping waits for it
+    /// in Note. It must be released before taking the mapping lock.
+    class LocklessRead final {
+    public:
+        explicit LocklessRead(MemoryRemovalLog& log_) : log{log_} {
+            log.readers.fetch_add(1, std::memory_order_seq_cst);
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+        }
+        ~LocklessRead() {
+            log.readers.fetch_sub(1, std::memory_order_release);
+        }
+        LocklessRead(const LocklessRead&) = delete;
+        LocklessRead& operator=(const LocklessRead&) = delete;
+
+    private:
+        MemoryRemovalLog& log;
+    };
 
     /// By the thread that holds the mapping lock for writing, once all of the range is mapped.
     void NoteAdded(std::uint64_t address, std::uint64_t size) {
@@ -163,6 +188,7 @@ private:
     };
     std::array<Entry, 1024> entries{};
     std::atomic_uint64_t count{};
+    std::atomic_uint32_t readers{};
 };
 
 } // namespace Core

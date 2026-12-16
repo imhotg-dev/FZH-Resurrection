@@ -173,6 +173,12 @@ public:
         return dynamic_state_3 && dynamic_state_3_features.extendedDynamicState3ColorWriteMask;
     }
 
+    /// VK_EXT_graphics_pipeline_library, enabled only with SHADPS4_PIPELINE_LIBRARY=1: graphics
+    /// pipelines are then built in their four parts and linked, each part timed.
+    bool IsPipelineLibraryEnabled() const {
+        return pipeline_library;
+    }
+
     /// Returns true when VK_EXT_vertex_input_dynamic_state is supported.
     bool IsVertexInputDynamicState() const {
         return vertex_input_dynamic_state;
@@ -562,6 +568,7 @@ private:
     bool depth_clip_control{};
     bool depth_clip_enable{};
     bool dynamic_state_3{};
+    bool pipeline_library{};
     bool depth_range_unrestricted{};
     bool vertex_input_dynamic_state{};
     bool robustness2{};

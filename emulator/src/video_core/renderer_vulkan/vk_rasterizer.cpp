@@ -3,6 +3,7 @@
 
 #include "common/debug.h"
 #include "common/elf_info.h"
+#include "common/hash.h"
 #include "common/io_file.h"
 #include "common/path_util.h"
 #include "core/emulator_settings.h"
@@ -332,6 +333,16 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     }
     const auto& regs = liverpool->regs;
     const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline();
+    // The same object's depth prepass and base pass draw as many indices and instances from
+    // the same place in their (possibly different) index buffers into the same depth target.
+    const u64 draw_shape = HashCombine(
+        HashCombine(u64{regs.num_indices}, u64{index_offset}),
+        HashCombine(u64{regs.num_instances.NumInstances()},
+                            u64{regs.depth_buffer.DepthAddress()}));
+    if (pipeline_cache.LeaveOutForHole(draw_shape, pipeline != nullptr)) {
+        occlusion_queries.DrawDropped();
+        return;
+    }
     if (pipeline != nullptr && !in_target_passes) {
         if (const auto passes = SharedTargetPasses(pipeline->GetGraphicsKey().mrt_mask);
             passes.size() > 1) {
@@ -1909,6 +1920,10 @@ void Rasterizer::MapMemory(VAddr addr, u64 size) {
         mapped_ranges += decltype(mapped_ranges)::interval_type::right_open(addr, addr + size);
     }
     page_manager.OnGpuMap(addr, size);
+}
+
+void Rasterizer::NotePoolCommit(VAddr addr, u64 size) {
+    texture_cache.NotePoolCommit(addr, size);
 }
 
 void Rasterizer::UnmapMemory(VAddr addr, u64 size) {

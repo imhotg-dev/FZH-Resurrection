@@ -117,10 +117,17 @@ public:
 
 private:
     void BuildDescSetLayout(bool preloading, const LayoutHints* layout_hints);
+    /// The pipeline of `whole` built as four libraries and linked (no link-time optimisation),
+    /// each part timed (Instance::IsPipelineLibraryEnabled).
+    vk::UniquePipeline BuildInParts(vk::PipelineCache pipeline_cache,
+                                    const vk::GraphicsPipelineCreateInfo& whole,
+                                    const vk::PipelineRenderingCreateInfo& rendering);
 
 private:
     GraphicsPipelineKey key;
     std::optional<const Shader::Gcn::FetchShaderData> fetch_shader{};
+    /// The libraries the pipeline was linked from, when built in parts.
+    std::array<vk::UniquePipeline, 4> parts;
 };
 
 } // namespace Vulkan

@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <chrono>
+#include <mutex>
+#include <string>
 #include <utility>
+#include <vector>
 #include <boost/container/small_vector.hpp>
 
 #include "common/assert.h"
@@ -371,15 +375,121 @@ GraphicsPipeline::GraphicsPipeline(
         .layout = *pipeline_layout,
     };
 
-    auto [pipeline_result, pipe] =
-        device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
-    ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create graphics pipeline: {}",
-               vk::to_string(pipeline_result));
-    pipeline = std::move(pipe);
+    if (instance.IsPipelineLibraryEnabled()) {
+        pipeline = BuildInParts(pipeline_cache, pipeline_info, pipeline_rendering_ci);
+    } else {
+        auto [pipeline_result, pipe] =
+            device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+        ASSERT_MSG(pipeline_result == vk::Result::eSuccess,
+                   "Failed to create graphics pipeline: {}", vk::to_string(pipeline_result));
+        pipeline = std::move(pipe);
+    }
     SetObjectName(device, *pipeline, "Graphics Pipeline {}", debug_str);
 }
 
 GraphicsPipeline::~GraphicsPipeline() = default;
+
+vk::UniquePipeline GraphicsPipeline::BuildInParts(vk::PipelineCache pipeline_cache,
+                                                   const vk::GraphicsPipelineCreateInfo& whole,
+                                                   const vk::PipelineRenderingCreateInfo& rendering) {
+    using Clock = std::chrono::steady_clock;
+    using Part = vk::GraphicsPipelineLibraryFlagBitsEXT;
+    const vk::Device device = instance.GetDevice();
+    static constexpr std::array<const char*, 5> Names = {"vertex input", "pre-rasterization",
+                                                         "fragment shader", "fragment output",
+                                                         "link"};
+    std::array<Clock::duration, 5> took{};
+    const auto build = [&](size_t index, vk::GraphicsPipelineCreateInfo info) {
+        const auto began = Clock::now();
+        auto [result, part] = device.createGraphicsPipelineUnique(pipeline_cache, info);
+        took[index] = Clock::now() - began;
+        ASSERT_MSG(result == vk::Result::eSuccess, "Failed to create the {} part: {}",
+                   Names[index], vk::to_string(result));
+        return std::move(part);
+    };
+    const std::array<Part, 4> flags = {Part::eVertexInputInterface, Part::ePreRasterizationShaders,
+                                       Part::eFragmentShader, Part::eFragmentOutputInterface};
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const vk::GraphicsPipelineLibraryCreateInfoEXT library_info = {
+            .pNext = &rendering,
+            .flags = flags[i],
+        };
+        vk::GraphicsPipelineCreateInfo info = whole;
+        info.pNext = &library_info;
+        info.flags = vk::PipelineCreateFlagBits::eLibraryKHR |
+                     vk::PipelineCreateFlagBits::eRetainLinkTimeOptimizationInfoEXT;
+        const bool pre_raster = flags[i] == Part::ePreRasterizationShaders;
+        const bool fragment = flags[i] == Part::eFragmentShader;
+        std::vector<vk::PipelineShaderStageCreateInfo> stages;
+        for (u32 s = 0; s < whole.stageCount; ++s) {
+            const auto& stage = whole.pStages[s];
+            if ((stage.stage == vk::ShaderStageFlagBits::eFragment) == fragment &&
+                (pre_raster || fragment)) {
+                stages.push_back(stage);
+            }
+        }
+        info.stageCount = static_cast<u32>(stages.size());
+        info.pStages = stages.data();
+        if (flags[i] != Part::eVertexInputInterface) {
+            info.pVertexInputState = nullptr;
+            info.pInputAssemblyState = nullptr;
+        }
+        if (!pre_raster) {
+            info.pTessellationState = nullptr;
+            info.pViewportState = nullptr;
+            info.pRasterizationState = nullptr;
+        }
+        if (!fragment) {
+            info.pDepthStencilState = nullptr;
+        }
+        if (flags[i] != Part::eFragmentOutputInterface) {
+            info.pColorBlendState = nullptr;
+        }
+        if (!fragment && flags[i] != Part::eFragmentOutputInterface) {
+            info.pMultisampleState = nullptr;
+        }
+        if (!pre_raster && !fragment) {
+            info.layout = nullptr;
+        }
+        parts[i] = build(i, info);
+    }
+    // (Kept with the linked pipeline: a driver may still use them.)
+    std::array<vk::Pipeline, 4> handles;
+    std::ranges::transform(parts, handles.begin(), [](const auto& part) { return *part; });
+    const vk::PipelineLibraryCreateInfoKHR libraries = {
+        .libraryCount = static_cast<u32>(handles.size()),
+        .pLibraries = handles.data(),
+    };
+    vk::GraphicsPipelineCreateInfo linked{
+        .pNext = &libraries,
+        .layout = whole.layout,
+    };
+    auto result = build(4, linked);
+
+    // Totals over every pipeline built so, logged once in 20.
+    static std::mutex mutex;
+    static std::array<Clock::duration, 5> total{};
+    static std::array<Clock::duration, 5> longest{};
+    static u32 count = 0;
+    std::scoped_lock lk{mutex};
+    ++count;
+    for (size_t i = 0; i < took.size(); ++i) {
+        total[i] += took[i];
+        longest[i] = std::max(longest[i], took[i]);
+    }
+    if (count % 20 == 0) {
+        const auto ms = [](Clock::duration time) {
+            return std::chrono::duration<double, std::milli>(time).count();
+        };
+        std::string text;
+        for (size_t i = 0; i < took.size(); ++i) {
+            fmt::format_to(std::back_inserter(text), "{}{} {:.1f} (longest {:.1f})",
+                           i == 0 ? "" : ", ", Names[i], ms(total[i]) / count, ms(longest[i]));
+        }
+        LOG_INFO(Render_Vulkan, "Pipelines built in parts: {}; ms on average: {}", count, text);
+    }
+    return result;
+}
 
 template <typename Attribute, typename Binding>
 void GraphicsPipeline::GetVertexInputs(

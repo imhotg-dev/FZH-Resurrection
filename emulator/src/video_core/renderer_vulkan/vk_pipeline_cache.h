@@ -178,6 +178,24 @@ public:
     void DropStages();
     void ImportShaderPack();
 
+    /// SHADPS4_PRELOAD_THREADS=<n>: the graphics pipelines of the cache are built on n threads
+    /// at start (their shaders are still staged one after the other, here). One at a time, in
+    /// the order of the cache, unless set.
+    struct PreloadBuild {
+        GraphicsPipelineKey key;
+        std::array<const Shader::Info*, MaxShaderStages> infos{};
+        std::array<Shader::RuntimeInfo, MaxShaderStages> runtime_infos{};
+        std::optional<Shader::Gcn::FetchShaderData> fetch_shader;
+        std::array<vk::ShaderModule, MaxShaderStages> modules{};
+        GraphicsPipeline::SerializationSupport sdata{};
+        std::unique_ptr<GraphicsPipeline> pipeline;
+        std::chrono::steady_clock::duration took{};
+    };
+    struct PreloadBuilds;
+    PreloadBuilds* preload_builds{};
+    void QueuePreloadBuild(std::unique_ptr<PreloadBuild> build);
+    void PreloadThread();
+
     /// Removes from the cache (directory mode only) the metas, keys and shaders of the formats
     /// before this one, which name permutations by the order they were made in: what they held
     /// is translated again when the game draws with it.
@@ -517,18 +535,70 @@ private:
     // Graphics pipelines built away from the title's draws, so that a draw never waits for the
     // driver to compile: until its pipeline is ready the draw is left out. On by default where
     // the vertex input is dynamic state; SHADPS4_ASYNC_PIPELINES=0 builds them in the draw again.
+    /// What a draw does with depth, for the pipelines it waits for.
+    enum class DrawRole : u8 {
+        Other,
+        DepthOnly, ///< Writes depth and no colour: a depth prepass.
+        OverDepth, ///< Writes colour where depth drawn before is equal or nearer: a base pass.
+    };
+    DrawRole RoleOfDraw() const;
+
     struct PendingGraphics {
         std::unique_ptr<GraphicsPipeline> pipeline;
         GraphicsPipeline::SerializationSupport sdata{};
         std::atomic<bool> done{false};
         bool failed{false};
+        DrawRole role{};
+        VAddr depth_address{};
+        std::chrono::steady_clock::time_point asked{};
+        std::chrono::nanoseconds queued{};
+        std::chrono::nanoseconds built{};
+        // For the frame statistics.
+        u64 vs_hash{};
+        u64 ps_hash{};
+        u32 draws_left_out{};
+        /// Of them, base pass draws while no depth prepass of the same time was kept back:
+        /// drawn over depth already there, they leave a hole.
+        u32 holes{};
+        std::chrono::steady_clock::time_point held_since{};
     };
     void BuildThread(std::stop_token stop);
 
+    /// A depth prepass made ready is held back while a base pass asked for at the same time on
+    /// the same depth target is still being built: the object is then missing for those frames
+    /// rather than drawn in depth with nothing over it (black where the colour was cleared).
+    /// Off unless SHADPS4_PIPELINE_DEPTH_GATE=1, which also builds the base passes first.
+    bool HoldDepthPrepass(PendingGraphics& pending);
+    /// Whether a depth prepass asked for with `pending` is still left out.
+    bool DepthPrepassLeftOut(const PendingGraphics& pending) const;
+
+public:
+    /// Called for every draw after GetGraphicsPipeline, with what identifies the object it draws
+    /// (`shape`): whether to leave out the draw, a depth prepass of an object whose base pass is
+    /// left out over the depth drawn (a hole) while its pipeline is built. Without the depth,
+    /// the object is missing rather than black.
+    bool LeaveOutForHole(u64 shape, bool has_pipeline);
+
+private:
+    bool last_left_out_hole{};
+    tsl::robin_map<u64, std::chrono::steady_clock::time_point> hole_shapes;
+    u64 depth_left_out_for_holes{};
+    void LogLeftOut(const PendingGraphics& pending, u64 pipeline_hash) const;
+
+    /// SHADPS4_PIPELINE_WAIT_MS=<ms>: a base pass draw over depth already drawn waits that long
+    /// at most in each frame's worth of time (11 ms) for its pipeline, instead of a hole.
+    bool WaitForHole(PendingGraphics& pending);
+    std::chrono::nanoseconds hole_wait_budget{};
+    std::chrono::nanoseconds hole_wait_used{};
+    std::chrono::steady_clock::time_point hole_wait_window{};
+
     bool async_pipelines{};
+    bool depth_gate{};
     tsl::robin_map<GraphicsPipelineKey, std::shared_ptr<PendingGraphics>> pending_graphics;
     std::mutex build_mutex;
     std::condition_variable_any build_cv;
+    /// Pipelines of base passes are built first: their draws left out show as holes.
+    std::deque<std::function<void()>> build_queue_first;
     std::deque<std::function<void()>> build_queue;
 
     struct BackfillJob {

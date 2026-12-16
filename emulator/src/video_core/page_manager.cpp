@@ -5,6 +5,7 @@
 #include "common/assert.h"
 #include "common/debug.h"
 #include "common/div_ceil.h"
+#include "common/frame_costs.h"
 #include "common/range_lock.h"
 #include "common/signal_context.h"
 #include "core/memory.h"
@@ -209,6 +210,7 @@ struct PageManager::Impl {
 
     static bool GuestFaultSignalHandler(void* context, void* fault_address) {
         const auto addr = reinterpret_cast<VAddr>(fault_address);
+        Common::FrameCosts::Timer cost{Common::FrameCosts::Cost::PageFault};
         if (Common::IsWriteError(context)) {
             return rasterizer->InvalidateMemory(addr, 8);
         } else {
