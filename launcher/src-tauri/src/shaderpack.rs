@@ -28,8 +28,9 @@ pub const PROFILE: &str = "profile.bin";
 const MAX_NAME: usize = 64;
 const MAX_ENTRY: u64 = 64 << 20;
 const MAX_UNPACKED: u64 = 1 << 30;
-/// The emulator is killed when its log has not grown for this long. While it translates it logs
-/// every 15 s; indexing the game's paks logs every 2 % of them.
+/// The emulator is killed when neither its log nor the store has grown for this long. While it
+/// translates it logs and writes the store every 15 s (the log may lag behind under load);
+/// indexing the game's paks logs every 2 % of them.
 pub const PREPARE_STALL: Duration = Duration::from_secs(5 * 60);
 /// The longest a preparation may run in all. The store is taken up where it was left, so a
 /// preparation stopped is continued by the next one.
@@ -466,11 +467,12 @@ impl RunOutcome {
 }
 
 /// Starts the emulator with `spawn` (prepare mode, the log already rotated), follows `log_file`
-/// and waits for the exit; kills it on `cancel`, when the log has not grown for `stall`, or after
-/// `cap`. The child sits in `slot` so that another thread can kill it.
+/// and waits for the exit; kills it on `cancel`, when neither the log nor `store` has grown for
+/// `stall`, or after `cap`. The child sits in `slot` so that another thread can kill it.
 pub fn run_prepare(
     spawn: &mut dyn FnMut() -> Result<Child, Msg>,
     log_file: &Path,
+    store: &Path,
     stall: Duration,
     cap: Duration,
     slot: &Mutex<Option<Owned>>,
@@ -481,12 +483,13 @@ pub fn run_prepare(
     *slot.lock().unwrap() = Some(Owned::new(spawn()?));
     let read = || std::fs::read(log_file).unwrap_or_default();
     let (mut timed_out, mut stalled, mut cancelled) = (false, false, false);
-    let (mut size, mut grew) = (0usize, Instant::now());
+    let (mut size, mut grew) = ((0usize, 0u64), Instant::now());
     let code = loop {
         std::thread::sleep(Duration::from_millis(250));
         let text = read();
-        if text.len() != size {
-            size = text.len();
+        let now = (text.len(), dir_size(store));
+        if now != size {
+            size = now;
             grew = Instant::now();
         }
         on_log(&read_log(&String::from_utf8_lossy(&text)));
@@ -699,7 +702,7 @@ pub fn apply(ctx: &mut Ctx, list: Option<&List>, progress: &mut dyn FnMut(u32)) 
         }
     };
     tell(1);
-    let outcome = run_prepare(ctx.spawn, ctx.log_file, PREPARE_STALL, PREPARE_CAP, ctx.child, ctx.cancel, &mut |l| tell(percent(l)));
+    let outcome = run_prepare(ctx.spawn, ctx.log_file, ctx.store, PREPARE_STALL, PREPARE_CAP, ctx.child, ctx.cancel, &mut |l| tell(percent(l)));
     clean_import(ctx.cache);
     let o = outcome.map_err(fail)?;
     if !o.ok() {
@@ -1069,14 +1072,14 @@ mod tests {
             })
         };
         let started = Instant::now();
-        let o = run_prepare(&mut spawn, &log_file, Duration::from_millis(800), Duration::from_secs(20), &slot, &cancel, &mut |_| {}).unwrap();
+        let o = run_prepare(&mut spawn, &log_file, &dir.join("store"), Duration::from_millis(800), Duration::from_secs(20), &slot, &cancel, &mut |_| {}).unwrap();
         writer.join().unwrap();
         // Alive while the log grew (1.2 s), stopped 0.8 s after.
         assert!(o.stalled && !o.timed_out && !o.cancelled && o.code.is_none(), "{o:?}");
         assert!(started.elapsed() >= Duration::from_millis(1500) && started.elapsed() < Duration::from_secs(10));
         assert_eq!(o.log.index, Some((5, 9)));
         assert!(slot.lock().unwrap().is_none());
-        let o = run_prepare(&mut spawn, &log_file, Duration::from_secs(20), Duration::from_millis(500), &slot, &cancel, &mut |_| {}).unwrap();
+        let o = run_prepare(&mut spawn, &log_file, &dir.join("store"), Duration::from_secs(20), Duration::from_millis(500), &slot, &cancel, &mut |_| {}).unwrap();
         assert!(o.timed_out && !o.stalled, "{o:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }

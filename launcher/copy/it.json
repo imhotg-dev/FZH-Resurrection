@@ -102,8 +102,8 @@
         "downloading": "Download dell'elenco condiviso degli shader",
         "downloadNote": "Altri giocatori hanno trovato shader che questo PC non ha ancora. L'elenco viene verificato, poi gli shader vengono creati dai file del tuo gioco.",
         "failed": "Preparazione degli shader non riuscita",
-        "busyNote": "Tutti gli shader del gioco vengono tradotti dai file del tuo gioco. Servono alcuni minuti, la prima volta e dopo un aggiornamento del launcher. Sul monitor può aprirsi una finestra del gioco.",
-        "pendingNote": "Tutti gli shader del gioco vengono tradotti dai file del tuo gioco prima di giocare, così le partite non scattano. Servono alcuni minuti.",
+        "busyNote": "Tutti gli shader del gioco vengono tradotti dai tuoi file di gioco. Servono alcuni minuti la prima volta e dopo un aggiornamento del launcher. Sul monitor può aprirsi una finestra del gioco.",
+        "pendingNote": "Tutti gli shader del gioco vengono tradotti dai tuoi file di gioco prima di giocare, così le partite non scattano. Servono alcuni minuti.",
         "prepareBtn": "Prepara"
       },
       "firewallNote": "Al primo avvio Windows potrebbe chiedere se l'emulatore può usare la rete. Scegli Consenti (almeno sulle reti private) perché i tuoi amici possano connettersi.",
@@ -436,7 +436,7 @@
       "downloading": "Download dell'elenco condiviso",
       "failed": "Preparazione degli shader non riuscita: {reason}",
       "retryBtn": "Riprova",
-      "note": "Tradotti una volta dai file del tuo gioco: alcuni minuti la prima volta e dopo un aggiornamento del launcher. Servono circa 3 GB di spazio su disco.",
+      "note": "Tradotti una volta dai tuoi file di gioco: alcuni minuti la prima volta e dopo un aggiornamento del launcher. Circa 2 GB su disco, servono 3 GB di spazio libero.",
       "sharedNote": "I giocatori che hanno effettuato l'accesso contribuiscono con gli shader usati dal gioco, così l'elenco condiviso migliora per tutti."
     },
     "store": {
@@ -596,9 +596,9 @@
       "shaderListSent": { "one": "Shader: inviata 1 nuova voce all'elenco condiviso ({size})", "other": "Shader: inviate {count} nuove voci all'elenco condiviso ({size})" },
       "shaderListRefused": "Shader: il server ha rifiutato le voci per l'elenco condiviso: {reason}",
       "shaderListNotSent": "Shader: voci per l'elenco condiviso non inviate: {reason}",
-      "shaderStoreStarted": "Shader: traduzione degli shader del gioco dai file del gioco",
+      "shaderStoreStarted": "Shader: traduzione di tutti gli shader dai tuoi file di gioco",
       "shaderStorePrebuilt": "Shader: {count} programmi tradotti in {duration} ({before} già fatti, {failed} lasciati al gioco), {size} su disco",
-      "shaderListDamaged": "Shader: l'elenco di shader di questo launcher è danneggiato e viene escluso: {reason}",
+      "shaderListDamaged": "Shader: l'elenco shader del launcher è danneggiato ed è stato escluso: {reason}",
       "shaderListDropped": "Shader: l'elenco condiviso salvato era di un altro formato di cache ed è stato eliminato (ora {format})",
       "shaderPackNotStarted": "Shader: non preparati ora: {reason}",
       "pakRestoreFailed": "Preriscaldamento: impossibile ripristinare il mod pak ({reason}). Il prossimo avvio lo ricostruisce."
@@ -718,7 +718,7 @@
     },
     "regenerate": {
       "title": "Rigenerare gli shader?",
-      "body": "Gli shader vengono rimossi e tradotti di nuovo dai file del tuo gioco. Servono circa due minuti e nel frattempo GIOCA non è disponibile.",
+      "body": "Gli shader vengono rimossi e tradotti di nuovo dai tuoi file di gioco. Servono alcuni minuti e nel frattempo GIOCA non è disponibile.",
       "confirm": "Rigenera"
     },
     "saveReportPicker": "Salva segnalazione"

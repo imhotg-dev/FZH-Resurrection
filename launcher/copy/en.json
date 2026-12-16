@@ -102,7 +102,7 @@
         "downloading": "Getting the shared shader list",
         "downloadNote": "Other players found shaders your PC does not have yet. The list is checked, then they are built from your game files.",
         "failed": "Preparing the shaders failed",
-        "busyNote": "Every shader of the game is translated from your game files. It takes a few minutes, the first time and after a launcher update. A game window may open on the monitor.",
+        "busyNote": "Every shader of the game is translated from your game files. It takes a few minutes the first time and after a launcher update. A game window may open on the monitor.",
         "pendingNote": "Every shader of the game is translated from your game files before you play, so matches do not stutter. It takes a few minutes.",
         "prepareBtn": "Prepare"
       },
@@ -436,7 +436,7 @@
       "downloading": "Downloading the shared list",
       "failed": "Shader preparation failed: {reason}",
       "retryBtn": "Retry",
-      "note": "Translated once from your own game files: a few minutes the first time and after a launcher update. It needs about 3 GB of disk space.",
+      "note": "Translated once from your own game files: a few minutes the first time and after a launcher update. About 2 GB on disk, 3 GB of free space needed.",
       "sharedNote": "Signed-in players also contribute the shader entries their game used, so the shared list grows for everyone."
     },
     "store": {
@@ -596,10 +596,10 @@
       "shaderListSent": { "one": "Shaders: sent 1 new entry to the shared list ({size})", "other": "Shaders: sent {count} new entries to the shared list ({size})" },
       "shaderListRefused": "Shaders: the server refused the entries for the shared list: {reason}",
       "shaderListNotSent": "Shaders: entries for the shared list not sent: {reason}",
-      "shaderStoreStarted": "Shaders: translating the game's shaders from the game files",
+      "shaderStoreStarted": "Shaders: translating all shaders from your game files",
       "shaderStorePrebuilt": "Shaders: {count} programs translated in {duration} ({before} done before, {failed} left to the game), {size} on disk",
-      "shaderListDamaged": "Shaders: the shader list of this launcher is damaged and is left out: {reason}",
-      "shaderListDropped": "Shaders: the shared list kept was of another cache format and was deleted (now {format})",
+      "shaderListDamaged": "Shaders: the launcher's shader list is damaged and was excluded: {reason}",
+      "shaderListDropped": "Shaders: the saved shared list used a different cache format and was deleted (now {format})",
       "shaderPackNotStarted": "Shaders: not prepared now: {reason}",
       "pakRestoreFailed": "Warm-up: the mod pak could not be restored ({reason}). The next launch rebuilds it."
     }
@@ -718,7 +718,7 @@
     },
     "regenerate": {
       "title": "Regenerate the shaders?",
-      "body": "The shaders are removed and translated again from your game files. It takes about two minutes, and PLAY is unavailable meanwhile.",
+      "body": "The shaders are deleted and translated again from your game files. It takes a few minutes, and PLAY is unavailable meanwhile.",
       "confirm": "Regenerate"
     },
     "saveReportPicker": "Save problem report"
