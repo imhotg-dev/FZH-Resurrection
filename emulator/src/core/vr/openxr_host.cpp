@@ -33,6 +33,7 @@
 #include "core/vr/openxr_host.h"
 #include "core/vr/two_hand_aim.h"
 #include "input/controller.h"
+#include "input/headset_bindings.h"
 #include "input/pad_gestures.h"
 #include "input/pad_source.h"
 #include "input/scripted_input.h"
@@ -434,6 +435,10 @@ struct OpenXrHost::Impl {
     // SHADPS4_VR_TWO_HAND=1: the other hand on the foregrip aims the weapon with this one.
     std::optional<TwoHandAim> two_hand;
     bool two_hand_held{};
+    // Which input of the headset's controllers is which button (SHADPS4_XR_BINDINGS,
+    // SHADPS4_XR_DPAD_SHIFT), and the same without directional buttons for the other layout.
+    Input::HeadsetBindings bindings;
+    Input::HeadsetBindings plain_bindings{Input::HeadsetBindings::WithoutShift()};
     // The buttons already written to the log as pressed (one line a press, not one a frame).
     u32 logged_buttons{};
     XrActionSet action_set{XR_NULL_HANDLE};
@@ -1057,6 +1062,8 @@ struct OpenXrHost::Impl {
         stick_finger.Reset();
         gestures.Reset();
         view_turn.Reset();
+        bindings.Reset();
+        plain_bindings.Reset();
         if (two_hand) {
             two_hand->Reset();
             two_hand_held = false;
@@ -1170,6 +1177,8 @@ struct OpenXrHost::Impl {
         }
 
         using Buttons = Libraries::Pad::OrbisPadButtonDataOffset;
+        using In = Input::HeadsetBindings::In;
+        using Out = Input::HeadsetBindings::Out;
         Buttons buttons{};
         const auto add = [&](bool down, Buttons button) {
             if (down) {
@@ -1178,23 +1187,16 @@ struct OpenXrHost::Impl {
         };
         const bool right_a = pressed(act_cross);
         const bool right_b = pressed(act_square);
-        add(right_a || test_press, Buttons::Cross);
-        add(right_b, Buttons::Square);
-        // The left controller's two buttons together are not circle and triangle: they blow
+        // The left controller's two buttons together are not what they are bound to: they blow
         // into the microphone, for as long as they are held (Input::SetBlowing).
-        const bool circle = pressed(act_circle);
-        const bool triangle = pressed(act_triangle);
-        const bool blow = !gamepad_layout && circle && triangle;
-        add(circle && !blow, Buttons::Circle);
-        add(triangle && !blow, Buttons::Triangle);
+        const bool left_x = pressed(act_circle);
+        const bool left_y = pressed(act_triangle);
+        const bool blow = !gamepad_layout && left_x && left_y;
         const bool menu = pressed(act_options);
-        add(menu, Buttons::Options);
         const bool left_stick_in = pressed(act_l3);
         const bool right_stick_in = pressed(act_finger_press);
         const float left_grip = std::max(pulled(act_l1), pad_hand == 0 ? 0.0f : test_grip);
         const float right_grip = std::max(pulled(act_r1), pad_hand == 0 ? test_grip : 0.0f);
-        add(left_grip > 0.5f, Buttons::L1);
-        add(right_grip > 0.5f, Buttons::R1);
         const float left_trigger = pulled(act_l2);
         const float right_trigger = pulled(act_r2);
         const XrVector2f move = stick(act_move);
@@ -1217,9 +1219,8 @@ struct OpenXrHost::Impl {
         const auto pushed = [](const XrVector2f& stick) {
             return std::max(std::abs(stick.x), std::abs(stick.y)) > 0.5f;
         };
-        const u32 in_use = (True(buttons & Buttons::Cross) ? 1u : 0u) |
-                           (True(buttons & Buttons::Square) ? 2u : 0u) | (circle ? 4u : 0u) |
-                           (triangle ? 8u : 0u) | (left_stick_in ? 16u : 0u) |
+        const u32 in_use = (right_a || test_press ? 1u : 0u) | (right_b ? 2u : 0u) |
+                           (left_x ? 4u : 0u) | (left_y ? 8u : 0u) | (left_stick_in ? 16u : 0u) |
                            (right_stick_in ? 32u : 0u) | (pushed(move) ? 64u : 0u) |
                            (pushed(finger) ? 128u : 0u);
         const bool used = (in_use & ~controllers_in_use) != 0;
@@ -1229,20 +1230,13 @@ struct OpenXrHost::Impl {
             ApplyRumble(false);
             return;
         }
+        // (The invitation prompt is answered with the inputs themselves, whatever they are
+        // bound to, and the title gets nothing of what answered it.)
+        u32 withheld = 0;
         {
             namespace Invite = ImGui::InviteXrInput;
-            const u32 withheld = Invite::Update((menu ? Invite::Menu : 0u) |
-                                                (right_a ? Invite::A : 0u) |
-                                                (right_b ? Invite::B : 0u));
-            if ((withheld & Invite::Menu) != 0) {
-                buttons &= ~Buttons::Options;
-            }
-            if ((withheld & Invite::A) != 0) {
-                buttons &= ~Buttons::Cross;
-            }
-            if ((withheld & Invite::B) != 0) {
-                buttons &= ~Buttons::Square;
-            }
+            withheld = Invite::Update((menu ? Invite::Menu : 0u) | (right_a ? Invite::A : 0u) |
+                                      (right_b ? Invite::B : 0u));
         }
         if (blow != blowing) {
             blowing = blow;
@@ -1253,11 +1247,8 @@ struct OpenXrHost::Impl {
             controller->SetHeadsetPlays(true);
             if (gamepad_layout) {
                 LOG_INFO(Core_Vr,
-                         "VR gamepad layout: left stick moves, right stick turns, "
-                         "right A/B = Cross/Square, left X/Y = Circle/Triangle, "
-                         "triggers = L2/R2, grips = L1/R1, menu = OPTIONS, right stick pressed "
-                         "in and pushed = directional buttons; {} hand aims",
-                         pad_hand == 0 ? "left" : "right");
+                         "VR gamepad layout: left stick moves, right stick turns, {}; {} hand aims",
+                         bindings.Describe(), pad_hand == 0 ? "left" : "right");
             } else {
                 LOG_INFO(Core_Vr,
                          "{}: the headset's controllers stand in for "
@@ -1284,21 +1275,47 @@ struct OpenXrHost::Impl {
             Runtime::Instance().RequestRecenter();
         }
         view_reset_held = view_reset;
-        add(left_stick_in && !view_reset, Buttons::L3);
-        // A gamepad's directional buttons, which the headset's controllers have none of: the
-        // right stick pushed to a side while it is pressed in. (The title changes the camera a
-        // dead player watches through with them.) The stick turns nothing meanwhile.
-        const bool dpad = gamepad_layout && right_stick_in && !view_reset && pushed(finger);
-        if (dpad) {
-            if (std::abs(finger.x) >= std::abs(finger.y)) {
-                add(true, finger.x > 0.0f ? Buttons::Right : Buttons::Left);
-            } else {
-                add(true, finger.y > 0.0f ? Buttons::Up : Buttons::Down);
-            }
+
+        // Which input is which of the gamepad's buttons, and its directional buttons, which
+        // the headset's controllers have none of (see Input::HeadsetBindings).
+        Input::HeadsetBindings::State inputs;
+        const auto set = [&](In in, float value) {
+            inputs.in[static_cast<size_t>(in)] = value;
+        };
+        const auto held = [](bool down) { return down ? 1.0f : 0.0f; };
+        namespace Invite = ImGui::InviteXrInput;
+        set(In::RightA, held((right_a || test_press) && (withheld & Invite::A) == 0));
+        set(In::RightB, held(right_b && (withheld & Invite::B) == 0));
+        set(In::LeftX, held(left_x && !blow));
+        set(In::LeftY, held(left_y && !blow));
+        set(In::LeftGrip, left_grip);
+        set(In::RightGrip, right_grip);
+        set(In::LeftTrigger, left_trigger);
+        set(In::RightTrigger, right_trigger);
+        set(In::LeftStick, held(left_stick_in && !view_reset));
+        set(In::RightStick, held(right_stick_in && !view_reset));
+        set(In::Menu, held(menu && (withheld & Invite::Menu) == 0));
+        inputs.stick_x = finger.x;
+        inputs.stick_y = finger.y;
+        const auto bound = (gamepad_layout ? bindings : plain_bindings).Update(seconds, inputs);
+        const auto given = [&](Out out) { return bound.out[static_cast<size_t>(out)]; };
+        add(given(Out::Cross) > 0.5f, Buttons::Cross);
+        add(given(Out::Circle) > 0.5f, Buttons::Circle);
+        add(given(Out::Square) > 0.5f, Buttons::Square);
+        add(given(Out::Triangle) > 0.5f, Buttons::Triangle);
+        add(given(Out::L1) > 0.5f, Buttons::L1);
+        add(given(Out::R1) > 0.5f, Buttons::R1);
+        add(given(Out::L3) > 0.5f, Buttons::L3);
+        add(given(Out::R3) > 0.5f, gamepad_layout ? Buttons::R3 : Buttons::TouchPad);
+        add(given(Out::Options) > 0.5f, Buttons::Options);
+        using Dir = Input::HeadsetBindings::Dir;
+        add(bound.dpad == Dir::Up, Buttons::Up);
+        add(bound.dpad == Dir::Down, Buttons::Down);
+        add(bound.dpad == Dir::Left, Buttons::Left);
+        add(bound.dpad == Dir::Right, Buttons::Right);
+        if (bound.stick_taken) {
             finger = {0.0f, 0.0f};
         }
-        add(right_stick_in && !view_reset && !dpad,
-            gamepad_layout ? Buttons::R3 : Buttons::TouchPad);
 
         const auto axis = [](float value) {
             return std::clamp(static_cast<int>(std::lround(128.0f + value * 127.0f)), 0, 255);
@@ -1313,8 +1330,8 @@ struct OpenXrHost::Impl {
             axis(-move.y),
             gamepad_layout ? axis(finger.x) : 128,
             gamepad_layout ? axis(-finger.y) : 128,
-            trigger(left_trigger),
-            trigger(right_trigger),
+            trigger(given(Out::L2)),
+            trigger(given(Out::R2)),
         };
         // (The trigger buttons follow from the axes where they are applied.)
         if (axes[4] > 0) {
@@ -1323,25 +1340,18 @@ struct OpenXrHost::Impl {
         if (axes[5] > 0) {
             buttons |= Buttons::R2;
         }
-        // One line for each press, so that a player can tell which button of the headset's
-        // controllers the game was given as which of the gamepad's.
+        // One line for each press, so that a player can tell which of the gamepad's buttons
+        // the game was given.
         {
             static constexpr std::array<std::pair<Buttons, const char*>, 15> Names{{
-                {Buttons::Cross, "right A = Cross"},
-                {Buttons::Square, "right B = Square"},
-                {Buttons::Circle, "left X = Circle"},
-                {Buttons::Triangle, "left Y = Triangle"},
-                {Buttons::Options, "left menu = OPTIONS"},
-                {Buttons::L1, "left grip = L1"},
-                {Buttons::R1, "right grip = R1"},
-                {Buttons::L2, "left trigger = L2"},
-                {Buttons::R2, "right trigger = R2"},
-                {Buttons::L3, "left stick pressed in = L3"},
-                {Buttons::R3, "right stick pressed in = R3"},
-                {Buttons::Up, "right stick pressed in and pushed away = Up"},
-                {Buttons::Down, "right stick pressed in and pulled back = Down"},
-                {Buttons::Left, "right stick pressed in and pushed left = Left"},
-                {Buttons::Right, "right stick pressed in and pushed right = Right"},
+                {Buttons::Cross, "Cross"},       {Buttons::Square, "Square"},
+                {Buttons::Circle, "Circle"},     {Buttons::Triangle, "Triangle"},
+                {Buttons::Options, "OPTIONS"},   {Buttons::L1, "L1"},
+                {Buttons::R1, "R1"},             {Buttons::L2, "L2"},
+                {Buttons::R2, "R2"},             {Buttons::L3, "L3"},
+                {Buttons::R3, "R3"},             {Buttons::Up, "Up"},
+                {Buttons::Down, "Down"},         {Buttons::Left, "Left"},
+                {Buttons::Right, "Right"},
             }};
             const u32 now = static_cast<u32>(buttons);
             const u32 fresh = now & ~logged_buttons;
@@ -2847,6 +2857,11 @@ bool OpenXrHost::Connect() {
     impl->use_grips = impl->track_hands && EnvFlag("SHADPS4_XR_GRIPS", true);
     if (const char* hand = std::getenv("SHADPS4_XR_PAD_HAND"); hand != nullptr) {
         impl->pad_hand = hand[0] == 'l' || hand[0] == 'L' ? 0 : 1;
+    }
+    {
+        const char* list = std::getenv("SHADPS4_XR_BINDINGS");
+        const char* shift = std::getenv("SHADPS4_XR_DPAD_SHIFT");
+        impl->bindings = Input::HeadsetBindings::Parse(list ? list : "", shift ? shift : "");
     }
     if (const char* offset = std::getenv("SHADPS4_XR_PAD_OFFSET"); offset != nullptr) {
         // Metres to the right, up and towards the player.

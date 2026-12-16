@@ -70,7 +70,9 @@ if ($Configure -or -not (Test-Path (Join-Path $BuildDir 'build.ninja'))) {
 }
 
 $extra = if ($KeepGoing) { @('--', '-k', '0') } else { @() }
-& $cmake --build $BuildDir --target shadps4 vr_checks --parallel $Jobs @extra
+& $cmake --build $BuildDir --target shadps4 vr_checks input_checks --parallel $Jobs @extra
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & (Join-Path $BuildDir 'vr_checks.exe')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& (Join-Path $BuildDir 'input_checks.exe')
 exit $LASTEXITCODE

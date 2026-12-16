@@ -1430,6 +1430,7 @@ set(IMGUI src/imgui/imgui_config.h
 set(INPUT src/input/controller.cpp
           src/input/controller.h
           src/input/stick_finger.h
+          src/input/headset_bindings.h
           src/input/input_handler.cpp
           src/input/input_handler.h
           src/input/input_mouse.cpp
@@ -1498,6 +1499,9 @@ add_executable(shadps4
 # Checks of VR helpers that need no headset; build.ps1 builds and runs them with the emulator.
 add_executable(vr_checks tests/vr/two_hand_aim_check.cpp)
 target_include_directories(vr_checks PRIVATE src)
+
+add_executable(input_checks tests/input/headset_bindings_check.cpp)
+target_include_directories(input_checks PRIVATE src)
 
 add_executable(texture_cache_checks tests/video_core/given_back_targets_check.cpp)
 target_include_directories(texture_cache_checks PRIVATE src)
