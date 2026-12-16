@@ -110,6 +110,11 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
     if (headless) {
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     }
+    // A run that only prepares the shaders (SHADPS4_PREPARE_SHADERS=1) draws nothing and answers
+    // no event until it exits: its window stays hidden, or it would be a black one that Windows
+    // calls not responding.
+    const char* prepare = std::getenv("SHADPS4_PREPARE_SHADERS");
+    const bool hidden = prepare != nullptr && std::string_view{prepare} == "1";
     LOG_INFO(Input, "Initializing SDL video subsystem");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         UNREACHABLE_MSG("Failed to initialize SDL video subsystem: {}", SDL_GetError());
@@ -133,7 +138,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, width);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, height);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER,
-                          headless ? 0 : SDL_WINDOW_VULKAN);
+                          (headless ? 0 : SDL_WINDOW_VULKAN) | (hidden ? SDL_WINDOW_HIDDEN : 0));
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
     LOG_INFO(Input, "Creating SDL Vulkan window");
     window = SDL_CreateWindowWithProperties(props);
@@ -160,7 +165,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
         SDL_SetWindowFullscreenMode(
             window, EmulatorSettings.GetFullScreenMode() == "Fullscreen" ? displayMode : NULL);
     }
-    SDL_SetWindowFullscreen(window, EmulatorSettings.IsFullScreen());
+    SDL_SetWindowFullscreen(window, !hidden && EmulatorSettings.IsFullScreen());
     SDL_SyncWindow(window);
 
 #ifndef ENABLE_BACHATA_RUNTIME

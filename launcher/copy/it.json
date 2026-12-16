@@ -102,7 +102,7 @@
         "downloading": "Download dell'elenco condiviso degli shader",
         "downloadNote": "Altri giocatori hanno trovato shader che questo PC non ha ancora. L'elenco viene verificato, poi gli shader vengono creati dai file del tuo gioco.",
         "failed": "Preparazione degli shader non riuscita",
-        "busyNote": "Tutti gli shader del gioco vengono tradotti dai tuoi file di gioco. Servono alcuni minuti la prima volta e dopo un aggiornamento del launcher. Sul monitor può aprirsi una finestra del gioco.",
+        "busyNote": "Tutti gli shader del gioco vengono tradotti dai tuoi file di gioco. Servono alcuni minuti la prima volta e dopo un aggiornamento del launcher.",
         "pendingNote": "Tutti gli shader del gioco vengono tradotti dai tuoi file di gioco prima di giocare, così le partite non scattano. Servono alcuni minuti.",
         "prepareBtn": "Prepara"
       },

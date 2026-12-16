@@ -102,7 +102,7 @@
         "downloading": "Getting the shared shader list",
         "downloadNote": "Other players found shaders your PC does not have yet. The list is checked, then they are built from your game files.",
         "failed": "Preparing the shaders failed",
-        "busyNote": "Every shader of the game is translated from your game files. It takes a few minutes the first time and after a launcher update. A game window may open on the monitor.",
+        "busyNote": "Every shader of the game is translated from your game files. It takes a few minutes the first time and after a launcher update.",
         "pendingNote": "Every shader of the game is translated from your game files before you play, so matches do not stutter. It takes a few minutes.",
         "prepareBtn": "Prepare"
       },
