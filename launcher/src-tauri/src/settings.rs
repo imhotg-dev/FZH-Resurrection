@@ -275,8 +275,8 @@ impl Settings {
         env
     }
 
-    /// The environment of a launch that only merges a shader pack into the cache and exits
-    /// before the game runs: the normal one without the headset.
+    /// The environment of a launch that only prepares the shaders and exits before the game runs:
+    /// the normal one without the headset.
     pub fn prepare_environment(&self) -> Vec<(&'static str, String)> {
         let mut env = self.environment();
         for (k, v) in env.iter_mut() {
@@ -362,6 +362,10 @@ impl Settings {
         ));
         // Set only for `prepare_environment`: inherited, it would end the game before it starts.
         env.push(("SHADPS4_PREPARE_SHADERS", String::new()));
+        // Inherited, these would leave the store unmade or not whole in prepare mode.
+        for name in ["SHADPS4_PREBUILD_SHADERS", "SHADPS4_PREBUILD_LIMIT", "SHADPS4_SCORE_PREBUILT"] {
+            env.push((name, String::new()));
+        }
         env
     }
 
@@ -529,6 +533,7 @@ mod tests {
         let p: std::collections::HashMap<_, _> = s.prepare_environment().into_iter().collect();
         assert_eq!((p["SHADPS4_PREPARE_SHADERS"].as_str(), p["SHADPS4_OPENXR"].as_str(), p["SHADPS4_VR"].as_str()), ("1", "0", "1"));
         assert_eq!(p.len(), env_map(&s).len());
+        assert_eq!((p["SHADPS4_PREBUILD_SHADERS"].as_str(), p["SHADPS4_PREBUILD_LIMIT"].as_str(), p["SHADPS4_SCORE_PREBUILT"].as_str()), ("", "", ""));
         assert_eq!(&s.warmup_pak_inputs()[..2], &["1".to_string(), "8".to_string()]);
         assert_eq!(&s.warmup_pak_inputs()[2..], &s.pak_inputs()[..]);
         assert_eq!(w.mic_device(), "None");

@@ -102,8 +102,8 @@
         "downloading": "Getting the shared shader list",
         "downloadNote": "Other players found shaders your PC does not have yet. The list is checked, then they are built from your game files.",
         "failed": "Preparing the shaders failed",
-        "busyNote": "They are built from your game files in well under a minute. A game window may open on the monitor for a few seconds.",
-        "pendingNote": { "one": "1 shader is built from your game files, in well under a minute. This reduces stutter in your first matches.", "other": "{count} shaders are built from your game files, in well under a minute. This reduces stutter in your first matches." },
+        "busyNote": "Every shader of the game is translated from your game files. It takes a few minutes, the first time and after a launcher update. A game window may open on the monitor.",
+        "pendingNote": "Every shader of the game is translated from your game files before you play, so matches do not stutter. It takes a few minutes.",
         "prepareBtn": "Prepare"
       },
       "firewallNote": "On the first launch Windows may ask if the emulator can use networks. Choose Allow (at least private networks) so friends can connect to you.",
@@ -432,35 +432,23 @@
   "cache": {
     "title": "Shader cache",
     "pack": {
-      "applied": { "one": "1 shader prepared", "other": "{count} shaders prepared" },
-      "pending": { "one": "1 shader to prepare", "other": "{count} shaders to prepare" },
       "busy": "Preparing shaders · {percent}%",
       "downloading": "Downloading the shared list",
       "failed": "Shader preparation failed: {reason}",
-      "unavailable": "This build does not prepare shaders in advance",
       "retryBtn": "Retry",
-      "note": "Built from your game files in well under a minute. Shaders the list does not cover compile in the background while you play.",
+      "note": "Translated once from your own game files: a few minutes the first time and after a launcher update. It needs about 3 GB of disk space.",
       "sharedNote": "Signed-in players also contribute the shader entries their game used, so the shared list grows for everyone."
     },
-    "warmupTitle": "Warm-up (optional)",
-    "ready": "Ready", "empty": "Empty",
-    "warming": "Warming up · round {round} of {rounds}",
-    "warmingNote": "The game opens in a window on the monitor and plays a solo TRAINING match by itself, about {minutes} minutes per round. Keep the headset off and leave the PC alone until it finishes.",
-    "generalNote": "Compiles additional shaders by running solo TRAINING matches on the monitor.{total} Keep the headset off and leave the PC alone.",
-    "totalTime": " Each round takes about {round} minutes ({min}–{max} total). It stops after two quiet rounds in a row.",
-    "warmUpBtn": "Warm up", "cancelBtn": "Cancel warm-up", "clearBtn": "Clear"
-  },
-
-  "warmupBlocker": {
-    "scriptMissing": "A required file is missing. Reinstall the launcher.",
-    "gameRunning": "Close the game first.",
-    "noFolder": "Choose your game folder on the Game screen.",
-    "installing": "Wait for the installation to finish.",
-    "needsInstall": "Install the game first (Game screen).",
-    "preparing": "Wait for the game files to finish preparing.",
-    "shaders": "Wait for the shaders to be ready.",
-    "notSignedIn": "Sign in first (Profile screen). The warm-up plays online.",
-    "serverOffline": "The server is unreachable right now. Try again later."
+    "store": {
+      "ready": "All the game's shaders translated from your files · {size} on disk",
+      "pending": "The game's shaders are not translated yet"
+    },
+    "list": {
+      "pending": { "one": "Shader list: 1 pipeline to add", "other": "Shader list: {count} pipelines to add" },
+      "merged": { "one": "Shader list: 1 pipeline added", "other": "Shader list: {count} pipelines added" },
+      "notMerged": "Shader list: not used by this emulator version"
+    },
+    "regenerateBtn": "Regenerate"
   },
 
   "install": {
@@ -608,6 +596,11 @@
       "shaderListSent": { "one": "Shaders: sent 1 new entry to the shared list ({size})", "other": "Shaders: sent {count} new entries to the shared list ({size})" },
       "shaderListRefused": "Shaders: the server refused the entries for the shared list: {reason}",
       "shaderListNotSent": "Shaders: entries for the shared list not sent: {reason}",
+      "shaderStoreStarted": "Shaders: translating the game's shaders from the game files",
+      "shaderStorePrebuilt": "Shaders: {count} programs translated in {duration} ({before} done before, {failed} left to the game), {size} on disk",
+      "shaderListDamaged": "Shaders: the shader list of this launcher is damaged and is left out: {reason}",
+      "shaderListDropped": "Shaders: the shared list kept was of another cache format and was deleted (now {format})",
+      "shaderPackNotStarted": "Shaders: not prepared now: {reason}",
       "pakRestoreFailed": "Warm-up: the mod pak could not be restored ({reason}). The next launch rebuilds it."
     }
   },
@@ -723,15 +716,10 @@
       "body": "{name} leaves your list. You will need to send a new request to add them back.",
       "confirm": "Remove"
     },
-    "cancelWarmup": {
-      "title": "Cancel warm-up?",
-      "body": "The game window closes. Shaders compiled so far stay in the cache.",
-      "confirm": "Cancel warm-up"
-    },
-    "clearCache": {
-      "title": "Clear shader cache?",
-      "body": "All cached shaders are removed. The shader list is prepared again the next time you play; until then, objects may pop in late.",
-      "confirm": "Clear"
+    "regenerate": {
+      "title": "Regenerate the shaders?",
+      "body": "The shaders are removed and translated again from your game files. It takes about two minutes, and PLAY is unavailable meanwhile.",
+      "confirm": "Regenerate"
     },
     "saveReportPicker": "Save problem report"
   },
@@ -783,10 +771,7 @@
     "imageRemoved": "Image removed — save to keep it",
     "imageTooLarge": "This picture stays over 256 KB at 256×256. Choose a simpler one.",
     "imageUnreadable": "Cannot read this picture. Choose a PNG or JPEG.",
-    "warmupStarted": "Warm-up started — the game plays by itself in a window",
-    "warmupCancelled": "Warm-up cancelled",
     "cacheCleared": "Cache cleared",
-    "warmupEnded": "Warm-up done — check the log on the Game screen",
     "shadersStarted": "Preparing the shaders from your game files",
     "shadersReady": "Shaders ready. Press PLAY.",
     "shadersFailed": "Preparing the shaders failed: {reason}",
@@ -846,7 +831,11 @@
     "shaders_running": "The shaders are being prepared. Wait for it to finish.",
     "shaders_game": "Close the game first.",
     "shaders_not_ready": "Prepare the game on the Game screen first.",
-    "shaders_timeout": "Preparing the shaders took more than 10 minutes and was stopped.",
+    "shaders_timeout": "Preparing the shaders took more than {minutes} minutes and was stopped. Retry continues where it stopped.",
+    "shaders_stalled": "Preparing the shaders made no progress for {minutes} minutes and was stopped. Retry continues where it stopped.",
+    "shaders_not_translated": "The emulator could not translate the shaders: {reason}",
+    "shaders_incomplete": "The emulator ended before every shader was translated. Retry continues where it stopped.",
+    "shaders_no_space": "Not enough free space on {drive} to translate the shaders: needs {needed}, {free} free. Free some space, then press Retry.",
     "shaders_cancelled": "Preparing the shaders was stopped.",
     "shaders_emulator_exit": "The emulator stopped while preparing the shaders (exit code {code}).",
     "shaders_emulator_start": "The emulator could not start: {detail}",

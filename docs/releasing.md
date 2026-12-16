@@ -49,11 +49,14 @@ Changing the pair: set the new secret, release a launcher with the new public ke
 its current list again with the new key the next time a manifest is asked for, so launchers with
 the old key refuse it from then on (they keep the list they have) until they update.
 
-Sending entries is on for cache format 7.7.4 only: `UPLOAD_FORMATS` in `sharedlist.rs` lists
-it, because the emulator writes those files field by field, with nothing of its memory and no
-native code (the contract explains it). The formats before (7.6.3 and older) carry fragments of the
-emulator's memory and must never be added there. A new cache format is added only after a cache of
-it was checked the same way (leak scan, two recordings compared).
+Sending entries is on for cache format 9.10.7 only (the emulator logs it as "Shader cache format
+9.10.7"): `UPLOAD_FORMATS` in `sharedlist.rs` lists it, because the emulator writes those files
+field by field, with nothing of its memory and no native code (the contract explains it), as it
+has since 7.7.4. The formats before 7.7.4 (7.6.3 and older) carry fragments of the emulator's
+memory and must never be added there. When the emulator moves to a new cache format, set
+`UPLOAD_FORMATS` to it only after checking that `vk_pipeline_serialization.cpp` still writes every
+field through `Out` (no struct copied as its bytes, no pointer) and a cache of it was checked the
+same way (leak scan, two recordings compared).
 
 ## The release script
 
@@ -80,10 +83,15 @@ Without `-Publish` the script stops after writing the installer, its `.sig` and 
 
 1. Build the emulator (`emulator/`) in Release; `shadps4.exe` must come from a clean tree, so the
    bundled `commit.txt` has no `-dirty` suffix.
-2. Make the shader list (optional; without it the launcher skips the shader step). Play a few
-   matches with that emulator on a data folder of its own (or let the warm-up run), so that its
-   cache `run\user\cache\CUSA11182` is recorded with this emulator, then, with the revision of
-   its `Run: Revision` log line:
+2. Make the shader list (optional). Every player's launcher translates all the game's shaders
+   from their own files before the first match with or without it; the list only adds pipeline
+   keys (which shaders go together, with which state) to their cache, so those pipelines are
+   built before play too. It must be of the cache format of the emulator being released
+   (9.10.7 for now; the emulator ignores a list of another format). Play a few matches with that
+   emulator on a data folder of its own (or let the warm-up run: `start_shader_warmup`, which the
+   launcher's interface no longer offers, or `tools\warmup-cache.ps1`), so that its cache
+   `run\user\cache\CUSA11182` is recorded with this emulator, then, with the revision of its
+   `Run: Revision` log line:
 
    ```
    python tools\shader-pack.py build <data>\run\user\cache\CUSA11182 --revision <revision> --out <folder> --no-code
@@ -92,7 +100,8 @@ Without `-Publish` the script stops after writing the installer, its `.sig` and 
    and copy `<folder>\<id>.fzhpack` to `launcher\shaders\CUSA11182.fzhpack` (ignored by git), or
    set `FZH_SHADER_LIST` to it. The build bundles it as `shaders\CUSA11182.fzhpack`
    (`bundle-emulator: shader list ...` in its output). Keep the list of the previous release when
-   the emulator did not change: a new list is prepared once more on every player's PC.
+   the emulator did not change: a new list is prepared once more on every player's PC. A new
+   emulator makes every player's launcher translate the shaders again anyway (about two minutes).
 3. Set the same version (SemVer, e.g. `0.2.0`) in `launcher/package.json`,
    `launcher/src-tauri/Cargo.toml` and `launcher/src-tauri/tauri.conf.json`; run `npm install` and
    `cargo check` once so `package-lock.json` and `Cargo.lock` follow. The updater only offers a

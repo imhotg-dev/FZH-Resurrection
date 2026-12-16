@@ -7,9 +7,9 @@
 //!
 //! Sending: after the game closed and at start, the .key and .meta files of the player's cache
 //! that no list has yet go to the server in use, as the signed-in account's, for the cache formats
-//! in `UPLOAD_FORMATS` only: 7.7.4, whose files the emulator writes field by field (nothing of its
-//! memory, the same bytes for the same shader on any PC, no native code). Never the formats
-//! before it, whose files carry bytes of the emulator's memory.
+//! in `UPLOAD_FORMATS` only: 9.10.7, whose files the emulator writes field by field (nothing of its
+//! memory, the same bytes for the same shader on any PC, no native code), as it has since 7.7.4.
+//! Never the formats before 7.7.4, whose files carry bytes of the emulator's memory.
 
 use crate::error::{self, Msg};
 use crate::instance::Server;
@@ -34,7 +34,7 @@ use tauri::{AppHandle, Manager};
 pub const PUBKEY_PLACEHOLDER: &str = "SHADER-LIST-PUBLIC-KEY-NOT-SET";
 const PUBLIC_KEY: &str = "RWRWDf358sT7hGkxfnIriGWHecvOZfBPFcnCg5wYV1Ocg3rflsqQcPc8";
 /// Cache formats whose files are sent: see the module's note.
-const UPLOAD_FORMATS: &[&str] = &["7.7.4"];
+const UPLOAD_FORMATS: &[&str] = &["9.10.7"];
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -340,6 +340,9 @@ pub fn check(app: &AppHandle) {
     let layout = &state.layout;
     let bundled = shaderpack::open_list(&layout.shader_list);
     let Some(format) = wanted_format(layout, bundled.as_ref()) else { return };
+    if drop_stale(app, &format) {
+        state.shaders.reload();
+    }
     let server = store::load_settings(&layout.settings_json()).server();
     let manifest = match fetch_manifest(&server, &format) {
         Ok(Some(m)) => m,
@@ -355,7 +358,7 @@ pub fn check(app: &AppHandle) {
     }
     state.shaders.set_downloading(app, true);
     let result = download(&server, &manifest, &format, &key, &layout.shared_list().with_extension("download"));
-    state.shaders.wait_until_stopped(shaderpack::PREPARE_TIMEOUT);
+    state.shaders.wait_until_stopped(shaderpack::PREPARE_CAP);
     let kept = result.and_then(|bytes| {
         store::write_atomic(&layout.shared_list(), &bytes).map_err(|e| e.message)?;
         let _g = state.files.lock().unwrap();
@@ -379,6 +382,42 @@ pub fn check(app: &AppHandle) {
     state.shaders.reload();
     state.shaders.set_downloading(app, false);
     shaders::start_if_due(app);
+}
+
+/// Deletes the kept shared list and the merged list when they are of another cache format than
+/// `format` (an emulator of a newer format reads neither), and the merged list when no shared
+/// list is kept. Whether something was deleted.
+fn drop_stale(app: &AppHandle, format: &str) -> bool {
+    let state = app.state::<AppState>();
+    let layout = &state.layout;
+    let dropped = {
+        let _g = state.files.lock().unwrap();
+        let path = layout.launcher_json();
+        let mut file = store::load_launcher(&path);
+        stale_files(layout, &mut file, format) && store::save_launcher(&path, &file).is_ok()
+    };
+    if dropped {
+        log(app, Msg::new("log.event.shaderListDropped", format!("Shaders: the shared list kept was of another cache format and was deleted (now {format})")).with("format", format));
+    }
+    dropped
+}
+
+/// `drop_stale` without the application: removes the files, clears the record in `file`, and
+/// says whether the record changed. The merged list goes when its format is not `format` or no
+/// shared list is kept.
+fn stale_files(layout: &Layout, file: &mut LauncherFile, format: &str) -> bool {
+    let stale = file.shared_shader_list.as_ref().is_some_and(|r| r.manifest.format != format);
+    if stale {
+        let _ = std::fs::remove_file(layout.shared_list());
+        file.shared_shader_list = None;
+    }
+    let merged = layout.merged_list();
+    if merged.is_file()
+        && (file.shared_shader_list.is_none() || shaderpack::open_list(&merged).and_then(|l| l.format).is_some_and(|f| f != format))
+    {
+        let _ = std::fs::remove_file(&merged);
+    }
+    stale
 }
 
 /// The list's bytes once its size, checksum, signature and container passed; `scratch` holds
@@ -759,8 +798,29 @@ mod tests {
 
     #[test]
     fn only_the_canonical_format_is_sent() {
-        assert_eq!(UPLOAD_FORMATS, ["7.7.4"]);
-        assert!(!upload_formats().iter().any(|f| f == "7.6.3"));
+        assert_eq!(UPLOAD_FORMATS, ["9.10.7"]);
+        assert!(!upload_formats().iter().any(|f| f == "7.6.3" || f == "7.7.4"));
+    }
+
+    #[test]
+    fn lists_of_another_format_are_deleted() {
+        let root = temp("stale");
+        let none = PathBuf::new();
+        let layout = Layout { data: root.join("data"), emulator: none.clone(), patches: none.clone(), licences: none.clone(), warmup_script: none, shader_list: root.join("bundled.fzhpack") };
+        std::fs::create_dir_all(layout.shared_list().parent().unwrap()).unwrap();
+        std::fs::copy(fixture("list.fzhpack"), layout.shared_list()).unwrap();
+        std::fs::copy(fixture("list.fzhpack"), layout.merged_list()).unwrap();
+        let record = SharedRecord { server: "x:1".into(), manifest: manifest("list") };
+        let mut file = LauncherFile { shared_shader_list: Some(record.clone()), ..Default::default() };
+        assert!(!stale_files(&layout, &mut file, "7.6.3"));
+        assert!(layout.shared_list().is_file() && layout.merged_list().is_file() && file.shared_shader_list.is_some());
+        assert!(stale_files(&layout, &mut file, "9.10.7"));
+        assert!(!layout.shared_list().exists() && !layout.merged_list().exists() && file.shared_shader_list.is_none());
+        // A merged list left without a shared one goes too.
+        std::fs::copy(fixture("list.fzhpack"), layout.merged_list()).unwrap();
+        assert!(!stale_files(&layout, &mut file, "7.6.3"));
+        assert!(!layout.merged_list().exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn fixture(name: &str) -> PathBuf {

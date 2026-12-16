@@ -58,9 +58,7 @@ export function createTauriBackend(): Backend {
     getShaderCache: () => call("get_shader_cache"),
     getShaderPack: () => call("get_shader_pack"),
     prepareShaders: () => call("prepare_shaders"),
-    startShaderWarmup: () => call("start_shader_warmup"),
-    cancelShaderWarmup: () => call("cancel_shader_warmup"),
-    clearShaderCache: () => call("clear_shader_cache"),
+    regenerateShaders: () => call("regenerate_shaders"),
 
     getAccount: () => call("get_account"),
     signIn: (onlineId, recoveryCode) => call("sign_in", { onlineId, recoveryCode }),

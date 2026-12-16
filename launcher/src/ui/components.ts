@@ -102,45 +102,35 @@ export const logLines = (): string =>
 export const logBox = (): string =>
   `<div class="b-log"><div class="hd">${I("term", 15)}<b>${th("log.title")}</b><span>${th(app.run ? "log.running" : "log.idleState")}</span><span class="sp"></span><button data-report>${I("flag", 13)}${th("log.reportBtn")}</button><button data-copy>${I("copy", 13)}${th("log.copyBtn")}</button><button data-clear>${th("log.clearBtn")}</button></div><div class="log" data-log>${logLines()}</div></div>`;
 
-const minutes = (s: number): number => Math.max(1, Math.round(s / 60));
-
-/** The `warmupBlocker.*` key of why Warm up cannot start now, or "" when it can. */
-export function warmupBlocker(): string {
-  if (!CACHE.roundSeconds) return "warmupBlocker.scriptMissing";
-  if (app.run) return "warmupBlocker.gameRunning";
-  if (!F.base || !F.update) return "warmupBlocker.noFolder";
-  if (installing()) return "warmupBlocker.installing";
-  if (needsInstall()) return "warmupBlocker.needsInstall";
-  if (F.prep === 1) return "warmupBlocker.preparing";
-  if (shadersBusy()) return "warmupBlocker.shaders";
-  if (!PR.in) return "warmupBlocker.notSignedIn";
-  if (!app.pub.online) return "warmupBlocker.serverOffline";
-  return "";
-}
-
-/** The line of the shader cache box about the shaders prepared from the game files. */
-function packLine(): string {
+/** The line of the shader cache box about the game's shaders translated from the game files. */
+function storeLine(): string {
   const s = SP.status;
-  const count = SP.pipelines ?? 0;
   // After two failures the Game screen no longer offers them: this is where they can still be prepared.
   const retry =
-    // A damaged list fails again on every try.
-    (s === "failed" || s === "pending") && F.prep === 2 && !app.run && SP.reason?.key !== "backend.shaders_bad_pack"
+    (s === "failed" || s === "pending") && F.prep === 2 && !app.run
       ? `<button class="btn sm" data-shaders>${th(s === "pending" ? "screen.play.shaders.prepareBtn" : "cache.pack.retryBtn")}</button>`
       : "";
-  const text = shadersBusy()
-    ? s === "downloading"
+  const text =
+    s === "downloading"
       ? th("cache.pack.downloading")
-      : th("cache.pack.busy", { percent: SP.percent })
-    : s === "failed"
-      ? th("cache.pack.failed", { reason: SP.reason ?? "" })
-      : s === "pending"
-        ? th("cache.pack.pending", { count })
-        : s === "ready"
-          ? th("cache.pack.applied", { count })
-          : th("cache.pack.unavailable");
+      : s === "preparing"
+        ? th("cache.pack.busy", { percent: SP.percent })
+        : s === "failed"
+          ? th("cache.pack.failed", { reason: SP.reason ?? "" })
+          : s === "ready"
+            ? th("cache.store.ready", { size: { bytes: SP.storeBytes } })
+            : th("cache.store.pending");
   const dot = s === "failed" ? "bad" : s === "ready" ? "ok" : "";
-  return `<div class="b-cache"><i class="dot ${dot}"></i><span>${text}</span>${retry}</div>`;
+  const bar = s === "preparing" ? `<span class="b-prog"><i style="width:${SP.percent}%"></i></span>` : "";
+  return `<div class="b-cache"><i class="dot ${dot}"></i><span>${text}</span>${retry}</div>${bar}`;
+}
+
+/** The line about the shader list, when the launcher has one. */
+function listLine(): string {
+  if (SP.pipelines === null) return "";
+  const count = SP.pipelines;
+  const key = SP.status !== "ready" ? "cache.list.pending" : SP.added === null ? "cache.list.notMerged" : "cache.list.merged";
+  return `<p class="b-note">${th(key, { count })}</p>`;
 }
 
 /** While the shaders are being prepared, or still to prepare: the Game screen says so above "Ready to play". */
@@ -160,33 +150,18 @@ export function shaderRow(): string {
       ? th("screen.play.shaders.downloadNote")
       : busy
         ? th("screen.play.shaders.busyNote")
-        : th("screen.play.shaders.pendingNote", { count: SP.pipelines ?? 0 });
+        : th("screen.play.shaders.pendingNote");
   const bar = busy && !downloading ? `<span class="b-prog"><i style="width:${SP.percent}%"></i></span>` : "";
   const action = busy ? "" : `<button class="btn sm" data-shaders>${th(failed ? "cache.pack.retryBtn" : "screen.play.shaders.prepareBtn")}</button>`;
   return `<div class="b-ready hold" role="status"><span class="nb">${I(busy ? "box" : "alert", 14)}</span><div><b>${title}</b><small>${note}</small>${bar}</div>${action}</div>`;
 }
 
 export function cacheBox(): string {
-  const s = CACHE.status;
-  const round = minutes(CACHE.roundSeconds);
   const title = `<h6>${th("cache.title")}</h6>`;
-  const pack = packLine();
-  const packNote = `<p class="b-note">${th("cache.pack.note")}</p>`;
-  const sharedNote = PR.in ? `<p class="b-note">${th("cache.pack.sharedNote")}</p>` : "";
-  const warmTitle = `<h6>${th("cache.warmupTitle")}</h6>`;
-  const warmLabel =
-    s === "ready" ? th("cache.ready") : s === "empty" ? th("cache.empty") : th("cache.warming", { round: CACHE.round, rounds: CACHE.rounds });
-  const warmDot = s === "ready" ? "ok" : "";
-  const warmStatus = `<div class="b-cache"><i class="dot ${warmDot}"></i><b>${warmLabel}</b></div>`;
-  const canClear = (s === "ready" || SP.status === "ready") && !app.run;
-  if (s === "warming")
-    return `<div class="b-rows b-pad">${title}${pack}${packNote}${sharedNote}${warmTitle}${warmStatus}<p class="b-note">${th("cache.warmingNote", { minutes: round })}</p><div class="b-acts"><button class="btn" data-cache="cancel">${th("cache.cancelBtn")}</button><button class="btn" data-cache="clear" disabled>${th("cache.clearBtn")}</button></div></div>`;
-  const total = CACHE.roundSeconds
-    ? t("cache.totalTime", { round, min: minutes(CACHE.minRounds * CACHE.roundSeconds), max: minutes(CACHE.rounds * CACHE.roundSeconds) })
-    : "";
-  const warmNote = `<p class="b-note">${th("cache.generalNote", { total })}</p>`;
-  const blocker = warmupBlocker();
-  return `<div class="b-rows b-pad">${title}${pack}${packNote}${sharedNote}${warmTitle}${warmStatus}${warmNote}${blocker ? `<p class="b-note">${th(blocker)}</p>` : ""}<div class="b-acts"><button class="btn fill" data-cache="warm" ${blocker ? "disabled" : ""}>${th("cache.warmUpBtn")}</button><button class="btn" data-cache="clear" ${canClear ? "" : "disabled"}>${th("cache.clearBtn")}</button></div></div>`;
+  const note = `<p class="b-note">${th("cache.pack.note")}</p>`;
+  const sharedNote = PR.in && SP.pipelines !== null ? `<p class="b-note">${th("cache.pack.sharedNote")}</p>` : "";
+  const canRegenerate = !app.run && !shadersBusy() && !installing() && F.prep !== 1 && CACHE.status !== "warming";
+  return `<div class="b-rows b-pad">${title}${storeLine()}${note}${listLine()}${sharedNote}<div class="b-acts"><button class="btn" data-regenerate ${canRegenerate ? "" : "disabled"}>${th("cache.regenerateBtn")}</button></div></div>`;
 }
 
 export function checkBox(): string {

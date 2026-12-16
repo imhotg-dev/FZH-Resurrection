@@ -59,10 +59,8 @@ async function subscribe(backend: Backend): Promise<void> {
       render();
     }),
     backend.on("cache-progress", (c) => {
-      const was = CACHE.status;
       Object.assign(CACHE, c);
       render();
-      if (was === "warming" && c.status !== "warming") toast(t("toast.warmupEnded"));
     }),
     backend.on("shader-pack", (s) => {
       const busy = shadersBusy();

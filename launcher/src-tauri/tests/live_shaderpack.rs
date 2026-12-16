@@ -6,8 +6,9 @@
 //!   set FZH_SP_LIST=<a list made with tools/shader-pack.py build ... --no-code>
 //!   cargo test --test live_shaderpack -- --ignored --nocapture
 //!
-//! It never touches the launcher's own data folder. One run prepares the list into the cache of
-//! the data folder; a second run finds the pipelines already present.
+//! It never touches the launcher's own data folder. One run merges the list into the cache of the
+//! data folder and translates the game's shaders into its store; a second run finds the pipelines
+//! already present and the store whole.
 
 use fzh_launcher_lib::error::Msg;
 use fzh_launcher_lib::shaderpack;
@@ -56,11 +57,12 @@ fn live_shader_list() {
         cmd.spawn().map_err(|e| Msg::raw(e.to_string()))
     };
     let say = |m: Msg| println!("log: {}", m.message);
-    let mut ctx = shaderpack::Ctx { cache: &cache, log_file: &log_file, cancel: &cancel, child: &child, spawn: &mut spawn, log: &say };
+    let store = shaderpack::store_dir(&cache);
+    let mut ctx = shaderpack::Ctx { cache: &cache, store: &store, log_file: &log_file, cancel: &cancel, child: &child, spawn: &mut spawn, log: &say };
     println!("list {}: {} pipelines", list.id, list.pipelines);
     let t = Instant::now();
     let mut last = 0;
-    let added = shaderpack::apply(&mut ctx, &list, &mut |pct| {
+    let added = shaderpack::apply(&mut ctx, Some(&list), &mut |pct| {
         if pct == 0 || pct >= last + 10 || pct >= 99 {
             println!("{:6.1} s  {pct}%", t.elapsed().as_secs_f64());
             last = pct;
@@ -69,4 +71,5 @@ fn live_shader_list() {
     .unwrap();
     println!("prepared in {:.1} s: {added:?} pipelines added", t.elapsed().as_secs_f64());
     assert!(!shaderpack::import_dir(&cache).exists());
+    assert!(shaderpack::store_complete(&store));
 }

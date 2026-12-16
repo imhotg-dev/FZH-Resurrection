@@ -112,7 +112,7 @@ export const CHECK: ControllerCheck = { profile: "", presses: {} };
 
 export const CACHE: ShaderCacheState = { status: "ready", round: 0, rounds: 8, minRounds: 2, roundSeconds: 0 };
 
-export const SP: ShaderPackState = { status: "unavailable", percent: 0, pipelines: null, added: null, reason: null, blocksPlay: false };
+export const SP: ShaderPackState = { status: "pending", percent: 0, pipelines: null, added: null, reason: null, blocksPlay: false, storeBytes: 0 };
 
 /** The shaders are being prepared from the game files, or a newer shared list downloads: no game until it ends. */
 export const shadersBusy = (): boolean => SP.status === "preparing" || SP.status === "downloading";

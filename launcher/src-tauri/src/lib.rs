@@ -192,7 +192,7 @@ pub fn run() {
             commands::get_shader_cache,
             commands::start_shader_warmup,
             commands::cancel_shader_warmup,
-            commands::clear_shader_cache,
+            commands::regenerate_shaders,
             commands::get_shader_pack,
             commands::prepare_shaders,
             commands::get_account,

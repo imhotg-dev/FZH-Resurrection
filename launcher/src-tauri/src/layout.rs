@@ -27,7 +27,7 @@ pub struct Layout {
     pub licences: PathBuf,
     /// The input script the shader cache warm-up plays (`tools/input/warmup.txt`).
     pub warmup_script: PathBuf,
-    /// The shader list prepared into the cache before the first match (`shaderpack.rs`); may be missing.
+    /// The shader list merged into the cache before the first match (`shaderpack.rs`); may be missing.
     pub shader_list: PathBuf,
 }
 
@@ -101,6 +101,10 @@ impl Layout {
     }
     pub fn shader_cache(&self) -> PathBuf {
         self.user_dir().join("cache").join(TITLE_ID)
+    }
+    /// The game's shaders the emulator translated in prepare mode (`shaderpack.rs`).
+    pub fn shader_store(&self) -> PathBuf {
+        crate::shaderpack::store_dir(&self.shader_cache())
     }
     /// The shared shader list as the server sent it (`sharedlist.rs`).
     pub fn shared_list(&self) -> PathBuf {

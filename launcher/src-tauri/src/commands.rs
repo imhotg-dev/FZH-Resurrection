@@ -971,28 +971,41 @@ pub async fn cancel_shader_warmup(app: AppHandle) -> Res<ShaderCacheState> {
     .await
 }
 
+/// Removes the shader cache and the translated shaders, then starts the "prepare shaders" step at
+/// once; when it cannot start now it is pending, and Play or the launcher by itself runs it.
 #[tauri::command]
-pub async fn clear_shader_cache(app: AppHandle) -> Res<ShaderCacheState> {
+pub async fn regenerate_shaders(app: AppHandle) -> Res<shaders::ShaderPackState> {
     blocking(&app, |a| {
         let state = a.state::<AppState>();
         if state.warmup.is_active() {
             return Err(warmup_running());
         }
-        if state.shaders.is_active() {
+        if state.shaders.is_active() || state.shaders.is_downloading() {
             return Err(shaders::running());
+        }
+        if state.install.is_running() {
+            return Err(installing());
+        }
+        if state.busy.load(Ordering::SeqCst) {
+            return Err(BackendError::new("busy", "backend.warmup_prep", "The launcher is preparing the game: try again in a moment."));
         }
         if own_game_running(&state) || game::any_emulator_running() {
             return Err(game_running("backend.game_running_cache", "Close the game first: it uses the shader cache while it runs."));
         }
-        let dir = state.layout.shader_cache();
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir)
-                .map_err(|e| BackendError::new("io", "backend.cannot_clear_cache", format!("Cannot clear the shader cache: {e}")))?;
+        for dir in [state.layout.shader_cache(), state.layout.shader_store()] {
+            if dir.exists() {
+                std::fs::remove_dir_all(&dir)
+                    .map_err(|e| BackendError::new("io", "backend.cannot_clear_cache", format!("Cannot clear the shader cache: {e}")))?;
+            }
         }
         state.shaders.forget(a);
-        shaders::emit(a);
         log(a, Msg::new("log.event.cacheCleared", "Launcher: shader cache cleared"));
-        Ok(warmup::state(&state.layout, &state.warmup))
+        warmup::emit_state(a);
+        if let Err(e) = shaders::start(a) {
+            log(a, Msg::new("log.event.shaderPackNotStarted", format!("Shaders: not prepared now: {}", e.message)).with("reason", e.msg()));
+        }
+        shaders::emit(a);
+        Ok(state.shaders.state(&state.layout))
     })
     .await
 }
@@ -1002,7 +1015,7 @@ pub fn get_shader_pack(state: State<'_, AppState>) -> Res<shaders::ShaderPackSta
     Ok(state.shaders.state(&state.layout))
 }
 
-/// Starts the "prepare shaders" step now (Play while the list is pending, or Retry); progress
+/// Starts the "prepare shaders" step now (Play while the step is pending, or Retry); progress
 /// comes as `shader-pack` events.
 #[tauri::command]
 pub async fn prepare_shaders(app: AppHandle) -> Res<shaders::ShaderPackState> {

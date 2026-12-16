@@ -1,13 +1,16 @@
-//! The shader list (docs/launcher-contract.md, "Shader list"): a recorded pipeline cache without
-//! its shader code (the .key and .meta files, an empty profile.bin), bundled with the launcher. In
-//! prepare mode (`SHADPS4_PREPARE_SHADERS=1`) the emulator rebuilds every shader it names from the
-//! player's own game files and merges the pipelines into this PC's cache, then exits before the
-//! game runs. `tools/shader-pack.py` is the reference implementation of the file format.
+//! The emulator in prepare mode (`SHADPS4_PREPARE_SHADERS=1`) and the shader list
+//! (docs/launcher-contract.md, "Shader list"). In prepare mode the emulator translates every
+//! shader program of the player's game pak into `<cache>.prebuilt`, the store it takes shaders
+//! from in play, then exits before the game runs. The list, optional, is a recorded pipeline
+//! cache without its shader code (the .key and .meta files, an empty profile.bin), bundled with
+//! the launcher: put next to the cache first, the emulator rebuilds every shader it names from the
+//! player's own game files and merges its pipelines into this PC's cache. `tools/shader-pack.py`
+//! is the reference implementation of the list's file format.
 //!
 //! This part knows nothing of Tauri, so a test can drive the whole flow; `shaders.rs` is the state
 //! the UI sees and decides when the step runs.
 
-use crate::error::{seconds, Msg};
+use crate::error::{bytes, seconds, Msg};
 use crate::game::Owned;
 use flate2::{Decompress, FlushDecompress, Status};
 use serde::{Deserialize, Serialize};
@@ -25,8 +28,14 @@ pub const PROFILE: &str = "profile.bin";
 const MAX_NAME: usize = 64;
 const MAX_ENTRY: u64 = 64 << 20;
 const MAX_UNPACKED: u64 = 1 << 30;
-/// How long a preparation may take before the emulator is killed.
-pub const PREPARE_TIMEOUT: Duration = Duration::from_secs(600);
+/// The emulator is killed when its log has not grown for this long. While it translates it logs
+/// every 15 s; indexing the game's paks logs every 2 % of them.
+pub const PREPARE_STALL: Duration = Duration::from_secs(5 * 60);
+/// The longest a preparation may run in all. The store is taken up where it was left, so a
+/// preparation stopped is continued by the next one.
+pub const PREPARE_CAP: Duration = Duration::from_secs(90 * 60);
+/// The free space a store to build needs, less what it holds already (about 1.8 GB when whole).
+pub const STORE_SPACE: u64 = 3 << 30;
 
 // ---------- The list file ----------
 
@@ -290,10 +299,25 @@ pub fn open_list(path: &Path) -> Option<List> {
 
 // ---------- The emulator in prepare mode ----------
 
+/// The summary line of the translation into the store.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prebuilt {
+    /// Programs translated in this run (those done before are not counted).
+    pub programs: u64,
+    pub seconds: f64,
+    /// Of them, those that cannot be translated ahead (left to the game).
+    pub failed: u64,
+    pub variants: u64,
+}
+
 /// What the emulator logged in prepare mode.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct PrepareLog {
     pub preload: Option<(u64, u64)>,
+    /// Shaders of the cache rebuilt from the game's files before the preload.
+    pub rebuilding: Option<(u64, u64)>,
+    /// Megabytes of the game's paks read for the index of its shaders.
+    pub index: Option<(u64, u64)>,
     /// Every phase of the import: the index of the game's shaders, the rebuild, the merge.
     pub import: Option<(u64, u64)>,
     /// Shaders rebuilt from the game's files, of those the list names.
@@ -303,6 +327,13 @@ pub struct PrepareLog {
     /// Added, already present, skipped.
     pub imported: Option<(u64, u64, u64)>,
     pub not_imported: Option<String>,
+    /// The game's programs, and those the store had before this run.
+    pub prebuild: Option<(u64, u64)>,
+    /// Programs translated in this run, of those to do.
+    pub prebuilding: Option<(u64, u64)>,
+    pub prebuilt: Option<Prebuilt>,
+    /// Why the store was not made: the emulator's words.
+    pub prebuild_failed: Option<String>,
     pub prepared: bool,
     pub crashed: bool,
 }
@@ -312,8 +343,27 @@ fn after<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
 }
 
 fn fraction(s: &str) -> Option<(u64, u64)> {
-    let (a, b) = s.split_whitespace().next()?.split_once('/')?;
+    let (a, b) = s.split_whitespace().next()?.trim_end_matches(':').split_once('/')?;
     Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+fn numbers(s: &str) -> Vec<u64> {
+    s.split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect()
+}
+
+/// "<N> programs in <S> s, <F> of them not prebuilt; <V> variants now (...)".
+fn prebuilt(s: &str) -> Option<Prebuilt> {
+    let w: Vec<&str> = s.split_whitespace().collect();
+    if w.len() < 12 || w[1] != "programs" || w[2] != "in" || w[11] != "variants" {
+        return None;
+    }
+    Some(Prebuilt { programs: w[0].parse().ok()?, seconds: w[3].parse().ok()?, failed: w[5].parse().ok()?, variants: w[10].parse().ok()? })
+}
+
+/// The lines after which the emulator leaves the store as it was: the game's files not read, a
+/// file of the store or its index not written.
+fn prebuild_failure(s: &str) -> bool {
+    s == "the game's files were not read" || (!s.contains(" not prebuilt") && (s.ends_with(" cannot be written") || s.starts_with("the index cannot be written")))
 }
 
 /// "<count> shaders cannot be rebuilt: <reason>"; not the line of one shader ("Shader 0x… cannot …").
@@ -331,6 +381,22 @@ pub fn read_log(text: &str) -> PrepareLog {
     for line in text.lines() {
         if let Some(p) = after(line, "Preloading pipelines ").and_then(fraction) {
             r.preload = Some(p);
+        } else if let Some(p) = after(line, "Rebuilding shaders ").and_then(fraction) {
+            r.rebuilding = Some(p);
+        } else if let Some(p) = after(line, "Indexing game shaders ").and_then(fraction) {
+            r.index = Some(p);
+        } else if let Some(p) = after(line, "Prebuilding shaders ").and_then(fraction) {
+            r.prebuilding = Some(p);
+        } else if let Some(s) = after(line, "Prebuilding the shaders of ") {
+            if let [programs, before, ..] = numbers(s)[..] {
+                r.prebuild = Some((programs, before));
+            }
+        } else if let Some(s) = after(line, "Prebuilt shaders: ") {
+            if let Some(p) = prebuilt(s) {
+                r.prebuilt = Some(p);
+            } else if prebuild_failure(s) {
+                r.prebuild_failed.get_or_insert_with(|| s.to_string());
+            }
         } else if let Some(p) = after(line, "Importing shader pack ").and_then(fraction) {
             r.import = Some(p);
         } else if let Some(s) = after(line, "Rebuilt ") {
@@ -341,7 +407,7 @@ pub fn read_log(text: &str) -> PrepareLog {
         } else if let Some(n) = not_rebuilt(line) {
             r.not_rebuilt.push(n);
         } else if let Some(s) = after(line, "Shader pack imported: ") {
-            let n: Vec<u64> = s.split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect();
+            let n = numbers(s);
             if r.imported.is_none() && n.len() >= 3 {
                 r.imported = Some((n[0], n[1], n[2]));
             }
@@ -356,48 +422,74 @@ pub fn read_log(text: &str) -> PrepareLog {
     r
 }
 
-/// The overall percentage while the emulator runs: 5 once the list is unpacked, then the cache
-/// already there, then the import (index, rebuild and merge), up to 99.
+/// The overall percentage while the emulator runs, up to 99: the cache already there, the list's
+/// import, the index of the game's shaders, then the translation into the store, which takes
+/// most of the time. A phase counts as done once a later one began.
 pub fn percent(log: &PrepareLog) -> u32 {
     let part = |p: Option<(u64, u64)>| p.map_or(0.0, |(d, t)| if t == 0 { 1.0 } else { (d as f64 / t as f64).min(1.0) });
-    let import = if log.imported.is_some() || log.not_imported.is_some() { 1.0 } else { part(log.import) };
-    let preload = if log.import.is_some() || import == 1.0 { 1.0 } else { part(log.preload) };
-    (5.0 + 5.0 * preload + 89.0 * import).floor() as u32
+    let prebuild = if log.prebuilt.is_some() { 1.0 } else { part(log.prebuilding) };
+    let translating = log.prebuild.is_some() || log.prebuilt.is_some();
+    let imported = log.imported.is_some() || log.not_imported.is_some();
+    let import = if imported || translating { 1.0 } else { part(log.import) };
+    let index = if translating { 1.0 } else { part(log.index) };
+    let preload = if translating || imported || log.import.is_some() || log.index.is_some() {
+        1.0
+    } else {
+        part(log.preload).max(part(log.rebuilding))
+    };
+    (1.0 + 3.0 * preload + 8.0 * import + 12.0 * index + 75.0 * prebuild).floor() as u32
 }
 
 #[derive(Debug, PartialEq)]
 pub struct RunOutcome {
     pub code: Option<i32>,
+    /// Stopped after `PREPARE_CAP`.
     pub timed_out: bool,
+    /// Stopped after its log did not grow for `PREPARE_STALL`.
+    pub stalled: bool,
     pub cancelled: bool,
     pub log: PrepareLog,
     pub took: Duration,
 }
 
 impl RunOutcome {
+    /// The emulator ended by itself after the translation, which wrote everything.
     pub fn ok(&self) -> bool {
-        self.code == Some(0) && self.log.prepared && !self.timed_out && !self.cancelled
+        self.code == Some(0)
+            && self.log.prepared
+            && self.log.prebuilt.is_some()
+            && self.log.prebuild_failed.is_none()
+            && !self.timed_out
+            && !self.stalled
+            && !self.cancelled
     }
 }
 
 /// Starts the emulator with `spawn` (prepare mode, the log already rotated), follows `log_file`
-/// and waits for the exit; kills it on `cancel` or after `timeout`. The child sits in `slot` so
-/// that another thread can kill it.
+/// and waits for the exit; kills it on `cancel`, when the log has not grown for `stall`, or after
+/// `cap`. The child sits in `slot` so that another thread can kill it.
 pub fn run_prepare(
     spawn: &mut dyn FnMut() -> Result<Child, Msg>,
     log_file: &Path,
-    timeout: Duration,
+    stall: Duration,
+    cap: Duration,
     slot: &Mutex<Option<Owned>>,
     cancel: &AtomicBool,
     on_log: &mut dyn FnMut(&PrepareLog),
 ) -> Result<RunOutcome, Msg> {
     let started = Instant::now();
     *slot.lock().unwrap() = Some(Owned::new(spawn()?));
-    let read = || std::fs::read(log_file).map(|b| read_log(&String::from_utf8_lossy(&b))).unwrap_or_default();
-    let (mut timed_out, mut cancelled) = (false, false);
+    let read = || std::fs::read(log_file).unwrap_or_default();
+    let (mut timed_out, mut stalled, mut cancelled) = (false, false, false);
+    let (mut size, mut grew) = (0usize, Instant::now());
     let code = loop {
         std::thread::sleep(Duration::from_millis(250));
-        on_log(&read());
+        let text = read();
+        if text.len() != size {
+            size = text.len();
+            grew = Instant::now();
+        }
+        on_log(&read_log(&String::from_utf8_lossy(&text)));
         let mut guard = slot.lock().unwrap();
         let Some(c) = guard.as_mut() else { break None };
         match c.child.try_wait() {
@@ -406,36 +498,84 @@ pub fn run_prepare(
             Err(_) => break None,
         }
         cancelled = cancel.load(Ordering::SeqCst);
-        timed_out = started.elapsed() >= timeout;
-        if cancelled || timed_out {
+        stalled = grew.elapsed() >= stall;
+        timed_out = started.elapsed() >= cap;
+        if cancelled || stalled || timed_out {
             c.kill();
             break None;
         }
     };
     drop(slot.lock().unwrap().take());
     cancelled |= cancel.load(Ordering::SeqCst);
-    let log = read();
+    let log = read_log(&String::from_utf8_lossy(&read()));
     on_log(&log);
-    Ok(RunOutcome { code, timed_out, cancelled, log, took: started.elapsed() })
+    Ok(RunOutcome { code, timed_out, stalled, cancelled, log, took: started.elapsed() })
+}
+
+// ---------- The store ----------
+
+const STORE_MAGIC: &[u8] = b"FZHPBS01";
+
+/// `<cache>.prebuilt`, next to the cache: the shaders the emulator translated from the game's files.
+pub fn store_dir(cache: &Path) -> PathBuf {
+    cache.with_file_name(format!("{}.prebuilt", cache.file_name().unwrap_or_default().to_string_lossy()))
+}
+
+/// Whether the store's index says it holds every program of the game: its magic, then the
+/// emulator's identity (8 bytes), then the complete flag (u32). Whether it was made by the emulator
+/// in use the launcher cannot tell: the game identity of the record (`shaders.rs`) has its commit.
+pub fn store_complete(store: &Path) -> bool {
+    let mut head = [0u8; 20];
+    std::fs::File::open(store.join("index.bin")).and_then(|mut f| f.read_exact(&mut head)).is_ok()
+        && &head[..8] == STORE_MAGIC
+        && u32::from_le_bytes(head[16..20].try_into().unwrap()) != 0
+}
+
+/// The bytes of the files in `dir`, 0 when it is missing.
+pub fn dir_size(dir: &Path) -> u64 {
+    std::fs::read_dir(dir).map(|d| d.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum()).unwrap_or(0)
+}
+
+/// Why a store cannot be built with `free` bytes left on its drive: `STORE_SPACE` less what it
+/// holds already. Refused at once, so it is not tried again by itself.
+pub fn space_problem(store: &Path, free: Option<u64>) -> Option<Msg> {
+    let needed = STORE_SPACE.saturating_sub(dir_size(store));
+    let free = free.filter(|&f| f < needed)?;
+    let drive = crate::install::drive(store);
+    Some(
+        Msg::new(
+            "backend.shaders_no_space",
+            format!("Not enough free space on {} to translate the shaders: {} needed, {} free.", drive.message, crate::install::gb(needed), crate::install::gb(free)),
+        )
+        .with("drive", drive)
+        .with("needed", bytes(needed))
+        .with("free", bytes(free)),
+    )
 }
 
 // ---------- What this PC prepared ----------
 
-/// The list last prepared into the cache, in `launcher.json`: its id and the game it was
-/// prepared for (`shaders.rs`).
+/// The last preparation that ended well, in `launcher.json`: the list's id ("" without one) and
+/// the game it was made for (`shaders.rs`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppliedList {
     pub id: String,
     pub game: String,
-    /// Pipelines the merge added; null when the emulator did not merge it.
+    /// Pipelines the merge added; null without a list or when the emulator did not merge it.
     pub added: Option<u64>,
+    /// The store was made too. False in the records of launchers before it, which then read as
+    /// not prepared.
+    #[serde(default)]
+    pub prebuilt: bool,
 }
 
 /// Where everything is, and how to start the emulator in prepare mode.
 pub struct Ctx<'a> {
     /// `<user>\cache\CUSA11182`.
     pub cache: &'a Path,
+    /// `<user>\cache\CUSA11182.prebuilt`.
+    pub store: &'a Path,
     pub log_file: &'a Path,
     pub cancel: &'a AtomicBool,
     pub child: &'a Mutex<Option<Owned>>,
@@ -479,11 +619,33 @@ pub fn clean_import(cache: &Path) {
     }
 }
 
+fn minutes(d: Duration) -> u64 {
+    d.as_secs() / 60
+}
+
+fn incomplete() -> Msg {
+    Msg::new("backend.shaders_incomplete", "The emulator ended before every shader was translated. Retry continues where it stopped.")
+}
+
 fn run_failure(o: &RunOutcome) -> Msg {
     if o.cancelled {
         Msg::new("backend.shaders_cancelled", "Preparing the shaders was stopped.")
+    } else if o.stalled {
+        Msg::new(
+            "backend.shaders_stalled",
+            format!("Preparing the shaders made no progress for {} minutes and was stopped. Retry continues where it stopped.", minutes(PREPARE_STALL)),
+        )
+        .with("minutes", minutes(PREPARE_STALL))
     } else if o.timed_out {
-        Msg::new("backend.shaders_timeout", "Preparing the shaders took more than 10 minutes and was stopped.")
+        Msg::new(
+            "backend.shaders_timeout",
+            format!("Preparing the shaders took more than {} minutes and was stopped. Retry continues where it stopped.", minutes(PREPARE_CAP)),
+        )
+        .with("minutes", minutes(PREPARE_CAP))
+    } else if let Some(why) = &o.log.prebuild_failed {
+        Msg::new("backend.shaders_not_translated", format!("The emulator could not translate the shaders: {why}")).with("reason", why.as_str())
+    } else if o.code == Some(0) {
+        incomplete()
     } else {
         let code = o.code.map_or("none".to_string(), |c| format!("{c:#x}"));
         Msg::new("backend.shaders_emulator_exit", format!("The emulator stopped while preparing the shaders (exit code {code}).")).with("code", code)
@@ -506,39 +668,69 @@ fn fail(reason: Msg) -> Failure {
     Failure { reason, refused: false }
 }
 
-/// Unpacks `list` next to the cache and runs the emulator in prepare mode, which rebuilds the
-/// shaders and merges the pipelines. `progress` gets the overall percentage. Returns the pipelines
-/// added, none when the emulator handled the list without merging it.
-pub fn apply(ctx: &mut Ctx, list: &List, progress: &mut dyn FnMut(u32)) -> Result<Option<u64>, Failure> {
+/// Unpacks `list`, when there is one, next to the cache and runs the emulator in prepare mode,
+/// which merges the list's pipelines and translates the game's shaders into the store. A run cut
+/// short leaves the store as it was: the next one continues it. `progress` gets the overall
+/// percentage. Returns the pipelines added, none without a list or when the emulator handled it
+/// without merging it.
+pub fn apply(ctx: &mut Ctx, list: Option<&List>, progress: &mut dyn FnMut(u32)) -> Result<Option<u64>, Failure> {
     let bad = |d: &str| Failure { reason: damaged(d), refused: true };
-    if let Some(d) = &list.problem {
+    if let Some(d) = list.and_then(|l| l.problem.as_deref()) {
         return Err(bad(d));
     }
     clean_import(ctx.cache);
     progress(0);
-    let temp = temp_dir(ctx.cache);
-    if let Err(d) = unpack(&list.path, &temp) {
-        let _ = std::fs::remove_dir_all(&temp);
-        return Err(bad(&d));
+    if let Some(list) = list {
+        let temp = temp_dir(ctx.cache);
+        if let Err(d) = unpack(&list.path, &temp) {
+            let _ = std::fs::remove_dir_all(&temp);
+            return Err(bad(&d));
+        }
+        rename_patiently(&temp, &import_dir(ctx.cache)).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&temp);
+            fail(crate::error::BackendError::io_path(import_dir(ctx.cache).display(), e).msg())
+        })?;
     }
-    rename_patiently(&temp, &import_dir(ctx.cache)).map_err(|e| {
-        let _ = std::fs::remove_dir_all(&temp);
-        fail(crate::error::BackendError::io_path(import_dir(ctx.cache).display(), e).msg())
-    })?;
-    let mut shown = u32::MAX;
+    let mut shown = 0;
     let mut tell = |pct: u32| {
-        if pct != shown {
+        if pct > shown {
             shown = pct;
             progress(pct);
         }
     };
-    tell(5);
-    let outcome = run_prepare(ctx.spawn, ctx.log_file, PREPARE_TIMEOUT, ctx.child, ctx.cancel, &mut |l| tell(percent(l)));
+    tell(1);
+    let outcome = run_prepare(ctx.spawn, ctx.log_file, PREPARE_STALL, PREPARE_CAP, ctx.child, ctx.cancel, &mut |l| tell(percent(l)));
     clean_import(ctx.cache);
     let o = outcome.map_err(fail)?;
     if !o.ok() {
         return Err(fail(run_failure(&o)));
     }
+    if !store_complete(ctx.store) {
+        return Err(fail(incomplete()));
+    }
+    if let Some(p) = &o.log.prebuilt {
+        let before = o.log.prebuild.map_or(0, |(_, b)| b);
+        (ctx.log)(
+            Msg::new(
+                "log.event.shaderStorePrebuilt",
+                format!(
+                    "Shaders: {} programs translated in {:.0} s ({before} done before, {} left to the game), {} variants, {} on disk",
+                    p.programs,
+                    p.seconds,
+                    p.failed,
+                    p.variants,
+                    crate::install::gb(dir_size(ctx.store))
+                ),
+            )
+            .with("count", p.programs)
+            .with("duration", seconds(p.seconds.round() as u64))
+            .with("before", before)
+            .with("failed", p.failed)
+            .with("variants", p.variants)
+            .with("size", bytes(dir_size(ctx.store))),
+        );
+    }
+    let Some(list) = list else { return Ok(None) };
     if let Some((done, of)) = o.log.rebuilt {
         (ctx.log)(
             Msg::new("log.event.shaderPackRebuilt", format!("Shaders: {done} of {of} shaders rebuilt from the game files"))
@@ -576,7 +768,16 @@ pub fn apply(ctx: &mut Ctx, list: &List, progress: &mut dyn FnMut(u32)) -> Resul
             );
             Ok(None)
         }
-        (None, None) => Err(fail(Msg::new("backend.shaders_not_seen", "The emulator did not find the shader list."))),
+        // The store is made: a list the emulator did not take is no reason to do it again.
+        (None, None) => {
+            let why = Msg::new("backend.shaders_not_seen", "The emulator did not find the shader list.");
+            (ctx.log)(
+                Msg::new("log.event.shaderPackNotImported", format!("Shaders: list {} not merged: {}", list.id, why.message))
+                    .with("id", list.id.as_str())
+                    .with("reason", why),
+            );
+            Ok(None)
+        }
     }
 }
 
@@ -746,17 +947,138 @@ mod tests {
         let l = read_log(LOG);
         assert_eq!((l.import, l.rebuilt, l.imported, l.prepared), (Some((28, 85)), Some((948, 1524)), None, false));
         assert_eq!(l.not_rebuilt, vec![(576, "its meta was saved before the vertex inputs' V#s were kept".to_string())]);
-        assert_eq!(percent(&l), 5 + 5 + 29);
+        assert_eq!((l.index, percent(&l)), (Some((3, 9)), 1 + 3 + 2 + 4));
         let done = format!("{LOG}[Render] <Info> (shadPS4:Main) vk_pipeline_serialization.cpp:723 ImportShaderPack: Shader pack imported: 53 pipelines added, 0 already present, 0 skipped\n[Render] <Info> (shadPS4:Main) vk_pipeline_cache.cpp:344 PipelineCache: Shaders prepared\n");
         let d = read_log(&done);
         assert_eq!((d.imported, d.prepared, d.not_imported.as_deref()), (Some((53, 0, 0)), true, None));
-        assert_eq!(percent(&d), 99);
+        assert_eq!(percent(&d), 1 + 3 + 8 + 4);
         let no = read_log("[Render] <Warning> (shadPS4:Main) a.cpp:713 ImportShaderPack: Shader pack not imported: it was made by another version of the emulator\nx Shaders prepared\n");
-        assert_eq!((no.not_imported.as_deref(), no.prepared, percent(&no)), (Some("it was made by another version of the emulator"), true, 99));
-        assert_eq!(percent(&read_log("")), 5);
-        assert_eq!(percent(&read_log("x Preloading pipelines 50/100\n")), 7);
+        assert_eq!((no.not_imported.as_deref(), no.prepared, percent(&no)), (Some("it was made by another version of the emulator"), true, 1 + 3 + 8));
+        assert_eq!(percent(&read_log("")), 1);
+        assert_eq!(percent(&read_log("x Preloading pipelines 50/100\n")), 2);
         assert!(read_log("x Unhandled Exception code 0xc0000005\n").crashed);
         assert_eq!(read_log("x 1 shader cannot be rebuilt: the game's files were not read\n").not_rebuilt, vec![(1, "the game's files were not read".to_string())]);
+    }
+
+    // As `PrebuildShaders` (vk_shader_prebuild.cpp) and the store (prebuilt_shader_store.cpp) log.
+    const PREBUILD: &str = "\
+[Render] <Info> (shadPS4:Main) vk_pipeline_serialization.cpp:2497 WarmUp: Shader cache format 9.10.7
+[Render] <Info> () vk_shader_prebuild.cpp:2107 operator(): Indexing game shaders 1412/7061
+[Render] <Info> () vk_shader_prebuild.cpp:2107 operator(): Indexing game shaders 7061/7061
+[Render] <Info> (shadPS4:Main) vk_shader_prebuild.cpp:2138 PrebuildShaders: Prebuilding the shaders of 43118 programs (12000 done before) on 24 threads
+[Render] <Warning> (shadPS4:Prebuild) vk_shader_prebuild.cpp:2187 operator(): Prebuilt shaders: program 0x6f76839970dc08ee not prebuilt: no export stage feeds it
+[Render] <Info> (shadPS4:Prebuild) vk_shader_prebuild.cpp:2196 operator(): Prebuilding shaders 15559/31118: 70211 variants
+";
+
+    #[test]
+    fn prebuild_logs() {
+        let l = read_log(PREBUILD);
+        assert_eq!((l.index, l.prebuild, l.prebuilding, l.prebuilt.clone(), l.prebuild_failed.clone()), (Some((7061, 7061)), Some((43118, 12000)), Some((15559, 31118)), None, None));
+        assert_eq!(percent(&l), 1 + 3 + 8 + 12 + 37);
+        // Without a list or a cache: the index first, then the translation.
+        assert_eq!(percent(&read_log("x Indexing game shaders 3531/7061\n")), 1 + 3 + 6);
+        let done = format!(
+            "{PREBUILD}[Render] <Warning> (shadPS4:Main) vk_shader_prebuild.cpp:2211 PrebuildShaders: Prebuilt shaders: 212 programs not prebuilt: no export stage feeds it
+[Render] <Info> (shadPS4:Main) vk_shader_prebuild.cpp:2216 PrebuildShaders: Prebuilt shaders: 31118 programs in 109.6 s, 212 of them not prebuilt; 140422 variants now (61020 fs, 70011 vs, 9050 cs, 341 es, 0 gs; 197301 stored in all), 1712.4 MiB on disk, peak memory 3120 MiB
+[Render] <Info> (shadPS4:Main) vk_shader_prebuild.cpp:2227 PrebuildShaders: Prebuilt shaders: 1501.2 s of work, at most 2.31 s for program 0x1234
+[Render] <Info> (shadPS4:Main) vk_pipeline_cache.cpp:360 PipelineCache: Shaders prepared
+"
+        );
+        let d = read_log(&done);
+        assert_eq!(d.prebuilt, Some(Prebuilt { programs: 31118, seconds: 109.6, failed: 212, variants: 140422 }));
+        assert_eq!((d.prebuild_failed.clone(), d.prepared, percent(&d)), (None, true, 99));
+        let outcome = |log: PrepareLog| RunOutcome { code: Some(0), timed_out: false, stalled: false, cancelled: false, log, took: Duration::ZERO };
+        assert!(outcome(d.clone()).ok());
+        // "Shaders prepared" is logged when the translation gave up too.
+        for (line, why) in [
+            ("Prebuilt shaders: the game's files were not read", "the game's files were not read"),
+            ("Prebuilt shaders: C:\\u\\cache\\CUSA11182.prebuilt\\data.0.bin cannot be written", "C:\\u\\cache\\CUSA11182.prebuilt\\data.0.bin cannot be written"),
+            ("Prebuilt shaders: the index cannot be written: Access is denied.", "the index cannot be written: Access is denied."),
+        ] {
+            let l = read_log(&format!("[Render] <Error> (shadPS4:Main) x.cpp:1 f: {line}\nx Shaders prepared\n"));
+            assert_eq!(l.prebuild_failed.as_deref(), Some(why));
+            let o = outcome(l);
+            assert!(!o.ok());
+            assert_eq!(run_failure(&o).key, "backend.shaders_not_translated");
+        }
+        let gave_up = outcome(read_log(&format!("{done}x Prebuilt shaders: the index cannot be written\n")));
+        assert!(!gave_up.ok());
+        let silent = outcome(read_log("x Shaders prepared\n"));
+        assert!(!silent.ok());
+        assert_eq!(run_failure(&silent).key, "backend.shaders_incomplete");
+        let stalled = RunOutcome { stalled: true, code: None, ..outcome(d) };
+        assert_eq!((stalled.ok(), run_failure(&stalled).key), (false, "backend.shaders_stalled"));
+    }
+
+    #[test]
+    fn the_store_is_whole_only_with_its_flag() {
+        let dir = temp("store");
+        let store = store_dir(&dir.join("CUSA11182"));
+        assert_eq!(store, dir.join("CUSA11182.prebuilt"));
+        assert!(!store_complete(&store));
+        assert_eq!(dir_size(&store), 0);
+        std::fs::create_dir_all(&store).unwrap();
+        let index = |complete: u32| {
+            let mut v = STORE_MAGIC.to_vec();
+            v.extend_from_slice(&7u64.to_le_bytes());
+            v.extend_from_slice(&complete.to_le_bytes());
+            v.extend_from_slice(&[0u8; 20]);
+            v
+        };
+        std::fs::write(store.join("index.bin"), index(0)).unwrap();
+        assert!(!store_complete(&store));
+        std::fs::write(store.join("index.bin"), index(1)).unwrap();
+        assert!(store_complete(&store));
+        std::fs::write(store.join("data.0.bin"), vec![0u8; 1000]).unwrap();
+        assert_eq!(dir_size(&store), 1040);
+        std::fs::write(store.join("index.bin"), b"FZHPBS0").unwrap();
+        assert!(!store_complete(&store));
+
+        let none = space_problem(&store, Some(STORE_SPACE));
+        assert_eq!(none, None);
+        assert_eq!(space_problem(&store, None), None);
+        let short = space_problem(&store, Some(1 << 30)).unwrap();
+        assert_eq!(short.key, "backend.shaders_no_space");
+        // What the store holds already counts.
+        assert_eq!(space_problem(&store, Some(STORE_SPACE - 1007)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_record_reads_without_the_store() {
+        let old: AppliedList = serde_json::from_str(r#"{"id":"6e5d1c1a9db2651b","game":"g","added":53}"#).unwrap();
+        assert_eq!(old, AppliedList { id: "6e5d1c1a9db2651b".into(), game: "g".into(), added: Some(53), prebuilt: false });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_run_whose_log_stops_growing_is_stopped() {
+        let dir = temp("stall");
+        let log_file = dir.join("shad_log.txt");
+        let (cancel, slot) = (AtomicBool::new(false), Mutex::new(None));
+        let mut spawn = || -> Result<Child, Msg> {
+            std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().map_err(|e| Msg::raw(e.to_string()))
+        };
+        let writer = {
+            let log_file = log_file.clone();
+            std::thread::spawn(move || {
+                for i in 0..6 {
+                    std::fs::write(&log_file, format!("x Indexing game shaders {i}/9\n").repeat(i + 1)).unwrap();
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            })
+        };
+        let started = Instant::now();
+        let o = run_prepare(&mut spawn, &log_file, Duration::from_millis(800), Duration::from_secs(20), &slot, &cancel, &mut |_| {}).unwrap();
+        writer.join().unwrap();
+        // Alive while the log grew (1.2 s), stopped 0.8 s after.
+        assert!(o.stalled && !o.timed_out && !o.cancelled && o.code.is_none(), "{o:?}");
+        assert!(started.elapsed() >= Duration::from_millis(1500) && started.elapsed() < Duration::from_secs(10));
+        assert_eq!(o.log.index, Some((5, 9)));
+        assert!(slot.lock().unwrap().is_none());
+        let o = run_prepare(&mut spawn, &log_file, Duration::from_secs(20), Duration::from_millis(500), &slot, &cancel, &mut |_| {}).unwrap();
+        assert!(o.timed_out && !o.stalled, "{o:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]
@@ -793,15 +1115,19 @@ mod tests {
             Err(Msg::raw("no"))
         };
         let say = |_: Msg| {};
-        let mut ctx = Ctx { cache: &cache, log_file: &dir.join("log.txt"), cancel: &cancel, child: &child, spawn: &mut spawn, log: &say };
+        let store = store_dir(&cache);
+        let mut ctx = Ctx { cache: &cache, store: &store, log_file: &dir.join("log.txt"), cancel: &cancel, child: &child, spawn: &mut spawn, log: &say };
         let path = dir.join("bad.fzhpack");
         std::fs::write(&path, b"junk").unwrap();
         let list = open_list(&path).unwrap();
-        let f = apply(&mut ctx, &list, &mut |_| {}).unwrap_err();
+        let f = apply(&mut ctx, Some(&list), &mut |_| {}).unwrap_err();
         assert!(f.refused && f.reason.key == "backend.shaders_bad_pack", "{f:?}");
         let good = dir.join("good.fzhpack");
         std::fs::write(&good, zlib(&raw_pack(&[(b"profile.bin", b""), (b"0x01.key", KEY)], true))).unwrap();
-        let f = apply(&mut ctx, &open_list(&good).unwrap(), &mut |_| {}).unwrap_err();
+        let f = apply(&mut ctx, open_list(&good).as_ref(), &mut |_| {}).unwrap_err();
+        assert!(!f.refused && f.reason.message == "no", "{f:?}");
+        // Without a list the emulator runs all the same, for the store.
+        let f = apply(&mut ctx, None, &mut |_| {}).unwrap_err();
         assert!(!f.refused && f.reason.message == "no", "{f:?}");
         drop(ctx);
         assert!(started);

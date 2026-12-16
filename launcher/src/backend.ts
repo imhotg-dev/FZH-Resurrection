@@ -196,6 +196,7 @@ export const CONTROLLER_BUTTONS = ["cross", "square", "circle", "triangle", "opt
 
 export type ShaderCacheStatus = "ready" | "empty" | "warming";
 
+/** The shader cache and the warm-up, a tool for making a release that the UI does not offer: it only keeps PLAY off while one runs. */
 export interface ShaderCacheState {
   status: ShaderCacheStatus;
   /** The round being played while warming, else 0. */
@@ -208,14 +209,14 @@ export interface ShaderCacheState {
   roundSeconds: number;
 }
 
-export type ShaderPackStatus = "pending" | "downloading" | "preparing" | "ready" | "unavailable" | "failed";
+export type ShaderPackStatus = "pending" | "downloading" | "preparing" | "ready" | "failed";
 
-/** The shader list bundled with the launcher, merged with the shared list from the server: prepared into the cache from the player's game files before PLAY. `downloading`: a newer shared list is being fetched. */
+/** The "prepare shaders" step before PLAY: every shader of the game translated from the player's game files, and the shader list (bundled with the launcher, merged with the shared list from the server), when there is one, merged into the cache. `ready`: both done for this game. `pending` with `blocksPlay` false: the game is not prepared yet. `downloading`: a newer shared list is being fetched. */
 export interface ShaderPackState {
   status: ShaderPackStatus;
   /** 0–100 while preparing. */
   percent: number;
-  /** The pipelines the list names; null when this launcher has no list. */
+  /** The pipelines the list names; null when this launcher has no usable list. */
   pipelines: number | null;
   /** Pipelines the preparation for this game added; null when not prepared yet or not merged. */
   added: number | null;
@@ -223,6 +224,8 @@ export interface ShaderPackState {
   reason: Msg | null;
   /** PLAY answers `shaders_pending` while this is true. */
   blocksPlay: boolean;
+  /** Bytes of the translated shaders on disk. */
+  storeBytes: number;
 }
 
 export interface Session {
@@ -471,9 +474,8 @@ export interface Backend {
   getControllerCheck(): Promise<ControllerCheck>;
 
   getShaderCache(): Promise<ShaderCacheState>;
-  startShaderWarmup(): Promise<ShaderCacheState>;
-  cancelShaderWarmup(): Promise<ShaderCacheState>;
-  clearShaderCache(): Promise<ShaderCacheState>;
+  /** Removes the shader cache and the translated shaders, then starts preparing them again; pending when it cannot start now. */
+  regenerateShaders(): Promise<ShaderPackState>;
   getShaderPack(): Promise<ShaderPackState>;
   /** Starts preparing the shaders now (PLAY while the list is pending, or Retry); progress comes as `shader-pack`. */
   prepareShaders(): Promise<ShaderPackState>;

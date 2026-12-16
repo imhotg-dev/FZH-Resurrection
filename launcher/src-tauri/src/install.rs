@@ -360,7 +360,7 @@ fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
 }
 
-fn drive(p: &Path) -> Msg {
+pub(crate) fn drive(p: &Path) -> Msg {
     match p.components().next() {
         Some(Component::Prefix(pre)) => Msg::raw(pre.as_os_str().to_string_lossy().into_owned()),
         _ => Msg::new("install.thisDrive", "this drive"),

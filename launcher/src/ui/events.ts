@@ -28,9 +28,8 @@ import { picturePng } from "./avatar";
 import { esc, fmt, gb } from "./components";
 import { I } from "./icons";
 import { GRIP, M, MENU, type ScreenId, type SettingKey } from "./meta";
-import { MODAL, ask, closeModal, confirmIt, modalEl, render, root, toast } from "./overlay";
+import { MODAL, ask, closeModal, confirmIt, modalEl, refresh, render, root, toast } from "./overlay";
 import {
-  CACHE,
   CHECK,
   DP,
   F,
@@ -38,6 +37,7 @@ import {
   REC,
   S,
   SAVED,
+  SP,
   UPD,
   app,
   applyFiles,
@@ -45,6 +45,7 @@ import {
   dirtyP,
   dirtyS,
   setSetting,
+  shadersBusy,
   srvName,
 } from "./state";
 import { wizard, wzAct, wzTyped } from "./wizard";
@@ -270,30 +271,16 @@ async function onClick(e: MouseEvent): Promise<void> {
     if (!c) return;
     Object.assign(CHECK, c);
     toast(t("toast.checkRefreshed"));
-  } else if ((b = q("[data-cache]"))) {
+  } else if ((b = q("[data-regenerate]"))) {
     if (b.disabled) return;
-    if (b.dataset.cache === "warm") {
-      const c = await attempt(() => backend.startShaderWarmup());
-      if (!c) return;
-      Object.assign(CACHE, c);
-      toast(t("toast.warmupStarted"));
-    } else if (b.dataset.cache === "cancel") {
-      confirmIt(th("dialog.cancelWarmup.title"), th("dialog.cancelWarmup.body"), th("dialog.cancelWarmup.confirm"), async () => {
-        const c = await attempt(() => backend.cancelShaderWarmup());
-        if (!c) return;
-        Object.assign(CACHE, c);
-        toast(t("toast.warmupCancelled"));
-      });
-      return;
-    } else {
-      confirmIt(th("dialog.clearCache.title"), th("dialog.clearCache.body"), th("dialog.clearCache.confirm"), async () => {
-        const c = await attempt(() => backend.clearShaderCache());
-        if (!c) return;
-        Object.assign(CACHE, c);
-        toast(t("toast.cacheCleared"));
-      });
-      return;
-    }
+    confirmIt(th("dialog.regenerate.title"), th("dialog.regenerate.body"), th("dialog.regenerate.confirm"), async () => {
+      const s = await attempt(() => backend.regenerateShaders());
+      if (!s) return;
+      Object.assign(SP, s);
+      refresh();
+      toast(t(shadersBusy() ? "toast.shadersStarted" : "toast.cacheCleared"));
+    });
+    return;
   } else if ((b = q("[data-login]"))) {
     const id = DP.id.trim();
     if (!id) {

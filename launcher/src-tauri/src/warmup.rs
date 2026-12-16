@@ -58,12 +58,12 @@ pub struct ShaderCacheState {
     round_seconds: u64,
 }
 
-/// Whether the cache holds compiled shaders. profile.bin alone does not count: the emulator writes
-/// it as soon as it opens the cache, before any shader is compiled.
+/// Whether the cache holds compiled shaders, or the store translated ones (even partly).
+/// profile.bin alone does not count: the emulator writes it as soon as it opens the cache, before
+/// any shader is compiled.
 pub fn cache_has_files(layout: &Layout) -> bool {
-    std::fs::read_dir(layout.shader_cache())
-        .map(|d| d.flatten().any(|e| e.file_name() != crate::shaderpack::PROFILE))
-        .unwrap_or(false)
+    let any = |dir: std::path::PathBuf| std::fs::read_dir(dir).map(|mut d| d.any(|e| e.is_ok_and(|e| e.file_name() != crate::shaderpack::PROFILE))).unwrap_or(false);
+    any(layout.shader_cache()) || any(layout.shader_store())
 }
 
 pub fn round_seconds(layout: &Layout) -> Option<u64> {
@@ -325,6 +325,11 @@ mod tests {
         std::fs::write(layout.shader_cache().join(crate::shaderpack::PROFILE), b"p").unwrap();
         assert!(!cache_has_files(&layout));
         std::fs::write(layout.shader_cache().join("0x01.key"), b"k").unwrap();
+        assert!(cache_has_files(&layout));
+        std::fs::remove_file(layout.shader_cache().join("0x01.key")).unwrap();
+        std::fs::create_dir_all(layout.shader_store()).unwrap();
+        assert!(!cache_has_files(&layout));
+        std::fs::write(layout.shader_store().join("data.0.bin"), b"d").unwrap();
         assert!(cache_has_files(&layout));
         let _ = std::fs::remove_dir_all(&data);
     }

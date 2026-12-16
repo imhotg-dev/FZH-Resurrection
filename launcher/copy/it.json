@@ -102,8 +102,8 @@
         "downloading": "Download dell'elenco condiviso degli shader",
         "downloadNote": "Altri giocatori hanno trovato shader che questo PC non ha ancora. L'elenco viene verificato, poi gli shader vengono creati dai file del tuo gioco.",
         "failed": "Preparazione degli shader non riuscita",
-        "busyNote": "Vengono creati dai file del tuo gioco in molto meno di un minuto. Sul monitor può aprirsi per qualche secondo una finestra del gioco.",
-        "pendingNote": { "one": "1 shader viene creato dai file del tuo gioco, in molto meno di un minuto. Riduce gli scatti nelle prime partite.", "other": "{count} shader vengono creati dai file del tuo gioco, in molto meno di un minuto. Riduce gli scatti nelle prime partite." },
+        "busyNote": "Tutti gli shader del gioco vengono tradotti dai file del tuo gioco. Servono alcuni minuti, la prima volta e dopo un aggiornamento del launcher. Sul monitor può aprirsi una finestra del gioco.",
+        "pendingNote": "Tutti gli shader del gioco vengono tradotti dai file del tuo gioco prima di giocare, così le partite non scattano. Servono alcuni minuti.",
         "prepareBtn": "Prepara"
       },
       "firewallNote": "Al primo avvio Windows potrebbe chiedere se l'emulatore può usare la rete. Scegli Consenti (almeno sulle reti private) perché i tuoi amici possano connettersi.",
@@ -432,35 +432,23 @@
   "cache": {
     "title": "Cache degli shader",
     "pack": {
-      "applied": { "one": "1 shader pronto", "other": "{count} shader pronti" },
-      "pending": { "one": "1 shader da preparare", "other": "{count} shader da preparare" },
       "busy": "Preparazione in corso · {percent}%",
       "downloading": "Download dell'elenco condiviso",
       "failed": "Preparazione degli shader non riuscita: {reason}",
-      "unavailable": "Questa versione del launcher non prepara shader in anticipo",
       "retryBtn": "Riprova",
-      "note": "Generati dai file del gioco in meno di un minuto. Gli shader non ancora coperti dall'elenco si compilano in sottofondo durante le partite.",
+      "note": "Tradotti una volta dai file del tuo gioco: alcuni minuti la prima volta e dopo un aggiornamento del launcher. Servono circa 3 GB di spazio su disco.",
       "sharedNote": "I giocatori che hanno effettuato l'accesso contribuiscono con gli shader usati dal gioco, così l'elenco condiviso migliora per tutti."
     },
-    "warmupTitle": "Preriscaldamento (facoltativo)",
-    "ready": "Pronta", "empty": "Vuota",
-    "warming": "Preriscaldamento · round {round} di {rounds}",
-    "warmingNote": "Il gioco si apre in una finestra sul monitor e gioca da solo una partita TRAINING, circa {minutes} minuti a round. Tieni spento il visore e non toccare il PC finché non finisce.",
-    "generalNote": "Compila ulteriori shader giocando partite TRAINING da solo sul monitor.{total} Tieni spento il visore e non toccare il PC.",
-    "totalTime": " Ogni round dura circa {round} minuti ({min}–{max} in tutto). Si ferma dopo due round tranquilli di fila.",
-    "warmUpBtn": "Preriscalda", "cancelBtn": "Annulla preriscaldamento", "clearBtn": "Svuota"
-  },
-
-  "warmupBlocker": {
-    "scriptMissing": "Manca un file necessario. Reinstalla il launcher.",
-    "gameRunning": "Chiudi prima il gioco.",
-    "noFolder": "Scegli la cartella del gioco nella schermata Gioco.",
-    "installing": "Aspetta che l'installazione finisca.",
-    "needsInstall": "Installa prima il gioco (schermata Gioco).",
-    "preparing": "Aspetta che la preparazione dei file finisca.",
-    "shaders": "Aspetta che gli shader siano pronti.",
-    "notSignedIn": "Accedi prima (schermata Profilo). Il preriscaldamento gioca online.",
-    "serverOffline": "Il server non risponde al momento. Riprova più tardi."
+    "store": {
+      "ready": "Tutti gli shader del gioco tradotti dai tuoi file · {size} su disco",
+      "pending": "Gli shader del gioco non sono ancora tradotti"
+    },
+    "list": {
+      "pending": { "one": "Elenco di shader: 1 pipeline da aggiungere", "other": "Elenco di shader: {count} pipeline da aggiungere" },
+      "merged": { "one": "Elenco di shader: 1 pipeline aggiunta", "other": "Elenco di shader: {count} pipeline aggiunte" },
+      "notMerged": "Elenco di shader: non usato da questa versione dell'emulatore"
+    },
+    "regenerateBtn": "Rigenera"
   },
 
   "install": {
@@ -608,6 +596,11 @@
       "shaderListSent": { "one": "Shader: inviata 1 nuova voce all'elenco condiviso ({size})", "other": "Shader: inviate {count} nuove voci all'elenco condiviso ({size})" },
       "shaderListRefused": "Shader: il server ha rifiutato le voci per l'elenco condiviso: {reason}",
       "shaderListNotSent": "Shader: voci per l'elenco condiviso non inviate: {reason}",
+      "shaderStoreStarted": "Shader: traduzione degli shader del gioco dai file del gioco",
+      "shaderStorePrebuilt": "Shader: {count} programmi tradotti in {duration} ({before} già fatti, {failed} lasciati al gioco), {size} su disco",
+      "shaderListDamaged": "Shader: l'elenco di shader di questo launcher è danneggiato e viene escluso: {reason}",
+      "shaderListDropped": "Shader: l'elenco condiviso salvato era di un altro formato di cache ed è stato eliminato (ora {format})",
+      "shaderPackNotStarted": "Shader: non preparati ora: {reason}",
       "pakRestoreFailed": "Preriscaldamento: impossibile ripristinare il mod pak ({reason}). Il prossimo avvio lo ricostruisce."
     }
   },
@@ -723,15 +716,10 @@
       "body": "{name} esce dalla tua lista. Per riaggiungerlo dovrai inviare una nuova richiesta.",
       "confirm": "Rimuovi"
     },
-    "cancelWarmup": {
-      "title": "Annullare il preriscaldamento?",
-      "body": "La finestra di gioco si chiude. Gli shader compilati finora restano nella cache.",
-      "confirm": "Annulla preriscaldamento"
-    },
-    "clearCache": {
-      "title": "Svuotare la cache degli shader?",
-      "body": "Tutti gli shader nella cache vengono rimossi. L'elenco viene preparato di nuovo alla prossima partita; nel frattempo alcuni oggetti possono comparire in ritardo.",
-      "confirm": "Svuota"
+    "regenerate": {
+      "title": "Rigenerare gli shader?",
+      "body": "Gli shader vengono rimossi e tradotti di nuovo dai file del tuo gioco. Servono circa due minuti e nel frattempo GIOCA non è disponibile.",
+      "confirm": "Rigenera"
     },
     "saveReportPicker": "Salva segnalazione"
   },
@@ -783,10 +771,7 @@
     "imageRemoved": "Immagine rimossa — salva per confermare",
     "imageTooLarge": "Questa immagine supera i 256 KB anche a 256×256. Scegline una più semplice.",
     "imageUnreadable": "Impossibile leggere questa immagine. Scegli un PNG o un JPEG.",
-    "warmupStarted": "Preriscaldamento avviato — il gioco gioca da solo in una finestra",
-    "warmupCancelled": "Preriscaldamento annullato",
     "cacheCleared": "Cache svuotata",
-    "warmupEnded": "Preriscaldamento completato — controlla il log nella schermata Gioco",
     "shadersStarted": "Preparazione degli shader dai file del tuo gioco",
     "shadersReady": "Shader pronti. Premi GIOCA.",
     "shadersFailed": "Preparazione degli shader non riuscita: {reason}",
@@ -846,7 +831,11 @@
     "shaders_running": "Gli shader sono in preparazione. Aspetta che finisca.",
     "shaders_game": "Chiudi prima il gioco.",
     "shaders_not_ready": "Prima prepara il gioco nella schermata Gioco.",
-    "shaders_timeout": "La preparazione degli shader ha superato i 10 minuti ed è stata fermata.",
+    "shaders_timeout": "La preparazione degli shader ha superato i {minutes} minuti ed è stata fermata. Riprova continua da dove si era fermata.",
+    "shaders_stalled": "La preparazione degli shader non è andata avanti per {minutes} minuti ed è stata fermata. Riprova continua da dove si era fermata.",
+    "shaders_not_translated": "L'emulatore non è riuscito a tradurre gli shader: {reason}",
+    "shaders_incomplete": "L'emulatore si è chiuso prima di tradurre tutti gli shader. Riprova continua da dove si era fermato.",
+    "shaders_no_space": "Spazio insufficiente su {drive} per tradurre gli shader: servono {needed}, {free} liberi. Libera spazio, poi premi Riprova.",
     "shaders_cancelled": "La preparazione degli shader è stata fermata.",
     "shaders_emulator_exit": "L'emulatore si è fermato durante la preparazione degli shader (codice di uscita {code}).",
     "shaders_emulator_start": "L'emulatore non è partito: {detail}",

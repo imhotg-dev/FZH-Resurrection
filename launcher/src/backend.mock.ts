@@ -180,23 +180,43 @@ export function createMockBackend(hooks: MockHooks): Backend {
   const remembered = new Map<string, Session>();
   let hosting: HostingState = { running: false, services: { network: false, progression: false, relay: false } };
   const cache: ShaderCacheState = { status: "ready", round: 0, rounds: 8, minRounds: 2, roundSeconds: 345 };
-  /** The launcher ships a list of 962 pipelines; preparing it from the game files takes about 6 s. */
+  /** The launcher ships a list of 962 pipelines; translating the game's shaders from the game files takes about 12 s here (two minutes for real). */
   const listId = "6e5d1c1a9db2651b";
-  const pack: ShaderPackState = { status: "pending", percent: 0, pipelines: 962, added: null, reason: null, blocksPlay: true };
+  const pack: ShaderPackState = { status: "pending", percent: 0, pipelines: 962, added: null, reason: null, blocksPlay: true, storeBytes: 0 };
   const shadersBusy = () => pack.status === "preparing";
+  /** `?shaders=fail` in the mock's address: the first attempt fails; `?shaders=space`: refused for disk space, PLAY no longer held. */
+  const shaderMode = new URLSearchParams(window.location.search).get("shaders");
+  let shaderTries = 0;
   const emitPack = () => emit("shader-pack", clone(pack));
   const applyShaders = async () => {
     if (pack.status !== "pending" && pack.status !== "failed") return;
     Object.assign(pack, { status: "preparing", percent: 0, reason: null, blocksPlay: true });
+    shaderTries++;
+    if (shaderMode === "space") {
+      const reason = { key: "backend.shaders_no_space", message: "Not enough free space on C: to translate the shaders", params: { drive: "C:", needed: { bytes: 3 * 2 ** 30 }, free: { bytes: 2 ** 30 } } };
+      log("log.event.shaderPackFailed", "Shaders: preparation failed", { reason });
+      Object.assign(pack, { status: "failed", percent: 0, reason, blocksPlay: false });
+      emitPack();
+      return;
+    }
     log("log.event.shaderPackStarted", `Shaders: preparing 962 pipelines from the game files (list ${listId})`, { count: 962, id: listId });
-    for (let p = 0; p < 100; p += 4) {
+    for (let p = 1; p < 100; p += 2) {
+      if (shaderMode === "fail" && shaderTries === 1 && p > 40) {
+        const reason = { key: "backend.shaders_stalled", message: "Preparing the shaders made no progress for 5 minutes and was stopped.", params: { minutes: 5 } };
+        log("log.event.shaderPackFailed", "Shaders: preparation failed", { reason });
+        Object.assign(pack, { status: "failed", percent: 0, reason, blocksPlay: true });
+        emitPack();
+        return;
+      }
       pack.percent = p;
       emitPack();
       await wait(240);
     }
+    const storeBytes = Math.round(1712.4 * 2 ** 20);
+    log("log.event.shaderStorePrebuilt", "Shaders: 43118 programs translated", { count: 43118, duration: { seconds: 110 }, before: 0, failed: 212, variants: 140422, size: { bytes: storeBytes } });
     log("log.event.shaderPackRebuilt", "Shaders: 1524 of 1524 shaders rebuilt from the game files", { count: 1524, total: 1524 });
     log("log.event.shaderPackImported", `Shaders: list ${listId} merged`, { id: listId, added: 962, present: 0, skipped: 0, duration: { seconds: 6 } });
-    Object.assign(pack, { status: "ready", percent: 100, added: 962, reason: null, blocksPlay: false });
+    Object.assign(pack, { status: "ready", percent: 100, added: 962, reason: null, blocksPlay: false, storeBytes });
     emitPack();
   };
   window.setTimeout(() => void (files.prepared ? applyShaders() : undefined), 10000);
@@ -502,44 +522,16 @@ export function createMockBackend(hooks: MockHooks): Backend {
     async getShaderCache() {
       return { ...cache };
     },
-    async startShaderWarmup() {
-      if (cache.status === "warming") throw err("busy", "backend.warmup_already", "The warm-up is already running");
-      if (running) throw err("game_running", "backend.warmup_game", "Close the game first: the warm-up starts the game by itself.");
-      requireSession();
-      if (inUse()) throw accountInUse();
-      cache.status = "warming";
-      cache.round = 1;
-      const tick = () => {
-        if (cache.status !== "warming") return;
-        if (cache.round >= cache.rounds) {
-          cache.status = "ready";
-          cache.round = 0;
-          emit("cache-progress", { ...cache });
-          return;
-        }
-        cache.round++;
-        emit("cache-progress", { ...cache });
-        window.setTimeout(tick, 500);
-      };
-      window.setTimeout(tick, 500);
-      return { ...cache };
-    },
-    async cancelShaderWarmup() {
-      if (cache.status === "warming") {
-        cache.status = cache.round > 1 ? "ready" : "empty";
-        cache.round = 0;
-        log("log.event.warmupCancelled", `Warm-up: cancelled after ${cache.round - 1} complete rounds`, { count: cache.round - 1 });
-      }
-      return { ...cache };
-    },
-    async clearShaderCache() {
+    async regenerateShaders() {
       if (cache.status === "warming") throw err("busy", "backend.warmup_running", "The shader cache warm-up is running.");
       if (shadersBusy()) throw err("busy", "backend.shaders_running", "The launcher is preparing the shaders: wait until it ends.");
+      if (running) throw err("game_running", "backend.game_running_cache", "Close the game first: it uses the shader cache while it runs.");
       cache.status = "empty";
-      cache.round = 0;
-      Object.assign(pack, { status: "pending", added: null, blocksPlay: true });
+      Object.assign(pack, { status: "pending", percent: 0, added: null, reason: null, blocksPlay: files.prepared, storeBytes: 0 });
+      log("log.event.cacheCleared", "Launcher: shader cache cleared");
+      if (files.prepared) void applyShaders();
       emitPack();
-      return { ...cache };
+      return clone(pack);
     },
 
     async getShaderPack() {
