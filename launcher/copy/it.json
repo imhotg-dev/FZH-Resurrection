@@ -139,15 +139,15 @@
     },
     "gamepad": {
       "title": "Controller",
-      "subtitle": "Scegli il controller e regola l'impugnatura del fucile.",
-      "aim": "Aim controller",
-      "aimNote": "Il fucile VR.",
-      "pad": "DualShock 4",
-      "padNote": "Gamepad classico.",
-      "inUse": "In uso",
-      "calibration": "Calibrazione · Aim controller",
+      "subtitle": "Configura qui i tuoi controller: la posizione del fucile nella mano e la funzione di ogni tasto.",
+      "calibration": "Calibrazione dell'impugnatura",
       "reset": "Reimposta",
-      "calibrationNote": "Riguarda solo l'Aim controller."
+      "bindings": "Mappa dei tasti",
+      "bindingsNote": "Quale tasto dei tuoi controller preme ciascun pulsante PlayStation del gioco. Vale dal prossimo avvio.",
+      "bindingsReset": "Ripristina predefiniti",
+      "duplicate": "Due pulsanti del gioco usano lo stesso tasto: premendolo partono entrambi.",
+      "unbound": "Un pulsante del gioco impostato su Nessuno non si può premere in partita.",
+      "viewReset": "Le due levette premute insieme ricentrano la visuale."
     },
     "advanced": {
       "title": "Avanzate",
@@ -197,6 +197,9 @@
       "compatibility": "Compatibilità",
       "compatibilityNote": "Funziona con Firewall Zero Hour per PS4: versione europea CUSA11182, aggiornamento 1.83. {app} è un progetto della comunità, non affiliato né approvato dallo sviluppatore o dall'editore del gioco. Serve la tua copia.",
       "help": "Assistenza",
+      "discordRow": "Server Discord",
+      "discordNote": "Aiuto per la configurazione e compagni di squadra.",
+      "discordBtn": "Unisciti",
       "reportRow": "Segnala un problema",
       "reportNote": "Raccoglie i log in un unico file da inviare per la diagnosi.",
       "reportBtn": "Segnala",
@@ -288,6 +291,7 @@
     "srvOfficialOnline": "Server della community · Online",
     "srvOfficialPlayers": "Server della community · Online · {count} giocatori",
     "srvOfficialOffline": "Server della community · Offline",
+    "playersOnline": { "one": "1 giocatore online", "other": "{count} giocatori online" },
     "play": "GIOCA",
     "stop": "STOP"
   },
@@ -303,6 +307,18 @@
     "gripPitch": { "label": "Inclinazione: su", "note": "Inclina la canna verso l'alto. Con valori negativi verso il basso." },
     "gripYaw": { "label": "Inclinazione: destra", "note": "Gira la canna verso destra. Con valori negativi verso sinistra." },
     "gripRoll": { "label": "Inclinazione: rollio", "note": "Ruota il fucile in senso orario. Con valori negativi in senso antiorario." },
+    "bindCross": { "label": "✕ Croce", "note": "Interagisci. Conferma nei menu." },
+    "bindCircle": { "label": "○ Cerchio", "note": "Accovacciati. Annulla nei menu, esci dalla telecamera da spettatore." },
+    "bindSquare": { "label": "□ Quadrato", "note": "Ricarica." },
+    "bindTriangle": { "label": "△ Triangolo", "note": "Cambia arma." },
+    "bindL1": { "label": "L1", "note": "Equipaggiamento primario." },
+    "bindR1": { "label": "R1", "note": "Scorri il tablet da polso." },
+    "bindL2": { "label": "L2", "note": "Equipaggiamento secondario." },
+    "bindR2": { "label": "R2", "note": "Spara." },
+    "bindL3": { "label": "L3", "note": "Scatto." },
+    "bindR3": { "label": "R3", "note": "Corpo a corpo." },
+    "bindOptions": { "label": "OPTIONS", "note": "Menu di pausa." },
+    "dpadShift": { "label": "Frecce direzionali", "note": "Tieni premuto questo tasto e spingi la levetta destra per gli accessori dell'arma; da abbattuto, per le telecamere. Una pressione breve da sola fa ancora ciò a cui quel tasto è assegnato." },
     "frameRate": { "label": "Frequenza fotogrammi", "note": "Regolala sulla frequenza del visore. 90 consigliati." },
     "asyncShaders": { "label": "Compilazione shader in sottofondo", "note": "Evita gli scatti. Alcuni oggetti possono comparire con qualche fotogramma di ritardo." },
     "pixelDensity": { "label": "Densità pixel", "note": "1.0 = 2688×1512 (nativo PS4) · 1.4 = 3764×2117 · 2.0 = 5376×3024." },
@@ -314,7 +330,7 @@
     "antialiasing": { "label": "Antialiasing", "note": "Predefinita: nessuno, come sulla PS4 base. TAA smussa di più ma ammorbidisce l'immagine: alza la Nitidezza per compensare. MSAA resta nitido, con un effetto leggero." },
     "fpsCounter": { "label": "Contatore FPS", "note": "Fotogrammi al secondo, mostrato nella finestra di gioco." },
     "modFreeTurn": { "label": "Disattiva l'avviso FACE CAMERA", "note": "Toglie la scritta FACE CAMERA con le frecce, che copre la visuale quando ti giri di spalle. Vale dal prossimo avvio del gioco." },
-    "modTwoHandAim": { "label": "Mira a due mani", "note": "Avvicina l'altro controller all'impugnatura anteriore per mirare con entrambe le mani; allontanalo per tornare a una mano. Solo con l'Aim controller; vale dal prossimo avvio del gioco." },
+    "modTwoHandAim": { "label": "Mira a due mani", "note": "Avvicina l'altro controller all'impugnatura anteriore per mirare con entrambe le mani; allontanalo per tornare a una mano. Vale dal prossimo avvio del gioco." },
     "frameStats": { "label": "Diagnostica fotogrammi", "note": "Registra i tempi dei fotogrammi per la diagnosi." },
     "usePrivateServer": { "label": "Usa un server privato", "note": "Se spento, giochi sul server della community." },
     "privateServer": { "label": "Indirizzo del server", "note": "Incolla l'indirizzo così come te l'ha dato chi gestisce il server." }
@@ -416,19 +432,8 @@
 
   "server": { "official": "server della community", "private": "server privato {address}" },
 
-  "check": {
-    "title": "Prova dei tasti · ultima sessione",
-    "note": "Avvia il gioco, premi ogni tasto una volta, chiudi il gioco e torna qui. Il pallino verde indica che il gioco ha ricevuto quel tasto.",
-    "refresh": "Aggiorna",
-    "pressed": "{count}×",
-    "notPressed": "non premuto",
-    "profile": "Controller visti dal gioco: {profile}",
-    "button": {
-      "cross": "A destro → Croce", "square": "B destro → Quadrato", "circle": "X sinistro → Cerchio", "triangle": "Y sinistro → Triangolo",
-      "options": "Menu sinistro → OPTIONS", "l1": "Grip sinistro → L1", "r1": "Grip destro → R1", "l2": "Grilletto sinistro → L2", "r2": "Grilletto destro → R2",
-      "l3": "Clic levetta sinistra → L3", "r3": "Clic levetta destra → R3"
-    }
-  },
+  "input": { "a": "A destro", "b": "B destro", "x": "X sinistro", "y": "Y sinistro", "lgrip": "Grip sinistro", "rgrip": "Grip destro", "ltrigger": "Grilletto sinistro", "rtrigger": "Grilletto destro", "lstick": "Levetta sinistra premuta", "rstick": "Levetta destra premuta", "menu": "Menu sinistro" },
+  "dpadShift": { "rgrip": "Grip destro + levetta destra", "lgrip": "Grip sinistro + levetta destra", "menu": "Menu sinistro + levetta destra", "rstick": "Levetta destra premuta + direzione" },
   "cache": {
     "title": "Cache degli shader",
     "pack": {
@@ -777,7 +782,7 @@
     "shadersFailed": "Preparazione degli shader non riuscita: {reason}",
     "shadersSkipped": "Preparazione degli shader non riuscita due volte: GIOCA avvia il gioco senza. {reason}",
     "calibrationReset": "Calibrazione reimpostata — salva per confermare",
-    "checkRefreshed": "Prova dei tasti aggiornata",
+    "bindingsReset": "Mappa dei tasti ripristinata — salva per confermare",
     "hostingStarted": "Hosting avviato su questo PC",
     "hostingStopped": "Hosting fermato",
     "savePrivateFirst": "Prima salva l'indirizzo del server",

@@ -64,6 +64,7 @@ export function shell(): string {
         <button class="b-chip" data-go="profile" data-tip="${PR.in ? th(app.run ? "shell.inGame" : "presence.online") : th("shell.signInFromProfile")}">${PR.in ? avatar(DP) : `<span class="av">${I("user", 11)}</span>`}<span class="tx">${PR.in ? esc(DP.id || PR.id) : th("screen.profile.signInBtn")}</span></button>
         <button class="b-svc ${srv[0]}" data-go="advanced" data-tip="${srv[1]}" aria-label="${srv[1]}">${I("globe", 14)}</button>
       </div>
+      ${pub.online && pub.players !== null ? `<p class="b-online"><i class="dot ok"></i>${th("shell.playersOnline", { count: pub.players })}</p>` : ""}
       <button class="b-go b-side-go ${app.run ? "run" : (PR.in && PR.elsewhere) || shaders ? "hold" : ""}" data-act="play" ${app.run || canPlay() ? "" : "disabled"} data-tip="${tip}">${I(app.run ? "stop" : "play", 17)}${shaders ? (SP.status === "downloading" ? th("shell.shadersDownloading") : th("shell.shadersBusy", { percent: SP.percent })) : th(app.run ? "shell.stop" : "shell.play")}</button>
     </div>`;
   return `<div class="b-body"><aside class="b-side">${side}</aside><main class="b-main">${SCREENS[app.scr]()}${saveBar()}</main></div>`;

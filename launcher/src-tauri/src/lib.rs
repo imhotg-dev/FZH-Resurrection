@@ -188,7 +188,6 @@ pub fn run() {
             commands::get_game_state,
             commands::launch_game,
             commands::stop_game,
-            commands::get_controller_check,
             commands::get_shader_cache,
             commands::start_shader_warmup,
             commands::cancel_shader_warmup,

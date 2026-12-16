@@ -515,10 +515,6 @@ export function createMockBackend(hooks: MockHooks): Backend {
       stop();
     },
 
-    async getControllerCheck() {
-      return { profile: "/interaction_profiles/oculus/touch_controller", presses: { cross: 4, circle: 1, r2: 12, l3: 2 } };
-    },
-
     async getShaderCache() {
       return { ...cache };
     },

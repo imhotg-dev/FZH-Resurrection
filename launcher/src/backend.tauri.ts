@@ -53,7 +53,6 @@ export function createTauriBackend(): Backend {
     launchGame: () => call("launch_game"),
     stopGame: () => call("stop_game"),
 
-    getControllerCheck: () => call("get_controller_check"),
 
     getShaderCache: () => call("get_shader_cache"),
     getShaderPack: () => call("get_shader_pack"),

@@ -1,7 +1,6 @@
 import {
   DEFAULT_SETTINGS,
   type AppInfo,
-  type ControllerCheck,
   type AudioDevices,
   type Backend,
   type DumpInfo,
@@ -107,8 +106,6 @@ export function applyFiles(files: GameFiles): void {
   F.inst = files.install;
   F.leftovers = files.leftovers;
 }
-
-export const CHECK: ControllerCheck = { profile: "", presses: {} };
 
 export const CACHE: ShaderCacheState = { status: "ready", round: 0, rounds: 8, minRounds: 2, roundSeconds: 0 };
 

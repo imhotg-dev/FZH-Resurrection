@@ -38,6 +38,8 @@ const ISSUES_URL: &str = "https://github.com/lilium360/FZH-Resurrection/issues/n
 const RELAYS_URL: &str = "https://github.com/lilium360/FZH-Resurrection#help-wanted-servers-and-relays";
 /// The call for volunteers to host the community server and relays on a stable VPS.
 const VOLUNTEERS_URL: &str = "https://github.com/lilium360/FZH-Resurrection/discussions/7";
+/// The invitation to the community's Discord server.
+const DISCORD_URL: &str = "https://discord.gg/uuPp7hKHTm";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -181,12 +183,13 @@ pub fn install_update(app: AppHandle) -> Res<()> {
 #[tauri::command]
 pub fn open_link(app: AppHandle, state: State<'_, AppState>, target: String) -> Res<()> {
     match target.as_str() {
-        "source" | "licence" | "issues" | "relays" | "volunteers" => {
+        "source" | "licence" | "issues" | "relays" | "volunteers" | "discord" => {
             let url = match target.as_str() {
                 "source" => SOURCE_URL,
                 "licence" => LICENCE_URL,
                 "relays" => RELAYS_URL,
                 "volunteers" => VOLUNTEERS_URL,
+                "discord" => DISCORD_URL,
                 _ => ISSUES_URL,
             };
             app.opener().open_url(url, None::<&str>).map_err(|e| BackendError::internal(format!("Cannot open the link: {e}")))
@@ -874,70 +877,6 @@ pub async fn stop_game(app: AppHandle) -> Res<()> {
             let _ = app.emit("game-state", GameState { running: false, exit_code: None });
             Ok(())
         }
-    }
-}
-
-// ---------- Controller check ----------
-
-/// Which buttons of the headset's controllers reached the game in the last session, from the
-/// emulator's "VR input:" log lines.
-#[derive(Serialize, Clone, Default, PartialEq, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct ControllerCheck {
-    /// The OpenXR interaction profile of the right controller, "" when the log has none.
-    profile: String,
-    /// Presses by gamepad button: "cross", "circle", "l1", ...
-    presses: std::collections::BTreeMap<String, u32>,
-}
-
-const CONTROLLER_BUTTONS: &[&str] =
-    &["cross", "square", "circle", "triangle", "options", "l1", "r1", "l2", "r2", "l3", "r3"];
-
-pub fn controller_check(log: &str) -> ControllerCheck {
-    let mut check = ControllerCheck::default();
-    for line in log.lines() {
-        let Some((_, event)) = line.split_once("VR input: ") else { continue };
-        let event = event.trim();
-        if let Some((_, profile)) = event.split_once("the right controller is taken as ") {
-            check.profile = if profile == "none" { String::new() } else { profile.to_string() };
-        } else if let Some((_, button)) = event.rsplit_once("= ") {
-            let button = button.to_ascii_lowercase();
-            if CONTROLLER_BUTTONS.contains(&button.as_str()) {
-                *check.presses.entry(button).or_insert(0) += 1;
-            }
-        }
-    }
-    check
-}
-
-#[tauri::command]
-pub fn get_controller_check(state: State<'_, AppState>) -> Res<ControllerCheck> {
-    const MAX: u64 = 8 * 1024 * 1024;
-    let Ok(bytes) = std::fs::read(state.layout.log_file()) else { return Ok(ControllerCheck::default()) };
-    let skip = (bytes.len() as u64).saturating_sub(MAX) as usize;
-    Ok(controller_check(&String::from_utf8_lossy(&bytes[skip..])))
-}
-
-#[cfg(test)]
-mod controller_check_tests {
-    use super::controller_check;
-
-    #[test]
-    fn counts_presses_and_reads_the_profile() {
-        let log = [
-            "[Core.Vr] <Info> a.cpp:1: VR input: the left controller is taken as none",
-            "[Core.Vr] <Info> a.cpp:1: VR input: the right controller is taken as /interaction_profiles/oculus/touch_controller",
-            "[Core.Vr] <Info> a.cpp:2: VR input: left X = Circle",
-            "[Core.Vr] <Info> a.cpp:2: VR input: left menu = OPTIONS",
-            "[Core.Vr] <Info> a.cpp:2: VR input: left X = Circle",
-            "unrelated line = Circle",
-        ]
-        .join("\n");
-        let check = controller_check(&log);
-        assert_eq!(check.profile, "/interaction_profiles/oculus/touch_controller");
-        assert_eq!(check.presses["circle"], 2);
-        assert_eq!(check.presses["options"], 1);
-        assert_eq!(check.presses.len(), 2);
     }
 }
 

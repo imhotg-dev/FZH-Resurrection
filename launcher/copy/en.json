@@ -9,7 +9,7 @@
       "profile": "Profile",
       "friends": "Friends",
       "graphics": "Graphics",
-      "gamepad": "Gamepad",
+      "gamepad": "Controllers",
       "mods": "Mods",
       "settings": "Settings",
       "advanced": "Advanced",
@@ -138,16 +138,16 @@
       "aiming": "Aiming"
     },
     "gamepad": {
-      "title": "Gamepad",
-      "subtitle": "Pick a controller and adjust where the rifle sits in your hand.",
-      "aim": "Aim controller",
-      "aimNote": "The VR rifle controller.",
-      "pad": "DualShock 4",
-      "padNote": "Standard gamepad.",
-      "inUse": "In use",
-      "calibration": "Calibration · Aim controller",
+      "title": "Controllers",
+      "subtitle": "Set up your controllers here: where the rifle sits in your hand and which button does what.",
+      "calibration": "Grip calibration",
       "reset": "Reset",
-      "calibrationNote": "Only affects the Aim controller."
+      "bindings": "Button map",
+      "bindingsNote": "Which button on your controllers presses each PlayStation button of the game. Applies on the next launch.",
+      "bindingsReset": "Restore defaults",
+      "duplicate": "Two game buttons use the same controller button: pressing it presses both.",
+      "unbound": "A game button set to None cannot be pressed in the game.",
+      "viewReset": "Both sticks pressed in together recentre the view."
     },
     "advanced": {
       "title": "Advanced",
@@ -197,6 +197,9 @@
       "compatibility": "Compatibility",
       "compatibilityNote": "Works with Firewall Zero Hour for PS4: European release CUSA11182, update 1.83. {app} is a community project, not affiliated with or endorsed by the game's developer or publisher. You need your own copy.",
       "help": "Help",
+      "discordRow": "Discord server",
+      "discordNote": "Setup help and players to team up with.",
+      "discordBtn": "Join",
       "reportRow": "Report a problem",
       "reportNote": "Saves the logs into one file you can send for troubleshooting.",
       "reportBtn": "Report",
@@ -288,6 +291,7 @@
     "srvOfficialOnline": "Community server · Online",
     "srvOfficialPlayers": "Community server · Online · {count} players",
     "srvOfficialOffline": "Community server · Offline",
+    "playersOnline": { "one": "1 player online", "other": "{count} players online" },
     "play": "PLAY",
     "stop": "STOP"
   },
@@ -303,6 +307,18 @@
     "gripPitch": { "label": "Tilt: up", "note": "Tilts the muzzle upward. Negative values tilt it down." },
     "gripYaw": { "label": "Tilt: right", "note": "Turns the muzzle to the right. Negative values turn it left." },
     "gripRoll": { "label": "Tilt: roll", "note": "Rolls the rifle clockwise. Negative values roll it counterclockwise." },
+    "bindCross": { "label": "✕ Cross", "note": "Interact. Confirm in menus." },
+    "bindCircle": { "label": "○ Circle", "note": "Crouch. Cancel in menus, leave the spectator camera." },
+    "bindSquare": { "label": "□ Square", "note": "Reload." },
+    "bindTriangle": { "label": "△ Triangle", "note": "Switch weapon." },
+    "bindL1": { "label": "L1", "note": "Primary equipment." },
+    "bindR1": { "label": "R1", "note": "Cycle the wrist tablet." },
+    "bindL2": { "label": "L2", "note": "Secondary equipment." },
+    "bindR2": { "label": "R2", "note": "Fire." },
+    "bindL3": { "label": "L3", "note": "Sprint." },
+    "bindR3": { "label": "R3", "note": "Melee." },
+    "bindOptions": { "label": "OPTIONS", "note": "Pause menu." },
+    "dpadShift": { "label": "Directional buttons", "note": "Hold this and push the right stick to toggle weapon attachments; when you are down, to switch spectator cameras. A short press alone still does what that button is mapped to." },
     "frameRate": { "label": "Frame rate", "note": "Match your headset refresh rate. 90 recommended." },
     "asyncShaders": { "label": "Background shader compilation", "note": "Prevents stutter. Some objects may pop in a few frames late." },
     "pixelDensity": { "label": "Pixel density", "note": "1.0 = 2688×1512 (PS4 native) · 1.4 = 3764×2117 · 2.0 = 5376×3024." },
@@ -314,7 +330,7 @@
     "antialiasing": { "label": "Antialiasing", "note": "Default: none, as on a base PS4. TAA smooths the most but softens the image: raise Sharpness to compensate. MSAA stays sharp, with a subtle effect." },
     "fpsCounter": { "label": "FPS counter", "note": "Frames per second, shown in the game window." },
     "modFreeTurn": { "label": "Disable the FACE CAMERA warning", "note": "Removes the FACE CAMERA text and arrows that cover the view when you turn your back. Applies the next time the game starts." },
-    "modTwoHandAim": { "label": "Two-hand aiming", "note": "Bring your other controller near the foregrip to aim with both hands; pull it away to return to one hand. Aim controller only; applies the next time the game starts." },
+    "modTwoHandAim": { "label": "Two-hand aiming", "note": "Bring your other controller near the foregrip to aim with both hands; pull it away to return to one hand. Applies the next time the game starts." },
     "frameStats": { "label": "Frame diagnostics", "note": "Logs frame timing for troubleshooting." },
     "usePrivateServer": { "label": "Use a private server", "note": "Off: you play on the community server." },
     "privateServer": { "label": "Server address", "note": "Paste the address exactly as the owner gave it to you." }
@@ -416,19 +432,8 @@
 
   "server": { "official": "community server", "private": "private server {address}" },
 
-  "check": {
-    "title": "Button check · last session",
-    "note": "Start the game, press every button once, close the game and come back here. A green dot means the game received that button.",
-    "refresh": "Refresh",
-    "pressed": "{count}×",
-    "notPressed": "not pressed",
-    "profile": "Controllers seen by the game: {profile}",
-    "button": {
-      "cross": "Right A → Cross", "square": "Right B → Square", "circle": "Left X → Circle", "triangle": "Left Y → Triangle",
-      "options": "Left menu → OPTIONS", "l1": "Left grip → L1", "r1": "Right grip → R1", "l2": "Left trigger → L2", "r2": "Right trigger → R2",
-      "l3": "Left stick click → L3", "r3": "Right stick click → R3"
-    }
-  },
+  "input": { "a": "Right A", "b": "Right B", "x": "Left X", "y": "Left Y", "lgrip": "Left grip", "rgrip": "Right grip", "ltrigger": "Left trigger", "rtrigger": "Right trigger", "lstick": "Left stick click", "rstick": "Right stick click", "menu": "Left menu" },
+  "dpadShift": { "rgrip": "Right grip + right stick", "lgrip": "Left grip + right stick", "menu": "Left menu + right stick", "rstick": "Right stick click + direction" },
   "cache": {
     "title": "Shader cache",
     "pack": {
@@ -777,7 +782,7 @@
     "shadersFailed": "Preparing the shaders failed: {reason}",
     "shadersSkipped": "Preparing the shaders failed twice: PLAY starts the game without them. {reason}",
     "calibrationReset": "Calibration reset — save to keep it",
-    "checkRefreshed": "Button check refreshed",
+    "bindingsReset": "Button map restored — save to keep it",
     "hostingStarted": "Hosting on this PC",
     "hostingStopped": "Hosting stopped",
     "savePrivateFirst": "Save the server address first",

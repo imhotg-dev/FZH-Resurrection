@@ -24,7 +24,13 @@ export type AnisotropicFiltering = (typeof ANISOTROPIC_FILTERS)[number];
 export const ANTIALIASING_MODES = ["default", "none", "taa", "msaa"] as const;
 export type Antialiasing = (typeof ANTIALIASING_MODES)[number];
 
-export type Controller = "aim" | "pad";
+/** The inputs of the headset's controllers a gamepad button can be bound to, or none. */
+export const CONTROLLER_INPUTS = ["a", "b", "x", "y", "lgrip", "rgrip", "ltrigger", "rtrigger", "lstick", "rstick", "menu", "none"] as const;
+export type ControllerInput = (typeof CONTROLLER_INPUTS)[number];
+
+/** The input held while the right stick gives the directional buttons. */
+export const DPAD_SHIFTS = ["rgrip", "lgrip", "menu", "rstick"] as const;
+export type DpadShift = (typeof DPAD_SHIFTS)[number];
 
 export interface Settings {
   launcherLanguage: LauncherLanguage;
@@ -33,7 +39,6 @@ export interface Settings {
   /** "default" or an id from listAudioDevices().outputs */
   audioOutput: string;
   gameLanguage: GameLanguage;
-  controller: Controller;
   gripRight: number;
   gripUp: number;
   gripForward: number;
@@ -41,6 +46,20 @@ export interface Settings {
   gripPitch: number;
   gripYaw: number;
   gripRoll: number;
+  /** The input of the headset's controllers each gamepad button is bound to (SHADPS4_XR_BINDINGS). */
+  bindCross: ControllerInput;
+  bindCircle: ControllerInput;
+  bindSquare: ControllerInput;
+  bindTriangle: ControllerInput;
+  bindL1: ControllerInput;
+  bindR1: ControllerInput;
+  bindL2: ControllerInput;
+  bindR2: ControllerInput;
+  bindL3: ControllerInput;
+  bindR3: ControllerInput;
+  bindOptions: ControllerInput;
+  /** Held while the right stick gives the directional buttons (SHADPS4_XR_DPAD_SHIFT). */
+  dpadShift: DpadShift;
   frameRate: FrameRate;
   asyncShaders: boolean;
   pixelDensity: PixelDensity;
@@ -68,13 +87,24 @@ export const DEFAULT_SETTINGS: Settings = {
   microphone: "default",
   audioOutput: "default",
   gameLanguage: "default",
-  controller: "aim",
   gripRight: 0,
   gripUp: 0.07,
   gripForward: 0.3,
   gripPitch: 0,
   gripYaw: 0,
   gripRoll: 0,
+  bindCross: "a",
+  bindCircle: "x",
+  bindSquare: "b",
+  bindTriangle: "y",
+  bindL1: "lgrip",
+  bindR1: "rgrip",
+  bindL2: "ltrigger",
+  bindR2: "rtrigger",
+  bindL3: "lstick",
+  bindR3: "rstick",
+  bindOptions: "menu",
+  dpadShift: "rgrip",
   frameRate: "90",
   asyncShaders: true,
   pixelDensity: "default",
@@ -183,16 +213,6 @@ export interface GameState {
   running: boolean;
   exitCode: number | null;
 }
-
-/** Which controller buttons reached the game in the last session (emulator log). */
-export interface ControllerCheck {
-  /** OpenXR interaction profile of the right controller, "" when unknown. */
-  profile: string;
-  /** Presses by gamepad button id: "cross", "circle", "l1", ... */
-  presses: Record<string, number>;
-}
-
-export const CONTROLLER_BUTTONS = ["cross", "square", "circle", "triangle", "options", "l1", "r1", "l2", "r2", "l3", "r3"] as const;
 
 export type ShaderCacheStatus = "ready" | "empty" | "warming";
 
@@ -374,7 +394,7 @@ export interface LogLine {
 }
 
 /** The source repository, its licence, the bundled licence texts, the page where a problem report is filed, how to host a relay. */
-export type ExternalLink = "source" | "licence" | "licences" | "issues" | "relays" | "volunteers";
+export type ExternalLink = "source" | "licence" | "licences" | "issues" | "relays" | "volunteers" | "discord";
 
 export type BackendErrorCode =
   | "invalid_input"
@@ -470,8 +490,6 @@ export interface Backend {
   /** Resolves with a warning for the player when the server did not confirm the account for this game (the game starts anyway). */
   launchGame(): Promise<Msg | null>;
   stopGame(): Promise<void>;
-
-  getControllerCheck(): Promise<ControllerCheck>;
 
   getShaderCache(): Promise<ShaderCacheState>;
   /** Removes the shader cache and the translated shaders, then starts preparing them again; pending when it cannot start now. */

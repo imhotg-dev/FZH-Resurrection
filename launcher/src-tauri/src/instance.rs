@@ -153,7 +153,7 @@ pub fn edit_config(config: Value, settings: &Settings, server: &str) -> Value {
     general.insert("shadnet_server".into(), json!(format!("{scheme}{}:{}", at.host, at.game)));
     general.insert("shadnet_webapi_server".into(), json!(format!("http://{}:{}", at.host, at.webapi)));
     let input = section(&mut root, "Input");
-    input.insert("use_special_pad".into(), json!(settings.controller == "aim"));
+    input.insert("use_special_pad".into(), json!(!settings.scripted_pad));
     input.insert("special_pad_class".into(), json!(9));
     let audio = section(&mut root, "Audio");
     audio.insert("sdl_mic_device".into(), json!(settings.mic_device()));
@@ -298,7 +298,7 @@ mod tests {
             "Input": {"use_special_pad": false, "special_pad_class": 1},
             "GPU": {"present_mode": "Mailbox"}
         });
-        let s = Settings { microphone: "off".into(), controller: "aim".into(), ..Settings::default() };
+        let s = Settings { microphone: "off".into(), ..Settings::default() };
         let after = edit_config(before, &s, "10.0.0.7");
         assert_eq!(after["General"]["shadnet_server"], "10.0.0.7:31313");
         assert_eq!(after["General"]["shadnet_webapi_server"], "http://10.0.0.7:31315");
@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn config_from_nothing() {
-        let after = edit_config(Value::Null, &Settings { controller: "pad".into(), ..Settings::default() }, "127.0.0.1");
+        let after = edit_config(Value::Null, &Settings { scripted_pad: true, ..Settings::default() }, "127.0.0.1");
         assert_eq!(after["Input"]["use_special_pad"], false);
         assert_eq!(after["General"]["shadnet_server"], "127.0.0.1:31313");
     }

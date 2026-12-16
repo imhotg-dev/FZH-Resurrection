@@ -51,7 +51,12 @@ pub const WARMUP_COUNTDOWN: u32 = 8;
 const LAUNCHER_LANGUAGES: &[&str] = &["en", "it"];
 const GAME_LANGUAGES: &[&str] =
     &["default", "it-IT", "en-US", "en-GB", "fr-FR", "de-DE", "es-ES", "pt-PT", "ru-RU", "pl-PL"];
-const CONTROLLERS: &[&str] = &["aim", "pad"];
+/// The inputs of the headset's controllers a gamepad button can be bound to (the emulator's
+/// `Input::HeadsetBindings`), or none.
+const CONTROLLER_INPUTS: &[&str] =
+    &["a", "b", "x", "y", "lgrip", "rgrip", "ltrigger", "rtrigger", "lstick", "rstick", "menu", "none"];
+/// The input held while the right stick gives the directional buttons.
+const DPAD_SHIFTS: &[&str] = &["rgrip", "lgrip", "menu", "rstick"];
 const FRAME_RATES: &[&str] = &["60", "90", "120"];
 const PIXEL_DENSITIES: &[&str] = &["default", "0.5", "0.7", "0.85", "1.2", "1.4", "1.6", "1.8", "2.0"];
 const SHADOW_QUALITIES: &[&str] = &["default", "0"];
@@ -66,7 +71,9 @@ pub struct Settings {
     pub microphone: String,
     pub audio_output: String,
     pub game_language: String,
-    pub controller: String,
+    /// A warm-up round: the input script plays an ordinary gamepad, not the Aim controller.
+    #[serde(skip)]
+    pub scripted_pad: bool,
     pub grip_right: f64,
     pub grip_up: f64,
     pub grip_forward: f64,
@@ -74,6 +81,22 @@ pub struct Settings {
     pub grip_pitch: f64,
     pub grip_yaw: f64,
     pub grip_roll: f64,
+    /// The input of the headset's controllers each gamepad button is bound to
+    /// (`SHADPS4_XR_BINDINGS`).
+    pub bind_cross: String,
+    pub bind_circle: String,
+    pub bind_square: String,
+    pub bind_triangle: String,
+    pub bind_l1: String,
+    pub bind_r1: String,
+    pub bind_l2: String,
+    pub bind_r2: String,
+    pub bind_l3: String,
+    pub bind_r3: String,
+    pub bind_options: String,
+    /// The input held while the right stick gives the directional buttons
+    /// (`SHADPS4_XR_DPAD_SHIFT`).
+    pub dpad_shift: String,
     pub frame_rate: String,
     pub async_shaders: bool,
     pub pixel_density: String,
@@ -104,13 +127,25 @@ impl Default for Settings {
             microphone: "default".into(),
             audio_output: "default".into(),
             game_language: "default".into(),
-            controller: "aim".into(),
+            scripted_pad: false,
             grip_right: 0.0,
             grip_up: 0.07,
             grip_forward: 0.3,
             grip_pitch: 0.0,
             grip_yaw: 0.0,
             grip_roll: 0.0,
+            bind_cross: "a".into(),
+            bind_circle: "x".into(),
+            bind_square: "b".into(),
+            bind_triangle: "y".into(),
+            bind_l1: "lgrip".into(),
+            bind_r1: "rgrip".into(),
+            bind_l2: "ltrigger".into(),
+            bind_r2: "rtrigger".into(),
+            bind_l3: "lstick".into(),
+            bind_r3: "rstick".into(),
+            bind_options: "menu".into(),
+            dpad_shift: "rgrip".into(),
             frame_rate: "90".into(),
             async_shaders: true,
             pixel_density: "default".into(),
@@ -186,13 +221,25 @@ impl Settings {
             microphone: device("meta.microphone.label", "Microphone", &self.microphone, &["off", "default"])?,
             audio_output: device("meta.audioOutput.label", "Audio output", &self.audio_output, &["default"])?,
             game_language: choice("meta.gameLanguage.label", "Game language", &self.game_language, GAME_LANGUAGES)?,
-            controller: choice("screen.gamepad.title", "Controller", &self.controller, CONTROLLERS)?,
+            scripted_pad: self.scripted_pad,
             grip_right: range("meta.gripRight.label", "Grip offset to the right", self.grip_right, -0.5, 0.5)?,
             grip_up: range("meta.gripUp.label", "Grip offset up", self.grip_up, -0.5, 0.5)?,
             grip_forward: range("meta.gripForward.label", "Grip offset forward", self.grip_forward, -0.2, 0.8)?,
             grip_pitch: range("meta.gripPitch.label", "Grip tilt up", self.grip_pitch, -90.0, 90.0)?,
             grip_yaw: range("meta.gripYaw.label", "Grip turn right", self.grip_yaw, -90.0, 90.0)?,
             grip_roll: range("meta.gripRoll.label", "Grip roll", self.grip_roll, -90.0, 90.0)?,
+            bind_cross: choice("meta.bindCross.label", "Cross", &self.bind_cross, CONTROLLER_INPUTS)?,
+            bind_circle: choice("meta.bindCircle.label", "Circle", &self.bind_circle, CONTROLLER_INPUTS)?,
+            bind_square: choice("meta.bindSquare.label", "Square", &self.bind_square, CONTROLLER_INPUTS)?,
+            bind_triangle: choice("meta.bindTriangle.label", "Triangle", &self.bind_triangle, CONTROLLER_INPUTS)?,
+            bind_l1: choice("meta.bindL1.label", "L1", &self.bind_l1, CONTROLLER_INPUTS)?,
+            bind_r1: choice("meta.bindR1.label", "R1", &self.bind_r1, CONTROLLER_INPUTS)?,
+            bind_l2: choice("meta.bindL2.label", "L2", &self.bind_l2, CONTROLLER_INPUTS)?,
+            bind_r2: choice("meta.bindR2.label", "R2", &self.bind_r2, CONTROLLER_INPUTS)?,
+            bind_l3: choice("meta.bindL3.label", "L3", &self.bind_l3, CONTROLLER_INPUTS)?,
+            bind_r3: choice("meta.bindR3.label", "R3", &self.bind_r3, CONTROLLER_INPUTS)?,
+            bind_options: choice("meta.bindOptions.label", "OPTIONS", &self.bind_options, CONTROLLER_INPUTS)?,
+            dpad_shift: choice("meta.dpadShift.label", "Directional buttons", &self.dpad_shift, DPAD_SHIFTS)?,
             frame_rate: choice("meta.frameRate.label", "Frame rate", &self.frame_rate, FRAME_RATES)?,
             async_shaders: self.async_shaders,
             pixel_density: choice("meta.pixelDensity.label", "Pixel density", &self.pixel_density, PIXEL_DENSITIES)?,
@@ -257,7 +304,7 @@ impl Settings {
 
     /// The settings of a warm-up round: gamepad, no microphone.
     pub fn for_warmup(&self) -> Settings {
-        Settings { controller: "pad".into(), microphone: "off".into(), fps_counter: false, frame_stats: false, ..self.clone() }
+        Settings { scripted_pad: true, microphone: "off".into(), fps_counter: false, frame_stats: false, ..self.clone() }
     }
 
     /// The emulator environment of a warm-up round: no headset (`SHADPS4_OPENXR=0`, the game shows
@@ -296,6 +343,27 @@ impl Settings {
         v
     }
 
+    /// `SHADPS4_XR_BINDINGS`: "<button>=<input>" for each gamepad button, separated by commas.
+    pub fn bindings(&self) -> String {
+        [
+            ("cross", &self.bind_cross),
+            ("circle", &self.bind_circle),
+            ("square", &self.bind_square),
+            ("triangle", &self.bind_triangle),
+            ("l1", &self.bind_l1),
+            ("r1", &self.bind_r1),
+            ("l2", &self.bind_l2),
+            ("r2", &self.bind_r2),
+            ("l3", &self.bind_l3),
+            ("r3", &self.bind_r3),
+            ("options", &self.bind_options),
+        ]
+        .iter()
+        .map(|(button, input)| format!("{button}={input}"))
+        .collect::<Vec<_>>()
+        .join(",")
+    }
+
     /// Emulator arguments after `-g <eboot>`: `--show-fps` for the FPS counter.
     pub fn extra_args(&self) -> Vec<&'static str> {
         if self.fps_counter { vec!["--show-fps"] } else { Vec::new() }
@@ -304,7 +372,7 @@ impl Settings {
     /// Environment of the emulator: a fixed part plus the settings.
     /// An empty value means the variable is removed.
     pub fn environment(&self) -> Vec<(&'static str, String)> {
-        let aim = self.controller == "aim";
+        let aim = !self.scripted_pad;
         let mut env: Vec<(&'static str, String)> = vec![
             ("SHADPS4_VR", "1".into()),
             ("SHADPS4_OPENXR", "1".into()),
@@ -340,6 +408,8 @@ impl Settings {
             },
         ));
         env.push(("SHADPS4_VR_TWO_HAND", if aim && self.mod_two_hand_aim { "1" } else { "" }.into()));
+        env.push(("SHADPS4_XR_BINDINGS", self.bindings()));
+        env.push(("SHADPS4_XR_DPAD_SHIFT", self.dpad_shift.clone()));
         env.push(("SHADPS4_ASYNC_PIPELINES", if self.async_shaders { "1" } else { "0" }.into()));
         env.push((
             "SHADPS4_CONSOLE_LANGUAGE",
@@ -587,7 +657,7 @@ mod tests {
     #[test]
     fn pad_and_custom_environment() {
         let s = Settings {
-            controller: "pad".into(),
+            scripted_pad: true,
             game_language: "it-IT".into(),
             sharpness: 0.5,
             brightness: 75.0,
@@ -608,7 +678,28 @@ mod tests {
         assert_eq!(e["SHADPS4_XR_PAD_OFFSET"], "0,0.07,-0");
         let tilted = Settings { grip_pitch: 12.5, grip_yaw: -3.0, grip_roll: 1.0, ..Settings::default() };
         assert_eq!(env_map(&tilted)["SHADPS4_XR_PAD_ROTATION"], "12.5,-3,1");
-        assert_eq!(env_map(&Settings { controller: "pad".into(), ..tilted })["SHADPS4_XR_PAD_ROTATION"], "0,0,0");
+        assert_eq!(env_map(&Settings { scripted_pad: true, ..tilted })["SHADPS4_XR_PAD_ROTATION"], "0,0,0");
+    }
+
+    #[test]
+    fn bindings_of_the_controllers() {
+        let e = env_map(&Settings::default());
+        assert_eq!(
+            e["SHADPS4_XR_BINDINGS"],
+            "cross=a,circle=x,square=b,triangle=y,l1=lgrip,r1=rgrip,l2=ltrigger,r2=rtrigger,l3=lstick,r3=rstick,options=menu"
+        );
+        assert_eq!(e["SHADPS4_XR_DPAD_SHIFT"], "rgrip");
+        let swapped = Settings { bind_cross: "b".into(), bind_square: "a".into(), bind_r1: "none".into(), dpad_shift: "menu".into(), ..Settings::default() };
+        let e = env_map(&swapped.normalized().unwrap());
+        assert!(e["SHADPS4_XR_BINDINGS"].starts_with("cross=b,circle=x,square=a,"));
+        assert!(e["SHADPS4_XR_BINDINGS"].contains(",r1=none,"));
+        assert_eq!(e["SHADPS4_XR_DPAD_SHIFT"], "menu");
+        assert!(Settings { bind_l1: "pedal".into(), ..Settings::default() }.normalized().is_err());
+        assert!(Settings { dpad_shift: "a".into(), ..Settings::default() }.normalized().is_err());
+        // A choice of controller stored by an older launcher is left out; a bad binding falls back alone.
+        let stored = Settings::from_stored(&json!({"controller": "pad", "bindCross": "b", "bindL1": "pedal"}));
+        assert_eq!((stored.bind_cross.as_str(), stored.bind_l1.as_str(), stored.scripted_pad), ("b", "lgrip", false));
+        assert_eq!(serde_json::to_value(Settings::default()).unwrap().get("scriptedPad"), None);
     }
 
     #[test]
@@ -616,7 +707,7 @@ mod tests {
         assert_eq!(env_map(&Settings::default())["SHADPS4_VR_TWO_HAND"], "");
         let on = Settings { mod_two_hand_aim: true, ..Settings::default() };
         assert_eq!(env_map(&on)["SHADPS4_VR_TWO_HAND"], "1");
-        assert_eq!(env_map(&Settings { controller: "pad".into(), ..on.clone() })["SHADPS4_VR_TWO_HAND"], "");
+        assert_eq!(env_map(&Settings { scripted_pad: true, ..on.clone() })["SHADPS4_VR_TWO_HAND"], "");
         let warm: std::collections::HashMap<_, _> = on.warmup_environment("w.txt").into_iter().collect();
         assert_eq!(warm["SHADPS4_VR_TWO_HAND"], "");
         assert!(Settings::from_stored(&json!({"modTwoHandAim": true})).mod_two_hand_aim);

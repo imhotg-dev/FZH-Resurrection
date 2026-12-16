@@ -27,10 +27,9 @@ import {
 import { picturePng } from "./avatar";
 import { esc, fmt, gb } from "./components";
 import { I } from "./icons";
-import { GRIP, M, MENU, type ScreenId, type SettingKey } from "./meta";
+import { BINDS, GRIP, M, MENU, type ScreenId, type SettingKey } from "./meta";
 import { MODAL, ask, closeModal, confirmIt, modalEl, refresh, render, root, toast } from "./overlay";
 import {
-  CHECK,
   DP,
   F,
   PR,
@@ -266,11 +265,9 @@ async function onClick(e: MouseEvent): Promise<void> {
     if (b.disabled) return;
     Object.assign(S, GRIP);
     toast(t("toast.calibrationReset"));
-  } else if ((b = q("[data-check]"))) {
-    const c = await attempt(() => backend.getControllerCheck());
-    if (!c) return;
-    Object.assign(CHECK, c);
-    toast(t("toast.checkRefreshed"));
+  } else if ((b = q("[data-binds]"))) {
+    Object.assign(S, BINDS);
+    toast(t("toast.bindingsReset"));
   } else if ((b = q("[data-regenerate]"))) {
     if (b.disabled) return;
     confirmIt(th("dialog.regenerate.title"), th("dialog.regenerate.body"), th("dialog.regenerate.confirm"), async () => {

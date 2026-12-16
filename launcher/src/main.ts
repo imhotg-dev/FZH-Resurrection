@@ -16,7 +16,7 @@ import { esc, updateProgress } from "./ui/components";
 import { bindEvents, initialScreen } from "./ui/events";
 import { initTips } from "./ui/tips";
 import { ask, cancelAction, refresh, render, renderLog, setWizardRenderer, toast } from "./ui/overlay";
-import { CACHE, CHECK, DP, F, HW, PR, S, SAVED, SP, UPD, app, applyFiles, applySession, log, logMsg, needsInstall, setBackend, shadersBusy } from "./ui/state";
+import { CACHE, DP, F, HW, PR, S, SAVED, SP, UPD, app, applyFiles, applySession, log, logMsg, needsInstall, setBackend, shadersBusy } from "./ui/state";
 import { wizard } from "./ui/wizard";
 
 /** In a plain browser the folder picker is a dialog listing the simulated disk's folders. */
@@ -46,7 +46,6 @@ async function subscribe(backend: Backend): Promise<void> {
     backend.on("game-state", (s) => {
       if (s.running === app.run) return;
       app.run = s.running;
-      if (!s.running) void backend.getControllerCheck().then((c) => (Object.assign(CHECK, c), render()), () => {});
       if (!s.running && !app.stopping) log(s.exitCode ? logMsg("log.event.gameExitedCode", { code: s.exitCode }) : logMsg("log.event.gameClosed"));
       render();
     }),
@@ -132,7 +131,6 @@ async function boot(): Promise<void> {
   applyFiles(files);
   Object.assign(CACHE, cache);
   Object.assign(SP, pack);
-  void backend.getControllerCheck().then((c) => Object.assign(CHECK, c), () => {});
   app.pub = pub;
   app.host = hosting.running;
   app.info = info;

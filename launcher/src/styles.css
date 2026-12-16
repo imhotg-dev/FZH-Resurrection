@@ -350,8 +350,9 @@ code,.code{font-family:var(--mono);font-size:11.5px;color:var(--t2)}
 .b-ready>div{flex:1;min-width:0}
 .b-ready b{display:block;font-size:13px}
 .b-ready small{color:var(--t3);font-size:12px}
-.b-checks{margin-top:12px}
-.b-checks .b-calh{padding-bottom:2px}
+.b-note.warn{display:flex;align-items:center;gap:6px;color:var(--amber)}
+.b-online{display:flex;align-items:center;gap:8px;margin:12px 0 0;padding:0 6px;color:var(--t2);font-size:12px;font-weight:600}
+.b-online+.b-go.b-side-go{margin-top:8px}
 .b-link{background:none;border:0;padding:0;color:#8ec3cf;font-size:12px;font-weight:600;text-decoration:underline;text-underline-offset:2px}
 .b-link:disabled,.b-avs button:disabled,.fld input:disabled{opacity:.45;cursor:not-allowed}
 .b-dlg.wide{width:560px}

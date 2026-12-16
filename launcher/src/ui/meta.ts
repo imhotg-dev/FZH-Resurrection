@@ -1,6 +1,8 @@
 import {
   ANISOTROPIC_FILTERS,
   ANTIALIASING_MODES,
+  CONTROLLER_INPUTS,
+  DPAD_SHIFTS,
   FRAME_RATES,
   GAME_LANGUAGES,
   LAUNCHER_LANGUAGES,
@@ -34,6 +36,18 @@ export const M: Partial<Record<SettingKey, SettingMeta>> = {
   gripPitch: { t: "sld", a: [-90, 90, 0.5], u: "°" },
   gripYaw: { t: "sld", a: [-90, 90, 0.5], u: "°" },
   gripRoll: { t: "sld", a: [-90, 90, 0.5], u: "°" },
+  bindCross: { t: "sel", o: CONTROLLER_INPUTS },
+  bindCircle: { t: "sel", o: CONTROLLER_INPUTS },
+  bindSquare: { t: "sel", o: CONTROLLER_INPUTS },
+  bindTriangle: { t: "sel", o: CONTROLLER_INPUTS },
+  bindL1: { t: "sel", o: CONTROLLER_INPUTS },
+  bindR1: { t: "sel", o: CONTROLLER_INPUTS },
+  bindL2: { t: "sel", o: CONTROLLER_INPUTS },
+  bindR2: { t: "sel", o: CONTROLLER_INPUTS },
+  bindL3: { t: "sel", o: CONTROLLER_INPUTS },
+  bindR3: { t: "sel", o: CONTROLLER_INPUTS },
+  bindOptions: { t: "sel", o: CONTROLLER_INPUTS },
+  dpadShift: { t: "sel", o: DPAD_SHIFTS },
   frameRate: { t: "seg", o: FRAME_RATES },
   asyncShaders: { t: "tog" },
   pixelDensity: { t: "sel", o: PIXEL_DENSITIES },
@@ -60,6 +74,24 @@ export const SERVICES = {
 export const GRIP_KEYS = ["gripRight", "gripUp", "gripForward", "gripPitch", "gripYaw", "gripRoll"] as const;
 
 export const GRIP: Pick<Settings, (typeof GRIP_KEYS)[number]> = { gripRight: 0, gripUp: 0.07, gripForward: 0.3, gripPitch: 0, gripYaw: 0, gripRoll: 0 };
+
+/** The gamepad's buttons in the order of the button map. */
+export const BIND_KEYS = ["bindCross", "bindCircle", "bindSquare", "bindTriangle", "bindL1", "bindR1", "bindL2", "bindR2", "bindL3", "bindR3", "bindOptions"] as const;
+
+export const BINDS: Pick<Settings, (typeof BIND_KEYS)[number] | "dpadShift"> = {
+  bindCross: "a",
+  bindCircle: "x",
+  bindSquare: "b",
+  bindTriangle: "y",
+  bindL1: "lgrip",
+  bindR1: "rgrip",
+  bindL2: "ltrigger",
+  bindR2: "rtrigger",
+  bindL3: "lstick",
+  bindR3: "rstick",
+  bindOptions: "menu",
+  dpadShift: "rgrip",
+};
 
 /** Keys and the `key.*` text of what they do. */
 export const KEYS: [string[], string][] = [

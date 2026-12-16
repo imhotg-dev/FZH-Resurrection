@@ -1,10 +1,10 @@
 import banner from "../assets/banner.jpg";
-import { CONTROLLER_BUTTONS, type DumpInfo, type Friend, type Msg, type PickKind, type Relay } from "../backend";
+import { type DumpInfo, type Friend, type Msg, type PickKind, type Relay } from "../backend";
 import { escapeHtml, has, html, number, size, t, th, tr } from "../i18n";
 import { I } from "./icons";
 import { estimate, tone, verdictTone } from "./memory";
 import { KEYS, M, fileName, type SettingKey } from "./meta";
-import { APP, CACHE, CHECK, F, HW, NAT, PR, RELAYS, SAVED, SP, UPD, app, installing, missing, needsInstall, pkgChosen, S, shadersBusy, type AvatarChoice } from "./state";
+import { APP, CACHE, F, HW, NAT, PR, RELAYS, SAVED, SP, UPD, app, installing, missing, needsInstall, pkgChosen, S, shadersBusy, type AvatarChoice } from "./state";
 
 export const esc = escapeHtml;
 
@@ -22,6 +22,8 @@ export function lab(v: string, k?: SettingKey): string {
   if (k === "gameLanguage") return t(`gameLang.${v}`);
   if (k === "pixelDensity" && v === "default") return t("option.pixelDensityDefault");
   if (k === "shadowQuality" && v === "0") return t("option.off");
+  if (k === "dpadShift") return t(`dpadShift.${v}`);
+  if (k?.startsWith("bind") && v !== "none") return t(`input.${v}`);
   return has(`option.${v}`) ? t(`option.${v}`) : v;
 }
 
@@ -162,15 +164,6 @@ export function cacheBox(): string {
   const sharedNote = PR.in && SP.pipelines !== null ? `<p class="b-note">${th("cache.pack.sharedNote")}</p>` : "";
   const canRegenerate = !app.run && !shadersBusy() && !installing() && F.prep !== 1 && CACHE.status !== "warming";
   return `<div class="b-rows b-pad">${title}${storeLine()}${note}${listLine()}${sharedNote}<div class="b-acts"><button class="btn" data-regenerate ${canRegenerate ? "" : "disabled"}>${th("cache.regenerateBtn")}</button></div></div>`;
-}
-
-export function checkBox(): string {
-  const rows = CONTROLLER_BUTTONS.map((b) => {
-    const n = CHECK.presses[b] ?? 0;
-    return `<div class="b-key"><span>${th(`check.button.${b}`)}</span><i class="dot ${n ? "ok" : ""}"></i><b>${n ? th("check.pressed", { count: n }) : th("check.notPressed")}</b></div>`;
-  }).join("");
-  const profile = CHECK.profile ? `<p class="b-note">${th("check.profile", { profile: CHECK.profile.replace("/interaction_profiles/", "") })}</p>` : "";
-  return `<div class="b-rows b-pad" style="margin-top:12px"><div class="b-calh"><h6>${th("check.title")}</h6><button class="btn sm" data-check>${th("check.refresh")}</button></div><p class="b-note">${th("check.note")}</p>${rows}${profile}</div>`;
 }
 
 export const keysBox = (): string =>
