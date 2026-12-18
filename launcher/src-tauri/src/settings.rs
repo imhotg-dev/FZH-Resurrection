@@ -494,7 +494,7 @@ impl Settings {
         if self.mod_controller_icons {
             v.push(format!("{}{}", crate::modpak::ICONS, self.icons_spec()));
         }
-        v.push(format!("{}1", crate::modpak::FIXES));
+        v.push(format!("{}2", crate::modpak::FIXES));
         let address = self.server();
         let server = Server::services(&address);
         if server != LOCAL_SERVER {
@@ -770,7 +770,7 @@ mod tests {
                 "r.MaxAnisotropy=16",
                 "r.DefaultFeature.AntiAliasing=2",
                 "r.PostProcessAAQuality=3",
-                "--fixes=1",
+                "--fixes=2",
             ]
         );
         let s = Settings { frame_rate: "120".into(), antialiasing: "none".into(), ..Settings::default() };

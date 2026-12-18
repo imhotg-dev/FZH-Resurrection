@@ -9,6 +9,13 @@
 //! name and its package's path. Both are replaced by the entries of a package that already
 //! refers to the wanted object (the stored hashes come with them), and every offset of the header
 //! that lies after the name table moves by the difference in size. The `.uexp` does not change.
+//!
+//! Tracers reach what a shot hit together with the hit, not a third of a second later at 25 m
+//! (#24). A shot is a line trace; its tracer is a particle that flies at the default of the
+//! particle system's `TracerSpeed` parameter (the game never sets it), 80 m/s, and that the game
+//! lets live (distance - TracerLength / 2) / TracerSpeed - 0.03 s, spawning none under 0.03 s.
+//! Both speeds become `TRACER_SPEED`, and a TracerLength of -0.06 * `TRACER_SPEED` makes that life
+//! distance / speed: the tracer ends where the shot hit.
 
 use crate::pak;
 use std::fs::File;
@@ -23,6 +30,26 @@ const RETARGETS: &[(&str, &str, &str, &str)] = &[(
     "NerveTrap_01",
     "GrenadeNerveGas/BP_Equipment_GrenadeNerveGas",
 )];
+
+/// The tracers' speed in cm/s; the game's is 8000.
+const TRACER_SPEED: f32 = 40000.0;
+const TRACER_LENGTH: f32 = -0.06 * TRACER_SPEED;
+
+/// A `.uexp`, its size, and the floats to change in it: offset, the game's value, the new one.
+type FloatPatch = (&'static str, usize, &'static [(usize, f32, f32)]);
+
+const FLOAT_PATCHES: &[FloatPatch] = &[
+    (
+        "Firewall/Content/Main/Blueprints/Weapons/Global/BP_AmmoType_Base.uexp",
+        179,
+        &[(134, 8000.0, TRACER_SPEED), (163, 100.0, TRACER_LENGTH)],
+    ),
+    (
+        "Firewall/Content/Sandbox/Art/Effects/Weapons/Global/Particles/P_Rifle_Tracer_SND.uexp",
+        7620,
+        &[(382, 8000.0, TRACER_SPEED), (6886, 8000.0, TRACER_SPEED)],
+    ),
+];
 
 const EXPORT_ENTRY: usize = 104;
 const EXPORT_SERIAL_OFFSET: usize = 36;
@@ -165,8 +192,26 @@ pub fn retarget(asset: &[u8], old: &str, new: &str, donor: &[u8]) -> Option<Vec<
     Some(out)
 }
 
-/// The files the mod pak gets: each fixed blueprint's `.uasset`. A blueprint the game pak does not
-/// have, or has in another form, is left out: the game then shows what it always did.
+/// `data` with the floats changed, or `None` when it is not the size or does not hold the values
+/// it is expected to.
+fn patch_floats(data: &[u8], size: usize, values: &[(usize, f32, f32)]) -> Option<Vec<u8>> {
+    if data.len() != size {
+        return None;
+    }
+    let mut out = data.to_vec();
+    for &(at, old, new) in values {
+        let slot = out.get_mut(at..at.checked_add(4)?)?;
+        if *slot != old.to_le_bytes() {
+            return None;
+        }
+        slot.copy_from_slice(&new.to_le_bytes());
+    }
+    Some(out)
+}
+
+/// The files the mod pak gets: each fixed blueprint's `.uasset` and each patched `.uexp`. A file
+/// the game pak does not have, or has in another form, is left out: the game then does what it
+/// always did.
 pub fn files(game_pak: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut f = File::open(game_pak).map_err(|e| format!("{}: {e}", game_pak.display()))?;
     let entries = pak::read_index(&mut f)?;
@@ -180,6 +225,11 @@ pub fn files(game_pak: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
         let (Some(asset), Some(donor)) = (read(&name), read(&format!("{EQUIPMENT}{donor}.uasset"))) else { continue };
         if let Some(fixed) = retarget(&asset, old, new, &donor) {
             out.push((name, fixed));
+        }
+    }
+    for (name, size, values) in FLOAT_PATCHES {
+        if let Some(patched) = read(name).and_then(|data| patch_floats(&data, *size, values)) {
+            out.push((name.to_string(), patched));
         }
     }
     Ok(out)
@@ -279,6 +329,32 @@ mod tests {
         assert!(retarget(&compressed, "T_Mine", "Gas_01", &donor).is_none());
     }
 
+    #[test]
+    fn patches_only_the_expected_floats() {
+        let mut data = vec![0u8; 16];
+        data[4..8].copy_from_slice(&8000f32.to_le_bytes());
+        data[12..16].copy_from_slice(&100f32.to_le_bytes());
+        let values = [(4, 8000.0, 40000.0), (12, 100.0, -2400.0)];
+        let patched = patch_floats(&data, 16, &values).unwrap();
+        assert_eq!(&patched[4..8], &40000f32.to_le_bytes());
+        assert_eq!(&patched[12..16], &(-2400f32).to_le_bytes());
+        assert_eq!(patched[..4], data[..4]);
+        assert_eq!(patched[8..12], data[8..12]);
+        assert!(patch_floats(&data, 17, &values).is_none());
+        assert!(patch_floats(&data[..15], 15, &values).is_none());
+        assert!(patch_floats(&patched, 16, &values).is_none());
+        assert!(patch_floats(&data, 16, &[(14, 0.0, 1.0)]).is_none());
+    }
+
+    #[test]
+    fn tracers_end_where_the_shot_hit() {
+        // The game's life of a tracer, with the 0.01 s floor.
+        let life = |distance: f32| ((distance - TRACER_LENGTH / 2.0) / TRACER_SPEED).max(0.01) - 0.03;
+        for distance in [1200.0, 2500.0, 5000.0, 10000.0] {
+            assert!((life(distance) * TRACER_SPEED - distance).abs() < 0.5, "{distance}");
+        }
+    }
+
     /// The fix on a real dump, not kept in the repository:
     ///
     ///   set FZH_MOD_GAME_PAK=<...\firewall\content\paks\firewall-ps4.pak>
@@ -288,8 +364,21 @@ mod tests {
     fn live_asset_fixes() {
         let game_pak = std::path::PathBuf::from(std::env::var("FZH_MOD_GAME_PAK").expect("set FZH_MOD_GAME_PAK"));
         let fixed = files(&game_pak).unwrap();
-        assert_eq!(fixed.len(), RETARGETS.len());
-        for (name, data) in &fixed {
+        assert_eq!(fixed.len(), RETARGETS.len() + FLOAT_PATCHES.len());
+        let (retargeted, patched) = fixed.split_at(RETARGETS.len());
+        // The property each value belongs to: a float's tag is 25 bytes, a vector's 49.
+        let tags: [&[(usize, &str)]; 2] = [&[(25, "TracerSpeed"), (25, "TracerLength")], &[(49, "MinOutput")]];
+        for (((name, data), (patch_name, _, values)), tags) in patched.iter().zip(FLOAT_PATCHES).zip(tags) {
+            assert_eq!(name, patch_name);
+            let header = pak::read_files(&game_pak, &[name.replace(".uexp", ".uasset").as_str()]).unwrap().remove(0);
+            let (table, _) = names(&header, &layout(&header).unwrap()).unwrap();
+            for (&(at, _, new), &(tag, property)) in values.iter().zip(tags) {
+                assert_eq!(table[i32_at(data, at - tag).unwrap() as usize].0, property);
+                assert_eq!(data[at..at + 4], new.to_le_bytes());
+            }
+            println!("{name}: {} bytes", data.len());
+        }
+        for (name, data) in retargeted {
             let l = layout(data).unwrap();
             let (table, _) = names(data, &l).unwrap();
             println!("{name}: {} bytes", data.len());
