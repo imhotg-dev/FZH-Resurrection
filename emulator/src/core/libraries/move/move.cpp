@@ -1043,6 +1043,16 @@ static void HideGunForGrenade(u64 gun) {
 // mesh parts, the one nearest the hand, wears that mesh while the grenade is held (kept showing by
 // HideGunForGrenade, g_nade_part) and gets its own back on letting go.
 static std::atomic<u32> g_spot_resets{0};
+static Core::Vr::Vec3 g_nade_shift{0.0f, 0.0f, 0.0f};
+static void AddRelative(u64 component, float x, float y, float z) {
+    struct V3 {
+        float x, y, z;
+    };
+    using AddRel = void(PS4_SYSV_ABI*)(u64, V3, bool, void*, bool);
+    alignas(16) static u8 hit[0x200];
+    std::memset(hit, 0, sizeof(hit));
+    reinterpret_cast<AddRel>(0x801d2ed20ULL)(component, V3{x, y, z}, false, hit, true);
+}
 static void GrenadeInHand(u64 gun, u64 pawn) {
     using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
     using SetVisible = void(PS4_SYSV_ABI*)(u64, bool, bool);
@@ -1100,7 +1110,9 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
         if (g_nade_part != 0) {
             if (ok_obj(g_nade_part, 0x6a0)) {
                 set_mesh(g_nade_part, own_mesh);
+                AddRelative(g_nade_part, -g_nade_shift.x, -g_nade_shift.y, -g_nade_shift.z);
             }
+            g_nade_shift = {0.0f, 0.0f, 0.0f};
             LOG_INFO(Lib_Move, "Grenade in hand: gun part {:#x} has its own mesh back",
                      g_nade_part);
             g_nade_part = 0;
@@ -1186,6 +1198,22 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
     own_mesh = *reinterpret_cast<const u64*>(best + 0x698);
     g_nade_part = best;
     set_mesh(best, nade_mesh);
+    // Into the palm (18 Dec, G: "floating about 3 inches above the hand"): moved by the hand's
+    // offset from it, in its parent's axes, with USceneComponent::K2_AddRelativeLocation
+    // (0x1d2ed20: this, delta in xmm0/xmm1, sweep, hit result, teleport); taken back on letting go.
+    {
+        const u64 parent = *reinterpret_cast<const u64*>(best + 0x100);
+        if (ok_obj(parent, 0x1b0)) {
+            const WorldPlace pp = ReadWorld(parent);
+            const WorldPlace bp = ReadWorld(best);
+            const Core::Vr::Vec3 d = Core::Vr::Rotate(
+                Core::Vr::Conjugate(pp.rot),
+                {hand.pos.x - bp.pos.x, hand.pos.y - bp.pos.y, hand.pos.z - bp.pos.z});
+            const auto safe = [](float s) { return std::abs(s) > 1e-3f ? s : 1.0f; };
+            g_nade_shift = {d.x / safe(pp.size.x), d.y / safe(pp.size.y), d.z / safe(pp.size.z)};
+            AddRelative(best, g_nade_shift.x, g_nade_shift.y, g_nade_shift.z);
+        }
+    }
     reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(best, true, false);
     LOG_INFO(Lib_Move,
              "Grenade in hand: gun part {:#x} ({:.0f} cm from the hand, of {} mesh parts) wears "
