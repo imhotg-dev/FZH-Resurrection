@@ -2542,16 +2542,39 @@ struct ObjTable {
     s32 count = 0;
 };
 static ObjTable g_objs{};
+// A slot is read only when its memory is there (18 Dec: a wrong table, picked while the menu
+// loaded, ran past its end and crashed the game). The last readable region is remembered.
+static bool SlotReadable(u64 address) {
+    static thread_local u64 lo = 0, hi = 0;
+    if (address >= lo && address + 8 <= hi) {
+        return true;
+    }
+    MEMORY_BASIC_INFORMATION info{};
+    if (address < 0x10000 || address > 0x7fffffffffffULL ||
+        VirtualQuery(reinterpret_cast<void*>(address), &info, sizeof(info)) == 0 ||
+        info.State != MEM_COMMIT || (info.Protect & (PAGE_READWRITE | PAGE_READONLY)) == 0) {
+        return false;
+    }
+    lo = reinterpret_cast<u64>(info.BaseAddress);
+    hi = lo + info.RegionSize;
+    return address + 8 <= hi;
+}
 static u64 ObjectAt(s32 i) {
     if (g_objs.chunks != 0) {
-        const u64 chunk = *reinterpret_cast<const u64*>(g_objs.chunks + (i / 65536) * 8);
+        const u64 slot = g_objs.chunks + static_cast<u64>(i / 65536) * 8;
+        if (!SlotReadable(slot)) {
+            return 0;
+        }
+        const u64 chunk = *reinterpret_cast<const u64*>(slot);
         if (chunk < 0x1000000000ULL) {
             return 0;
         }
-        return *reinterpret_cast<const u64*>(chunk + static_cast<u64>(i % 65536) * g_objs.stride);
+        const u64 item = chunk + static_cast<u64>(i % 65536) * g_objs.stride;
+        return SlotReadable(item) ? *reinterpret_cast<const u64*>(item) : 0;
     }
     if (g_objs.flat != 0) {
-        return *reinterpret_cast<const u64*>(g_objs.flat + static_cast<u64>(i) * g_objs.stride);
+        const u64 item = g_objs.flat + static_cast<u64>(i) * g_objs.stride;
+        return SlotReadable(item) ? *reinterpret_cast<const u64*>(item) : 0;
     }
     return 0;
 }
