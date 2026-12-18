@@ -428,34 +428,36 @@ static void InstallThrowLog(u64 /*pawn*/) {
     put({0x4C, 0x89, 0xEF});                   // mov rdi, r13       (the game's own moves)
     put({0xC5, 0x78, 0x29, 0xC8});             // vmovaps xmm0, xmm9
     put({0xC5, 0x79, 0x29, 0xC1});             // vmovapd xmm1, xmm8
-    put({0x48, 0x83, 0xEC, 0x78});             // sub rsp, 0x78 (keeps the stack aligned)
-    put({0xC5, 0xF8, 0x11, 0x04, 0x24});       // vmovups [rsp], xmm0
-    put({0xC5, 0xF8, 0x11, 0x4C, 0x24, 0x10}); // vmovups [rsp+0x10], xmm1
-    put({0xC5, 0xF8, 0x11, 0x54, 0x24, 0x20}); // vmovups [rsp+0x20], xmm2
-    put({0xC5, 0xF8, 0x11, 0x5C, 0x24, 0x30}); // vmovups [rsp+0x30], xmm3
-    put({0x48, 0x89, 0x7C, 0x24, 0x40});       // mov [rsp+0x40], rdi
-    put({0x48, 0x89, 0x74, 0x24, 0x48});       // mov [rsp+0x48], rsi
-    put({0x48, 0x89, 0x54, 0x24, 0x50});       // mov [rsp+0x50], rdx
-    put({0x48, 0x89, 0x4C, 0x24, 0x58});       // mov [rsp+0x58], rcx
-    put({0x4C, 0x89, 0x44, 0x24, 0x60});       // mov [rsp+0x60], r8
-    put({0x4C, 0x89, 0x4C, 0x24, 0x68});       // mov [rsp+0x68], r9
-    put({0x48, 0x89, 0xE2});                   // mov rdx, rsp (the saved registers)
-    put({0x48, 0x89, 0xFE});                   // mov rsi, rdi (the pawn)
-    put({0xBF});                               // mov edi, ThrowMagic
+    // Saved: xmm0-xmm5 at 0x00-0x5f (the three FVectors the throw is given: start, then two
+    // more), rdi rsi rdx rcx at 0x60-0x7f. We may change the saved start before it goes back.
+    put({0x48, 0x81, 0xEC, 0x88, 0x00, 0x00, 0x00}); // sub rsp, 0x88 (keeps the stack aligned)
+    put({0xC5, 0xF8, 0x11, 0x04, 0x24});             // vmovups [rsp], xmm0
+    put({0xC5, 0xF8, 0x11, 0x4C, 0x24, 0x10});       // vmovups [rsp+0x10], xmm1
+    put({0xC5, 0xF8, 0x11, 0x54, 0x24, 0x20});       // vmovups [rsp+0x20], xmm2
+    put({0xC5, 0xF8, 0x11, 0x5C, 0x24, 0x30});       // vmovups [rsp+0x30], xmm3
+    put({0xC5, 0xF8, 0x11, 0x64, 0x24, 0x40});       // vmovups [rsp+0x40], xmm4
+    put({0xC5, 0xF8, 0x11, 0x6C, 0x24, 0x50});       // vmovups [rsp+0x50], xmm5
+    put({0x48, 0x89, 0x7C, 0x24, 0x60});             // mov [rsp+0x60], rdi
+    put({0x48, 0x89, 0x74, 0x24, 0x68});             // mov [rsp+0x68], rsi
+    put({0x48, 0x89, 0x54, 0x24, 0x70});             // mov [rsp+0x70], rdx
+    put({0x48, 0x89, 0x4C, 0x24, 0x78});             // mov [rsp+0x78], rcx
+    put({0x48, 0x89, 0xE2});                         // mov rdx, rsp (the saved registers)
+    put({0x48, 0x89, 0xFE});                         // mov rsi, rdi (the pawn)
+    put({0xBF});                                     // mov edi, ThrowMagic
     put32(ThrowMagic);
     put({0xE8}); // call sceMoveGetDeviceInfo
     put32(static_cast<s32>(DeviceInfoStub - (ThrowCave + c.size() + 4)));
-    put({0xC5, 0xF8, 0x10, 0x04, 0x24});       // vmovups xmm0, [rsp]
-    put({0xC5, 0xF8, 0x10, 0x4C, 0x24, 0x10}); // vmovups xmm1, [rsp+0x10]
-    put({0xC5, 0xF8, 0x10, 0x54, 0x24, 0x20}); // vmovups xmm2, [rsp+0x20]
-    put({0xC5, 0xF8, 0x10, 0x5C, 0x24, 0x30}); // vmovups xmm3, [rsp+0x30]
-    put({0x48, 0x8B, 0x7C, 0x24, 0x40});       // mov rdi, [rsp+0x40]
-    put({0x48, 0x8B, 0x74, 0x24, 0x48});       // mov rsi, [rsp+0x48]
-    put({0x48, 0x8B, 0x54, 0x24, 0x50});       // mov rdx, [rsp+0x50]
-    put({0x48, 0x8B, 0x4C, 0x24, 0x58});       // mov rcx, [rsp+0x58]
-    put({0x4C, 0x8B, 0x44, 0x24, 0x60});       // mov r8, [rsp+0x60]
-    put({0x4C, 0x8B, 0x4C, 0x24, 0x68});       // mov r9, [rsp+0x68]
-    put({0x48, 0x83, 0xC4, 0x78});             // add rsp, 0x78
+    put({0xC5, 0xF8, 0x10, 0x04, 0x24});             // vmovups xmm0, [rsp]
+    put({0xC5, 0xF8, 0x10, 0x4C, 0x24, 0x10});       // vmovups xmm1, [rsp+0x10]
+    put({0xC5, 0xF8, 0x10, 0x54, 0x24, 0x20});       // vmovups xmm2, [rsp+0x20]
+    put({0xC5, 0xF8, 0x10, 0x5C, 0x24, 0x30});       // vmovups xmm3, [rsp+0x30]
+    put({0xC5, 0xF8, 0x10, 0x64, 0x24, 0x40});       // vmovups xmm4, [rsp+0x40]
+    put({0xC5, 0xF8, 0x10, 0x6C, 0x24, 0x50});       // vmovups xmm5, [rsp+0x50]
+    put({0x48, 0x8B, 0x7C, 0x24, 0x60});             // mov rdi, [rsp+0x60]
+    put({0x48, 0x8B, 0x74, 0x24, 0x68});             // mov rsi, [rsp+0x68]
+    put({0x48, 0x8B, 0x54, 0x24, 0x70});             // mov rdx, [rsp+0x70]
+    put({0x48, 0x8B, 0x4C, 0x24, 0x78});             // mov rcx, [rsp+0x78]
+    put({0x48, 0x81, 0xC4, 0x88, 0x00, 0x00, 0x00}); // add rsp, 0x88
     put({0x48, 0x83, 0xEC, 0x08});             // sub rsp, 8 (aligned for the game's call)
     put({0x41, 0xFF, 0xD4});                   // call r12 (the game's own call)
     put({0x48, 0x83, 0xC4, 0x08});             // add rsp, 8
@@ -2338,13 +2340,30 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
     }
     if (handle == ThrowMagic) {
         const u64 pawn = reinterpret_cast<u64>(info);
-        const float* r = reinterpret_cast<const float*>(extra);
+        float* r = reinterpret_cast<float*>(extra);
         const bool ours = pawn == g_grenade_pawn.load();
+        // Three FVectors, each as (x y) in one register and z low in the next: start = xmm0/1,
+        // then xmm2/3 and xmm4/5 (18 Dec: start was exactly the left hand).
         LOG_INFO(Lib_Move,
-                 "Grenade THROW ({}): xmm0 ({:.1f} {:.1f} {:.1f} {:.1f}) xmm1 ({:.1f} {:.1f} {:.1f} "
-                 "{:.1f}) xmm2 ({:.1f} {:.1f} {:.1f} {:.1f}) xmm3 ({:.1f} {:.1f} {:.1f} {:.1f})",
-                 ours ? "ours" : "other", r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8],
-                 r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
+                 "Grenade THROW ({}): start ({:.1f} {:.1f} {:.1f}) b ({:.1f} {:.1f} {:.1f}) c "
+                 "({:.1f} {:.1f} {:.1f})",
+                 ours ? "ours" : "other", r[0], r[1], r[4], r[8], r[9], r[12], r[16], r[17], r[20]);
+        if (ours && g_have_left_hand) {
+            // 18 Dec: from the hand it hit our own body and fell at the feet (an impact grenade
+            // went off there), so start 30 cm further out along the way the game throws it.
+            const float dx = r[16], dy = r[17], dz = r[20];
+            const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (std::isfinite(len) && len > 1.0f) {
+                const float k = 30.0f / len;
+                r[0] += dx * k;
+                r[1] += dy * k;
+                r[4] += dz * k;
+                r[6] = r[0]; // xmm1 also carries x y in its top half (the game's own copy)
+                r[7] = r[1];
+                LOG_INFO(Lib_Move, "Grenade THROW: start moved 30 cm out to ({:.1f} {:.1f} {:.1f})",
+                         r[0], r[1], r[4]);
+            }
+        }
         if (ours) {
             if (Readable(pawn + 0x1880, 0x30)) {
                 const float* s = reinterpret_cast<const float*>(pawn + 0x1880);
