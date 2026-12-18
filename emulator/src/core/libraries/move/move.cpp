@@ -1399,6 +1399,20 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
         }
     }
     if (best == 0) {
+        // nade_model.txt "0" in the launcher's folder: no model of its own (18 Dec test: G's
+        // arms shake with the pistol's grenade; is it this model?).
+        bool model_on = true;
+        if (const char* base = std::getenv("LOCALAPPDATA")) {
+            const std::string p = std::string{base} + "\\com.fzh-resurrection.launcher\\nade_model.txt";
+            if (FILE* f = std::fopen(p.c_str(), "r")) {
+                model_on = std::fgetc(f) != '0';
+                std::fclose(f);
+            }
+        }
+        if (!model_on) {
+            LOG_INFO(Lib_Move, "Grenade in hand: own model switched off (nade_model.txt)");
+            return;
+        }
         const bool made = ShowNadeActor(gun, nade_mesh);
         LOG_INFO(Lib_Move, "Grenade in hand: the gun has no static mesh part to borrow; {}",
                  made ? "the grenade's own model is shown instead" : "no model could be made");
@@ -2762,6 +2776,60 @@ static bool FindObjTable(u64 known) {
     g_objs.count = -1;
     return false;
 }
+// Brighter dark maps (18 Dec, G: "is there any way to automatically add to a map that's dark
+// instant brightness"). Each new map is named (its World object is called after it) and logged;
+// map_brightness.txt in the launcher's folder lists "L_Name points", brightness points added on
+// that map (the launcher's Brightness, 50 to 120). The picture output adds it to the player's.
+} // namespace Libraries::Move
+namespace Core::Vr {
+std::atomic<float> g_map_brightness_points{0.0f};
+}
+namespace Libraries::Move {
+static void MapBrightness(u64 world) {
+    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
+    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
+    static u64 done_world = 0;
+    if (world == done_world) {
+        return;
+    }
+    done_world = world;
+    static const char16_t* const names[] = {
+        u"L_Apartments", u"L_Blacksite", u"L_Bunker", u"L_Cargo", u"L_Compound",
+        u"L_Containment", u"L_Data", u"L_Docks", u"L_Embassy", u"L_FakeNews", u"L_Fob",
+        u"L_Gauntlet", u"L_Hangar", u"L_Hotel", u"L_Lobby", u"L_OilRig", u"L_Prepper",
+        u"L_Social", u"L_Tutorial", u"L_UCT", u"L_Warehouse", u"L_Limbo", u"L_MainMenu"};
+    std::string map = "unknown";
+    for (const char16_t* n : names) {
+        u64 name = 0;
+        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, n, 1);
+        if (Readable(world + 0x18, 8) && *reinterpret_cast<const u64*>(world + 0x18) == name) {
+            map.clear();
+            for (const char16_t* c = n; *c != 0; ++c) {
+                map.push_back(static_cast<char>(*c));
+            }
+            break;
+        }
+    }
+    float points = 0.0f;
+    if (const char* base = std::getenv("LOCALAPPDATA")) {
+        const std::string path =
+            std::string{base} + "\\com.fzh-resurrection.launcher\\map_brightness.txt";
+        if (FILE* f = std::fopen(path.c_str(), "r")) {
+            char line[128];
+            while (std::fgets(line, sizeof(line), f) != nullptr) {
+                char name[64]{};
+                float v = 0.0f;
+                if (std::sscanf(line, "%63s %f", name, &v) == 2 && map == name) {
+                    points = std::clamp(v, -50.0f, 70.0f);
+                }
+            }
+            std::fclose(f);
+        }
+    }
+    Core::Vr::g_map_brightness_points.store(points);
+    LOG_INFO(Lib_Move, "Map: {} (world {:#x}), brightness {:+.0f} points from map_brightness.txt",
+             map, world, points);
+}
 static void TendLights(u64 pawn, u64 world) {
     static const bool on = [] {
         const char* value = std::getenv("SHADPS4_VR_FLICKER");
@@ -3414,6 +3482,7 @@ static void TendWeapon(u64 anim) {
             const u64 wfn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(p) + 0x140);
             if (InTitleCode(wfn)) {
                 const u64 w = reinterpret_cast<GetWorldFn>(wfn)(p);
+                MapBrightness(w);
                 TendLights(p, w);
             }
         }
