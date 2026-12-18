@@ -1680,20 +1680,12 @@ struct OpenXrHost::Impl {
                 // held for as long as the grip is (the game shows its arc), and letting go
                 // throws it, wherever the hand has moved to. A squeeze anywhere else never
                 // throws a grenade.
-                // 18 Dec (G, version B): once taken, the grenade stays ready when the grip is let
-                // go (the left hand aims the arc), and a throwing swing of the gun hand throws it.
-                // Only the moment it goes: how far it flies is the game's own.
                 static bool grip_was = false;
                 static bool grenade = false;
-                static XrTime taken_at = 0;
-                static std::optional<XrVector3f> gun_was;
-                static XrTime gun_was_at = 0;
-                static int fast_frames = 0;
-                static float fastest = 0.0f;
-                constexpr float SwingSpeed = 2.0f; // m/s, for two frames running
                 const auto grenade_button = other_hand == 0 ? Buttons::L1 : Buttons::R1;
                 const bool squeezed = (other_hand == 0 ? left_grip : right_grip) >= 0.5f;
-                if (squeezed && !grip_was && !grenade) {
+                if (squeezed && !grip_was) {
+                    grenade = false;
                     XrSpaceLocation eyes{XR_TYPE_SPACE_LOCATION};
                     const auto hand = LocateGrip(other_hand, time);
                     if (hand && !Libraries::Move::LeftHandOnFrontGrip() &&
@@ -1701,37 +1693,15 @@ struct OpenXrHost::Impl {
                         (eyes.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
                         grenade = hand->y >= eyes.pose.position.y - 0.15f;
                     }
-                    if (grenade) {
-                        taken_at = time;
-                        fastest = 0.0f;
-                    }
                     LOG_INFO(Core_Vr, "Grenade: grip squeezed {} the shoulder",
                              grenade ? "over" : "away from");
                 }
-                const auto gun_now = LocateGrip(pad_hand, time);
-                float speed = 0.0f;
-                if (gun_now && gun_was && time > gun_was_at) {
-                    const float dx = gun_now->x - gun_was->x, dy = gun_now->y - gun_was->y,
-                                dz = gun_now->z - gun_was->z;
-                    speed = std::sqrt(dx * dx + dy * dy + dz * dz) /
-                            (static_cast<float>(time - gun_was_at) * 1e-9f);
-                }
-                gun_was = gun_now;
-                gun_was_at = time;
-                fast_frames = speed >= SwingSpeed ? fast_frames + 1 : 0;
-                if (grenade) {
-                    fastest = std::max(fastest, speed);
-                    if (time - taken_at > 300'000'000 && fast_frames >= 2) {
-                        LOG_INFO(Core_Vr, "Grenade: gun hand swung ({:.1f} m/s), thrown", speed);
-                        grenade = false;
-                    } else if (time - taken_at > 30'000'000'000LL) {
-                        LOG_INFO(Core_Vr, "Grenade: no swing in 30 s (fastest {:.1f} m/s), thrown",
-                                 fastest);
-                        grenade = false;
-                    }
+                if (!squeezed && grip_was && grenade) {
+                    LOG_INFO(Core_Vr, "Grenade: let go, thrown");
+                    grenade = false;
                 }
                 grip_was = squeezed;
-                if (grenade) {
+                if (grenade && squeezed) {
                     buttons |= grenade_button;
                 } else {
                     buttons &= ~grenade_button;
