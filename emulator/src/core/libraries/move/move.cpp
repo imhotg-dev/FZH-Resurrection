@@ -1296,44 +1296,6 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
             break;
         }
     }
-    // Still none (18 Dec: a plain pistol is all skeletal): a part of one of the pawn's other guns
-    // (Weapons TArray +0x1928, count +0x1930). That gun is put away somewhere far off, so the
-    // part is held at the hand each frame with USceneComponent::K2_SetWorldLocation (0x1d2f080)
-    // and put back where it was on letting go.
-    if (best == 0 && ok_obj(pawn, 0x1938)) {
-        const u64 list = *reinterpret_cast<const u64*>(pawn + 0x1928);
-        const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1930);
-        if (list >= 0x1000000000ULL && count > 0 && count < 16 &&
-            Readable(list, static_cast<u64>(count) * 8)) {
-            for (s32 k = 0; k < count && best == 0; ++k) {
-                const u64 other = reinterpret_cast<const u64*>(list)[k];
-                if (other == gun || !ok_obj(other, 0x500)) {
-                    continue;
-                }
-                for (const u64 c : tree(other)) {
-                    if (is_static_mesh(c) && *reinterpret_cast<const u64*>(c + 0x698) != 0) {
-                        best = c;
-                        g_nade_part_hidden =
-                            (*reinterpret_cast<const u8*>(c + 0x1bc) & 0x10) == 0;
-                        g_nade_follow = true;
-                        g_nade_home = ReadWorld(c).pos;
-                        break;
-                    }
-                }
-            }
-        }
-        if (best != 0) {
-            own_mesh = *reinterpret_cast<const u64*>(best + 0x698);
-            g_nade_part = best;
-            set_mesh(best, nade_mesh);
-            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(best, true, false);
-            SetWorld(best, hand.pos.x, hand.pos.y, hand.pos.z);
-            LOG_INFO(Lib_Move,
-                     "Grenade in hand: borrowed part {:#x} of another gun, held at the hand",
-                     best);
-            return;
-        }
-    }
     if (best == 0) {
         LOG_INFO(Lib_Move, "Grenade in hand: the gun has no static mesh part to borrow");
         return;
