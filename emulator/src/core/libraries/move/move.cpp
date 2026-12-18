@@ -1113,7 +1113,7 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
             LOG_INFO(Lib_Move, "Grenade in hand: no equipment slot {} (of {})", slot, count);
             return;
         }
-        const u64 a = reinterpret_cast<const u64*>(data)[slot];
+        u64 a = reinterpret_cast<const u64*>(data)[slot];
         const u64 gun_root = *reinterpret_cast<const u64*>(gun + 0x158);
         if (!ok_obj(a, 0x160) || !ok_obj(gun_root, 0x110)) {
             eq = 1;
@@ -1129,8 +1129,37 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
                      parent, a_root);
             return;
         }
-        home_parent = *reinterpret_cast<const u64*>(a_root + 0x100);
-        home_socket = *reinterpret_cast<const u64*>(a_root + 0x108);
+        // 18 Dec, build 3 (moving the game's own grenade into the hand stopped its arc and left it
+        // stuck in the hand): a copy of the same class is made (SpawnActor 0x1facf90, as the chest
+        // magazines), pinned there and shown; on letting go it is destroyed (K2_DestroyActor,
+        // vtable +0x2c8). The game's own one is never touched.
+        using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
+        using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
+        using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
+        const u64 cls = *reinterpret_cast<const u64*>(a + 0x10);
+        const u64 world_fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(gun) + 0x140);
+        const u64 world = InTitleCode(world_fn) ? reinterpret_cast<GetWorldFn>(world_fn)(gun) : 0;
+        if (cls < 0x1000000000ULL || world == 0) {
+            eq = 1;
+            LOG_INFO(Lib_Move, "Grenade in hand: no class ({:#x}) or world ({:#x})", cls, world);
+            return;
+        }
+        const WorldPlace gw = ReadWorld(gun_root);
+        alignas(16) u8 params[0x40]{};
+        reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
+        params[0x28] = 1; // always spawn, whatever is in the way
+        alignas(16) float xf[12]{gw.rot.x, gw.rot.y, gw.rot.z, gw.rot.w, gw.pos.x, gw.pos.y,
+                                 gw.pos.z, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f};
+        const u64 copy = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
+        if (!ok_obj(copy, 0x160) || !ok_obj(*reinterpret_cast<const u64*>(copy + 0x158), 0x110)) {
+            eq = 1;
+            LOG_INFO(Lib_Move, "Grenade in hand: the copy of class {:#x} was not made ({:#x})", cls,
+                     copy);
+            return;
+        }
+        a = copy;
+        home_parent = 0;
+        home_socket = 0;
         const bool pinned = reinterpret_cast<Attach>(0x801a10560ULL)(a, parent, socket, 2, 2, 1, 0);
         eq = a;
         actor_hidden(a, false);
@@ -1171,11 +1200,12 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
                     reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, false, false);
                 }
             }
-            if (ok_obj(home_parent, 0x10)) {
-                reinterpret_cast<Attach>(0x801a10560ULL)(eq, home_parent, home_socket, 2, 2, 1, 0);
-            }
             actor_hidden(eq, true);
-            LOG_INFO(Lib_Move, "Grenade in hand: put back ({} parts off)", shown.size());
+            using Destroy = bool(PS4_SYSV_ABI*)(u64);
+            const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(eq) + 0x2c8);
+            const bool gone = InTitleCode(fn) && reinterpret_cast<Destroy>(fn)(eq);
+            LOG_INFO(Lib_Move, "Grenade in hand: the copy {:#x} {}", eq,
+                     gone ? "destroyed" : "hidden (not destroyed)");
         }
         eq = 0;
         shown.clear();
