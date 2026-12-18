@@ -29,6 +29,7 @@
 #include "common/thread.h"
 #include "common/time_of_day.h"
 #include "core/vr/late_frame_wait.h"
+#include "core/vr/move_direction.h"
 #include "core/vr/openxr_banner_quad.h"
 #include "core/vr/openxr_host.h"
 #include "core/vr/two_hand_aim.h"
@@ -1374,10 +1375,35 @@ struct OpenXrHost::Impl {
         const auto trigger = [](float value) {
             return value < 0.12f ? 0 : static_cast<int>(std::lround(value * 255.0f));
         };
+        // SHADPS4_VR_MOVE_DIRECTION=head: the left stick walks where the head faces, not where
+        // the weapon points as the title has it (see MoveDirection).
+        MoveDirection::Stick walk{move.x, move.y};
+        {
+            static const auto follow = [](const char* name) {
+                const char* value = std::getenv(name);
+                return MoveDirection::Parse(value != nullptr ? value : "",
+                                            MoveDirection::Follow::Weapon);
+            };
+            static const MoveDirection::Follow reference = follow("SHADPS4_VR_MOVE_REFERENCE");
+            static const MoveDirection::Follow wanted = [] {
+                const auto chosen = follow("SHADPS4_VR_MOVE_DIRECTION");
+                LOG_INFO(Core_Vr, "The left stick walks where the {} points",
+                         chosen == MoveDirection::Follow::Head ? "head" : "weapon");
+                return chosen;
+            }();
+            if (wanted != reference && controller_tracked) {
+                const XrQuaternionf& h = head_pose.orientation;
+                const XrQuaternionf& w = controller_pose.orientation;
+                if (const auto left = MoveDirection::Correction(
+                        wanted, reference, Quat{h.x, h.y, h.z, h.w}, Quat{w.x, w.y, w.z, w.w})) {
+                    walk = MoveDirection::Turn(walk, *left);
+                }
+            }
+        }
         // A stick pushed away from the player says +1 here, and 0 on a gamepad.
         const std::array<int, 6> axes{
-            axis(move.x),
-            axis(-move.y),
+            axis(walk.x),
+            axis(-walk.y),
             gamepad_layout ? axis(finger.x) : 128,
             gamepad_layout ? axis(-finger.y) : 128,
             trigger(given(Out::L2)),
