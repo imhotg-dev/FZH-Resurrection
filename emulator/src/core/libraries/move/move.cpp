@@ -927,6 +927,10 @@ static std::atomic<bool> g_grenade_held{false};
 void SetGrenadeHeld(bool held) {
     g_grenade_held.store(held);
 }
+// The gun's parts the grenade hid (shown again on letting go), and the one of them that wears the
+// grenade's mesh meanwhile (left showing).
+static std::vector<u64> g_gun_shown;
+static u64 g_nade_part = 0;
 static void HideGunForGrenade(u64 gun) {
     using SetHidden = void(PS4_SYSV_ABI*)(u64, bool);
     static u64 hidden_gun = 0, hidden_mag = 0;
@@ -957,7 +961,6 @@ static void HideGunForGrenade(u64 gun) {
     // under the gun's root and mesh is walked here (AttachChildren +0x110, count +0x118; bVisible
     // is bit 4 of +0x1bc), each one that shows is hidden on its own (no passing on) and kept in a
     // list, and only those are shown again. Nothing that was hidden before (the box) is touched.
-    static std::vector<u64> shown_before;
     const auto is_comp = [](u64 c) {
         return c >= 0x1000000000ULL && Readable(c, 0x1c0) &&
                InTitleData(*reinterpret_cast<const u64*>(c));
@@ -992,9 +995,9 @@ static void HideGunForGrenade(u64 gun) {
     const auto shows = [](u64 c) { return (*reinterpret_cast<const u8*>(c + 0x1bc) & 0x10) != 0; };
     const auto hide_tree = [&](u64 actor) {
         return walk(actor, [&](u64 c) {
-            if (shows(c)) {
-                if (std::find(shown_before.begin(), shown_before.end(), c) == shown_before.end()) {
-                    shown_before.push_back(c);
+            if (c != g_nade_part && shows(c)) {
+                if (std::find(g_gun_shown.begin(), g_gun_shown.end(), c) == g_gun_shown.end()) {
+                    g_gun_shown.push_back(c);
                 }
                 reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, false, false);
             }
@@ -1004,26 +1007,26 @@ static void HideGunForGrenade(u64 gun) {
     if (want && hidden_gun == 0 && gun >= 0x1000000000ULL) {
         hidden_gun = gun;
         hidden_mag = Readable(gun + 0x478, 8) ? *reinterpret_cast<const u64*>(gun + 0x478) : 0;
-        shown_before.clear();
+        g_gun_shown.clear();
         set(hidden_gun, true);
         set(hidden_mag, true);
         const size_t n_gun = hide_tree(hidden_gun);
         const size_t n_mag = hide_tree(hidden_mag);
         LOG_INFO(Lib_Move,
                  "Grenade: gun {:#x} and magazine {:#x} hidden ({} and {} parts, {} were showing)",
-                 hidden_gun, hidden_mag, n_gun, n_mag, shown_before.size());
+                 hidden_gun, hidden_mag, n_gun, n_mag, g_gun_shown.size());
     }
     if (want && hidden_gun != 0) {
         hide_tree(hidden_gun);
         hide_tree(hidden_mag);
     } else if (!want && hidden_gun != 0) {
-        for (const u64 c : shown_before) {
+        for (const u64 c : g_gun_shown) {
             if (is_comp(c)) {
                 reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, true, false);
             }
         }
-        LOG_INFO(Lib_Move, "Grenade: {} parts shown again", shown_before.size());
-        shown_before.clear();
+        LOG_INFO(Lib_Move, "Grenade: {} parts shown again", g_gun_shown.size());
+        g_gun_shown.clear();
         set(hidden_gun, false);
         set(hidden_mag, false);
         LOG_INFO(Lib_Move, "Grenade: gun {:#x} shown again", hidden_gun);
@@ -1032,31 +1035,43 @@ static void HideGunForGrenade(u64 gun) {
     }
 }
 
-// The grenade in the right hand (18 Dec, G: "a grenade to appear in your right hand"): one of the
-// pawn's Equipment actors (TArray +0x1940, data and count; which one from grenade_slot.txt in the
-// launcher's folder, default 0) is pinned with K2_AttachToComponent (0x1a10560) to the parent and
-// socket the hidden gun's root sits on (its AttachParent +0x100, AttachSocketName +0x108), shown
-// (actor and every component), and on letting go put back where it was and hidden again.
+// The grenade in the right hand (18 Dec, G: "a grenade to appear in your right hand"). Copies of
+// the game's grenade (moved, spawned, even spawned deferred) all stopped its own throw, so nothing
+// of the grenade's is touched but its mesh, read: the pawn's Equipment actor (TArray +0x1940; slot
+// from grenade_slot.txt in the launcher's folder, default 0) has a UStaticMeshComponent (vtable
+// +0x868 is SetStaticMesh 0x1d6e100, its StaticMesh at +0x698). One of the hidden gun's own static
+// mesh parts, the one nearest the hand, wears that mesh while the grenade is held (kept showing by
+// HideGunForGrenade, g_nade_part) and gets its own back on letting go.
 static std::atomic<u32> g_spot_resets{0};
 static void GrenadeInHand(u64 gun, u64 pawn) {
-    using Attach = bool(PS4_SYSV_ABI*)(u64, u64, u64, u32, u32, u32, u32);
-    using SetHidden = void(PS4_SYSV_ABI*)(u64, bool);
+    using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
     using SetVisible = void(PS4_SYSV_ABI*)(u64, bool, bool);
-    static u64 eq = 0, home_parent = 0, home_socket = 0;
-    static std::vector<u64> shown;
+    static u64 own_mesh = 0;
+    static bool tried = false;
+    static bool waiting = false;
+    static u32 resets_at_grab = 0;
     const auto ok_obj = [](u64 p, u64 size) {
         return p >= 0x1000000000ULL && Readable(p, size) &&
                InTitleData(*reinterpret_cast<const u64*>(p));
     };
-    const auto actor_hidden = [&](u64 a, bool hide) {
-        const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(a) + 0x2c0);
-        if (InTitleCode(fn)) {
-            reinterpret_cast<SetHidden>(fn)(a, hide);
+    const auto is_static_mesh = [&](u64 c) {
+        if (!ok_obj(c, 0x6a0)) {
+            return false;
         }
+        const u64 vt = *reinterpret_cast<const u64*>(c);
+        return Readable(vt + 0x868, 8) &&
+               *reinterpret_cast<const u64*>(vt + 0x868) == 0x801d6e100ULL;
     };
     const auto tree = [&](u64 a) {
-        std::vector<u64> out, todo{*reinterpret_cast<const u64*>(a + 0x158)};
-        while (!todo.empty() && out.size() < 64) {
+        std::vector<u64> out;
+        if (!ok_obj(a, 0x160)) {
+            return out;
+        }
+        std::vector<u64> todo{*reinterpret_cast<const u64*>(a + 0x158)};
+        if (Readable(a + 0x3c8, 8)) {
+            todo.push_back(*reinterpret_cast<const u64*>(a + 0x3c8));
+        }
+        while (!todo.empty() && out.size() < 128) {
             const u64 c = todo.back();
             todo.pop_back();
             if (!ok_obj(c, 0x1c0) || std::find(out.begin(), out.end(), c) != out.end()) {
@@ -1074,152 +1089,108 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
         }
         return out;
     };
+    const auto set_mesh = [](u64 c, u64 mesh) {
+        const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(c) + 0x868);
+        reinterpret_cast<SetMeshFn>(fn)(c, mesh);
+    };
     const bool want = g_grenade_held.load();
-    // 18 Dec (G: the grenade showed but the arc never came, and the game never started its aim):
-    // it is shown only once the game has itself begun the throw (it sets the throw spot, counted
-    // in g_spot_resets), so taking the actor out of hiding cannot get in before that.
-    static bool waiting = false;
-    static u32 resets_at_grab = 0;
-    if (want && eq == 0 && !waiting) {
-        waiting = true;
-        resets_at_grab = g_spot_resets.load();
-    }
     if (!want) {
         waiting = false;
-    }
-    if (want && eq == 0 && g_spot_resets.load() == resets_at_grab) {
-        return;
-    }
-    if (want && eq == 0) {
-        if (!ok_obj(pawn, 0x1950) || !ok_obj(gun, 0x160)) {
-            return;
-        }
-        s32 slot = 0;
-        if (const char* base = std::getenv("LOCALAPPDATA")) {
-            const std::string path =
-                std::string{base} + "\\com.fzh-resurrection.launcher\\grenade_slot.txt";
-            if (FILE* f = std::fopen(path.c_str(), "r")) {
-                if (std::fscanf(f, "%d", &slot) != 1) {
-                    slot = 0;
-                }
-                std::fclose(f);
+        tried = false;
+        if (g_nade_part != 0) {
+            if (ok_obj(g_nade_part, 0x6a0)) {
+                set_mesh(g_nade_part, own_mesh);
             }
-        }
-        const u64 data = *reinterpret_cast<const u64*>(pawn + 0x1940);
-        const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1948);
-        if (data < 0x1000000000ULL || slot < 0 || slot >= count || count > 16 ||
-            !Readable(data, static_cast<u64>(count) * 8)) {
-            eq = 1; // nothing to do until let go
-            LOG_INFO(Lib_Move, "Grenade in hand: no equipment slot {} (of {})", slot, count);
-            return;
-        }
-        u64 a = reinterpret_cast<const u64*>(data)[slot];
-        const u64 gun_root = *reinterpret_cast<const u64*>(gun + 0x158);
-        if (!ok_obj(a, 0x160) || !ok_obj(gun_root, 0x110)) {
-            eq = 1;
-            LOG_INFO(Lib_Move, "Grenade in hand: slot {} actor {:#x} not usable", slot, a);
-            return;
-        }
-        const u64 parent = *reinterpret_cast<const u64*>(gun_root + 0x100);
-        const u64 socket = *reinterpret_cast<const u64*>(gun_root + 0x108);
-        const u64 a_root = *reinterpret_cast<const u64*>(a + 0x158);
-        if (!ok_obj(parent, 0x10) || !ok_obj(a_root, 0x110)) {
-            eq = 1;
-            LOG_INFO(Lib_Move, "Grenade in hand: no hand to pin to ({:#x}) or no root ({:#x})",
-                     parent, a_root);
-            return;
-        }
-        // 18 Dec, build 3 (moving the game's own grenade into the hand stopped its arc and left it
-        // stuck in the hand): a copy of the same class is made (SpawnActor 0x1facf90, as the chest
-        // magazines), pinned there and shown; on letting go it is destroyed (K2_DestroyActor,
-        // vtable +0x2c8). The game's own one is never touched.
-        using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
-        using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
-        using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
-        // Build 4 (the copy of the grenade itself still stopped the game's throw: it is a working
-        // grenade): only its look is copied. Its UStaticMeshComponent (the part whose vtable
-        // +0x868 is SetStaticMesh 0x1d6e100, StaticMesh at +0x698) gives the grenade's mesh; a
-        // spare of the gun's magazine (as the chest ones: harmless) is made and its own static
-        // mesh set to the grenade's (the others in it hidden).
-        // Build 5 (the magazine's mesh is a skeletal one: it could not take the grenade's): back to
-        // a copy of the grenade's own class, but spawned deferred (FActorSpawnParameters
-        // bDeferConstruction, bit 2 of +0x29) and never finished, so it has its parts but never
-        // begins play: nothing in it can reach the game's real throw.
-        const u64 cls = *reinterpret_cast<const u64*>(a + 0x10);
-        const u64 world_fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(gun) + 0x140);
-        const u64 world = InTitleCode(world_fn) ? reinterpret_cast<GetWorldFn>(world_fn)(gun) : 0;
-        if (cls < 0x1000000000ULL || world == 0) {
-            eq = 1;
-            LOG_INFO(Lib_Move, "Grenade in hand: no class ({:#x}) or world ({:#x})", cls, world);
-            return;
-        }
-        const WorldPlace gw = ReadWorld(gun_root);
-        alignas(16) u8 params[0x40]{};
-        reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
-        params[0x28] = 1; // always spawn, whatever is in the way
-        params[0x29] |= 0x04; // bDeferConstruction: no construction finish, no BeginPlay
-        alignas(16) float xf[12]{gw.rot.x, gw.rot.y, gw.rot.z, gw.rot.w, gw.pos.x, gw.pos.y,
-                                 gw.pos.z, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f};
-        const u64 copy = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
-        if (!ok_obj(copy, 0x160) || !ok_obj(*reinterpret_cast<const u64*>(copy + 0x158), 0x110)) {
-            eq = 1;
-            LOG_INFO(Lib_Move, "Grenade in hand: the copy of class {:#x} was not made ({:#x})", cls,
-                     copy);
-            return;
-        }
-        a = copy;
-        home_parent = 0;
-        home_socket = 0;
-        const bool pinned = reinterpret_cast<Attach>(0x801a10560ULL)(a, parent, socket, 2, 2, 1, 0);
-        eq = a;
-        actor_hidden(a, false);
-        shown.clear();
-        const auto parts = tree(a);
-        for (const u64 c : parts) {
-            if ((*reinterpret_cast<const u8*>(c + 0x1bc) & 0x10) == 0) {
-                shown.push_back(c);
-            }
-            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, true, false);
-        }
-        const WorldPlace w = ReadWorld(a_root);
-        LOG_INFO(Lib_Move,
-                 "Grenade in hand: slot {} of {}, actor {:#x} (vtable {:#x}) from {:#x}/{:#x} {} to "
-                 "the gun's place {:#x}/{:#x}; {} parts, {} switched on; now at ({:.0f} {:.0f} "
-                 "{:.0f})",
-                 slot, count, a, *reinterpret_cast<const u64*>(a), home_parent, home_socket,
-                 pinned ? "pinned" : "NOT pinned", parent, socket, parts.size(), shown.size(),
-                 w.pos.x, w.pos.y, w.pos.z);
-        for (const u64 c : parts) {
-            LOG_INFO(Lib_Move, "Grenade in hand:   part {:#x} vtable {:#x}", c,
-                     *reinterpret_cast<const u64*>(c));
+            LOG_INFO(Lib_Move, "Grenade in hand: gun part {:#x} has its own mesh back",
+                     g_nade_part);
+            g_nade_part = 0;
         }
         return;
     }
-    if (want && eq > 1 && ok_obj(eq, 0x160)) {
-        for (const u64 c : shown) {
-            if (ok_obj(c, 0x1c0)) {
-                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, true, false);
-            }
+    if (g_nade_part != 0) {
+        if (ok_obj(g_nade_part, 0x1c0)) {
+            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(g_nade_part, true, false);
         }
         return;
     }
-    if (!want && eq != 0) {
-        if (eq > 1 && ok_obj(eq, 0x160)) {
-            for (const u64 c : shown) {
-                if (ok_obj(c, 0x1c0)) {
-                    reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, false, false);
-                }
-            }
-            actor_hidden(eq, true);
-            using Destroy = bool(PS4_SYSV_ABI*)(u64);
-            const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(eq) + 0x2c8);
-            const bool gone = InTitleCode(fn) && reinterpret_cast<Destroy>(fn)(eq);
-            LOG_INFO(Lib_Move, "Grenade in hand: the copy {:#x} {}", eq,
-                     gone ? "destroyed" : "hidden (not destroyed)");
-        }
-        eq = 0;
-        shown.clear();
+    if (tried) {
+        return;
     }
+    // Only once the game has itself begun the throw (it sets the throw spot).
+    if (!waiting) {
+        waiting = true;
+        resets_at_grab = g_spot_resets.load();
+        return;
+    }
+    if (g_spot_resets.load() == resets_at_grab) {
+        return;
+    }
+    tried = true;
+    if (!ok_obj(pawn, 0x1950) || !ok_obj(gun, 0x500)) {
+        return;
+    }
+    s32 slot = 0;
+    if (const char* base = std::getenv("LOCALAPPDATA")) {
+        const std::string path =
+            std::string{base} + "\\com.fzh-resurrection.launcher\\grenade_slot.txt";
+        if (FILE* f = std::fopen(path.c_str(), "r")) {
+            if (std::fscanf(f, "%d", &slot) != 1) {
+                slot = 0;
+            }
+            std::fclose(f);
+        }
+    }
+    const u64 data = *reinterpret_cast<const u64*>(pawn + 0x1940);
+    const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1948);
+    if (data < 0x1000000000ULL || slot < 0 || slot >= count || count > 16 ||
+        !Readable(data, static_cast<u64>(count) * 8)) {
+        LOG_INFO(Lib_Move, "Grenade in hand: no equipment slot {} (of {})", slot, count);
+        return;
+    }
+    const u64 nade = reinterpret_cast<const u64*>(data)[slot];
+    u64 nade_mesh = 0;
+    for (const u64 c : tree(nade)) {
+        if (is_static_mesh(c)) {
+            nade_mesh = *reinterpret_cast<const u64*>(c + 0x698);
+            if (nade_mesh != 0) {
+                break;
+            }
+        }
+    }
+    const u64 gun_root = *reinterpret_cast<const u64*>(gun + 0x158);
+    if (nade_mesh < 0x1000000000ULL || !ok_obj(gun_root, 0x1b0)) {
+        LOG_INFO(Lib_Move, "Grenade in hand: no grenade mesh in slot {} ({:#x})", slot, nade_mesh);
+        return;
+    }
+    const WorldPlace hand = ReadWorld(gun_root);
+    u64 best = 0;
+    float best_d = 1e30f;
+    s32 n_mesh = 0;
+    for (const u64 c : tree(gun)) {
+        if (!is_static_mesh(c) || *reinterpret_cast<const u64*>(c + 0x698) == 0) {
+            continue;
+        }
+        ++n_mesh;
+        const WorldPlace p = ReadWorld(c);
+        const float dx = p.pos.x - hand.pos.x, dy = p.pos.y - hand.pos.y, dz = p.pos.z - hand.pos.z;
+        const float d = dx * dx + dy * dy + dz * dz;
+        if (d < best_d) {
+            best_d = d;
+            best = c;
+        }
+    }
+    if (best == 0) {
+        LOG_INFO(Lib_Move, "Grenade in hand: the gun has no static mesh part to borrow");
+        return;
+    }
+    own_mesh = *reinterpret_cast<const u64*>(best + 0x698);
+    g_nade_part = best;
+    set_mesh(best, nade_mesh);
+    reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(best, true, false);
+    LOG_INFO(Lib_Move,
+             "Grenade in hand: gun part {:#x} ({:.0f} cm from the hand, of {} mesh parts) wears "
+             "the grenade mesh {:#x} from slot {} (its own {:#x})",
+             best, std::sqrt(best_d), n_mesh, nade_mesh, slot, own_mesh);
 }
 
 // What the pawn keeps for its equipment (looking for a grenade model to hold, 18 Dec): the eight
