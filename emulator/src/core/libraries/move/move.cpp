@@ -3189,6 +3189,7 @@ static void MenuTick() {
              menu, cam, comp);
     if (from == 0) {
         ++misses;
+        g_objs = {}; // maybe the wrong table: look again next time
         return;
     }
     comp = from;    world = found_world;
