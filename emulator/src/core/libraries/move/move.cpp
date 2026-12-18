@@ -943,6 +943,20 @@ static void HideGunForGrenade(u64 gun) {
             reinterpret_cast<SetHidden>(fn)(actor, hide);
         }
     };
+    // 18 Dec, build 2: hiding the actor only flashed it (the game shows it again at once), so
+    // its root component is hidden too, with USceneComponent::SetVisibility (0x1d2b8d0, from its
+    // native thunk 0x28052e0: this, visible, to the children too), every frame while held.
+    using SetVisible = void(PS4_SYSV_ABI*)(u64, bool, bool);
+    const auto visible = [](u64 actor, bool on) {
+        if (actor < 0x1000000000ULL || !Readable(actor + 0x158, 8)) {
+            return;
+        }
+        const u64 root = *reinterpret_cast<const u64*>(actor + 0x158);
+        if (root < 0x1000000000ULL || !Readable(root, 8)) {
+            return;
+        }
+        reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(root, on, true);
+    };
     const bool want = g_grenade_held.load();
     if (want && hidden_gun == 0 && gun >= 0x1000000000ULL) {
         hidden_gun = gun;
@@ -950,7 +964,13 @@ static void HideGunForGrenade(u64 gun) {
         set(hidden_gun, true);
         set(hidden_mag, true);
         LOG_INFO(Lib_Move, "Grenade: gun {:#x} and magazine {:#x} hidden", hidden_gun, hidden_mag);
+    }
+    if (want && hidden_gun != 0) {
+        visible(hidden_gun, false);
+        visible(hidden_mag, false);
     } else if (!want && hidden_gun != 0) {
+        visible(hidden_gun, true);
+        visible(hidden_mag, true);
         set(hidden_gun, false);
         set(hidden_mag, false);
         LOG_INFO(Lib_Move, "Grenade: gun {:#x} shown again", hidden_gun);
