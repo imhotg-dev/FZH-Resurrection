@@ -205,7 +205,14 @@ function playerStats(hub, ctx, resource, query, fields) {
         pid = truthy(fromWhere) ? fromWhere : (query.get("objectId") ?? [null])[0];
     }
     const p = ownPlayer(hub, ctx, pid);
-    if (p === null) return INVALID_SESSION;
+    if (p === null) {
+        // A host reads the stats of the players that join it. Anyone playing may read another
+        // player's record, without the preferences; only its owner changes it.
+        const other = ctx.method === "GET" && typeof pid === "string" && hub.backend.anySessionFrom(ctx.ip) ? hub.backend.playerByObjectId(pid) : null;
+        if (other === null) return INVALID_SESSION;
+        const { userPrefs, ...shown } = other;
+        return { status: 200, payload: { results: [shown], count: 1 } };
+    }
     if (ctx.method === "PUT") {
         applyOps(p, fields, false, hub.flags.boosts());
         touch(hub, p);

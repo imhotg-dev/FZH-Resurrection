@@ -65,4 +65,11 @@ export class Status extends WorkerEntrypoint {
     async featureFlags() {
         return hubOf(this.env).featureFlags();
     }
+
+    // Per UTC day, newest first: [{ day, joins, shortStays }] for the last `days` days (1..90).
+    // shortStays counts the joins of another player's room that ended within 15 seconds while
+    // the room lived on: the joins that did not hold.
+    async joinStats(days = 7) {
+        return hubOf(this.env).joinStats(days);
+    }
 }

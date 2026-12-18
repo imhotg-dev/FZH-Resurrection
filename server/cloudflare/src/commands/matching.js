@@ -218,6 +218,7 @@ export function joinRoom({ hub, ws, session, reader }) {
     if (curMembers >= room.maxSlot) room.flagAttr = (room.flagAttr | RoomFlag.Full) >>> 0;
     hub.matching.save(room);
     enterRoom(ws, session, room);
+    hub.matching.countJoin();
 
     const body = encodeProto(shadnet.JoinRoomReply, {
         roomId: u64(room.roomId),
@@ -242,6 +243,9 @@ function leave(hub, session, room, reason, cause) {
     const lifecycle = allHandleLifecycle(hub, room, session.npid);
     const prevOwner = room.ownerMemberId;
     const { ended, newOwner } = removeLeaver(room, me.memberId, lifecycle);
+    if (!ended && prevOwner !== me.memberId) {
+        hub.matching.countLeave((timestampUsec() - Number(me.joinDate)) / 1e6);
+    }
     const ctxId = session.matching.ctxId;
     if (ended) {
         if (room.members.size > 0) {

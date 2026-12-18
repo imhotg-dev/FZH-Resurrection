@@ -227,6 +227,8 @@ public:
     bool RecvPlain(std::vector<u8>* data);
 
     void SetOutgoingLossForTesting(double probability);
+    // Every outgoing packet leaves `delay` plus up to `jitter` later, as over a distant link.
+    void SetOutgoingDelayForTesting(Clock::duration delay, Clock::duration jitter);
 
     // nullopt turns the relay off.
     void SetRelay(const std::optional<RelayConfig>& config);
@@ -294,6 +296,8 @@ private:
     u32 ChooseRelays(PeerPath& path, const Endpoint& peer, Clock::time_point now, u32 usable);
     void SetRoute(PeerPath& path, const Endpoint& peer, u32 relays, const char* reason);
     Error SendDirect(std::span<const u8> packet, const Endpoint& to);
+    Error SendNow(std::span<const u8> packet, const Endpoint& to);
+    void SendDelayed(Clock::time_point now);
     Error SendViaRelay(std::span<const u8> packet, const Endpoint& to, const Endpoint& relay);
     void RelayTimer(Clock::time_point now);
     void HandlePacket(std::span<const u8> packet, const Endpoint& from, Clock::time_point now);
@@ -350,6 +354,14 @@ private:
     u64 iss_state_;
     double loss_for_testing_ = 0.0;
     u64 loss_rng_ = 0x9e3779b97f4a7c15ull;
+    struct DelayedPacket {
+        Clock::time_point due;
+        std::vector<u8> packet;
+        Endpoint to;
+    };
+    Clock::duration delay_for_testing_{};
+    Clock::duration jitter_for_testing_{};
+    std::deque<DelayedPacket> delayed_; // by due time
 
     std::optional<RelayConfig> relay_;
     std::vector<RelayServer> relays_;

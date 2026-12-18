@@ -64,6 +64,7 @@ export class Hub extends DurableObject {
         // its reply has gone out (see notify.js).
         this.replyingTo = null;
         this.afterReply = [];
+        this.notifyDelayMs = Math.max(0, Number.parseInt(env.TEST_NOTIFY_DELAY_MS ?? "", 10) || 0);
     }
 
     async fetch(request) {
@@ -149,6 +150,10 @@ export class Hub extends DurableObject {
 
     featureFlags() {
         return { ...this.flags.all() };
+    }
+
+    joinStats(days) {
+        return this.matching.joins.stats(days);
     }
 
     // A failure to log never stops a session from ending.

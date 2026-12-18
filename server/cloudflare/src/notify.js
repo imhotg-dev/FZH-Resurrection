@@ -15,6 +15,9 @@ function send(ws, packet) {
 export function deliver(hub, ws, packet) {
     if (ws === hub.replyingTo) {
         hub.afterReply.push(packet);
+    } else if (hub.notifyDelayMs > 0) {
+        // Tests on one PC: a notification reaches the other players as late as over the internet.
+        setTimeout(() => send(ws, packet), hub.notifyDelayMs);
     } else {
         send(ws, packet);
     }

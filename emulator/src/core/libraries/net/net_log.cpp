@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
@@ -252,7 +253,12 @@ struct Traffic {
     std::chrono::steady_clock::time_point last_sent{};
     std::chrono::steady_clock::time_point last_received{};
     std::set<std::string> peers;
+    std::chrono::steady_clock::time_point first_datagram{};
+    u32 traced = 0;
 };
+
+constexpr u32 TracedDatagrams = 64;
+constexpr size_t TracedBytes = 24;
 
 std::mutex g_traffic_mutex;
 std::map<OrbisNetId, Traffic> g_traffic; // guarded by g_traffic_mutex
@@ -293,6 +299,45 @@ void NoteP2PPeer(OrbisNetId s, bool sent, const OrbisNetSockaddr* addr, u32 len)
         }
     }
     LOG_INFO(Lib_Net, "socket {}: first P2P packet {} {}", s, sent ? "to" : "from", text);
+}
+
+void TraceP2PDatagram(OrbisNetId s, bool sent, const void* data, s64 bytes,
+                      const OrbisNetSockaddr* addr, u32 len) {
+    if (data == nullptr || bytes <= 0 || addr == nullptr ||
+        addr->sa_family != ORBIS_NET_AF_INET || len < sizeof(OrbisNetSockaddrIn)) {
+        return;
+    }
+    OrbisNetSockaddrIn in;
+    std::memcpy(&in, addr, sizeof(in));
+    if (in.sin_vport == 0) {
+        return; // not P2P
+    }
+    u32 index = 0;
+    long long elapsed_ms = 0;
+    {
+        std::scoped_lock lock{g_traffic_mutex};
+        auto& t = g_traffic[s];
+        if (t.traced >= TracedDatagrams) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (t.traced == 0) {
+            t.first_datagram = now;
+        }
+        index = ++t.traced;
+        elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - t.first_datagram).count();
+    }
+    const auto* p = static_cast<const u8*>(data);
+    const size_t shown = std::min<size_t>(static_cast<size_t>(bytes), TracedBytes);
+    std::string hex;
+    hex.reserve(shown * 3);
+    for (size_t i = 0; i < shown; ++i) {
+        fmt::format_to(std::back_inserter(hex), "{}{:02x}", i == 0 ? "" : " ", p[i]);
+    }
+    LOG_INFO(Lib_Net, "socket {} datagram {} of the first {}, +{} ms: {} {} {} bytes [{}{}]", s,
+             index, TracedDatagrams, elapsed_ms, sent ? "to" : "from", FormatSockaddr(addr, len),
+             bytes, hex, static_cast<size_t>(bytes) > shown ? " ..." : "");
 }
 
 void LogSocketClosed(OrbisNetId s) {
