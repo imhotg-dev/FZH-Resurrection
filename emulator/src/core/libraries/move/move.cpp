@@ -401,25 +401,19 @@ static void InstallArmPatch() {
 }
 
 static bool Readable(u64 address, u64 length);
-// Logging only (see ThrowMagic): points the pawn's vt+0x1a68 at a cave that saves the
-// registers, tells us, puts them back and jumps on to the game's own function.
-static void InstallThrowLog(u64 pawn) {
-    if (!Readable(pawn, 8)) {
+// Logging only (see ThrowMagic). 18 Dec: writing the pawn's table failed (read-only), so the
+// call site itself (0x381f9de: mov rdi,r13; vmovaps xmm0,xmm9; vmovapd xmm1,xmm8; call r12, 14
+// bytes, a jump target at its start only) becomes a call to a cave that does the same moves,
+// saves the registers, tells us, puts them back and makes the game's own call.
+static constexpr u64 ThrowSite = 0x80381f9deULL;
+static void InstallThrowLog(u64 /*pawn*/) {
+    static constexpr u8 SiteExpected[14]{0x4C, 0x89, 0xEF, 0xC5, 0x78, 0x29, 0xC8,
+                                         0xC5, 0x79, 0x29, 0xC1, 0x41, 0xFF, 0xD4};
+    if (std::memcmp(reinterpret_cast<const u8*>(ThrowSite), SiteExpected, 14) != 0) {
+        LOG_WARNING(Lib_Move, "Grenade log: the throw code is not as expected, not hooked");
         return;
     }
-    const u64 vt = *reinterpret_cast<const u64*>(pawn);
-    const u64 slot = vt + 0x1a68;
-    if (!Readable(slot, 8)) {
-        LOG_WARNING(Lib_Move, "Grenade log: the pawn's table is not readable, not hooked");
-        return;
-    }
-    const u64 now = *reinterpret_cast<const u64*>(slot);
-    if (now != ThrowTarget) {
-        LOG_WARNING(Lib_Move, "Grenade log: table slot holds {:#x}, not {:#x}; not hooked", now,
-                    ThrowTarget);
-        return;
-    }
-    for (u64 a = ThrowCave; a < ThrowCave + 0xa0; ++a) {
+    for (u64 a = ThrowCave; a < ThrowCave + 0xc0; ++a) {
         if (*reinterpret_cast<const u8*>(a) != 0) {
             LOG_WARNING(Lib_Move, "Grenade log: the spare space is in use, not hooked");
             return;
@@ -431,6 +425,9 @@ static void InstallThrowLog(u64 pawn) {
         const u8* p = reinterpret_cast<const u8*>(&v);
         c.insert(c.end(), p, p + 4);
     };
+    put({0x4C, 0x89, 0xEF});                   // mov rdi, r13       (the game's own moves)
+    put({0xC5, 0x78, 0x29, 0xC8});             // vmovaps xmm0, xmm9
+    put({0xC5, 0x79, 0x29, 0xC1});             // vmovapd xmm1, xmm8
     put({0x48, 0x83, 0xEC, 0x78});             // sub rsp, 0x78 (keeps the stack aligned)
     put({0xC5, 0xF8, 0x11, 0x04, 0x24});       // vmovups [rsp], xmm0
     put({0xC5, 0xF8, 0x11, 0x4C, 0x24, 0x10}); // vmovups [rsp+0x10], xmm1
@@ -459,17 +456,20 @@ static void InstallThrowLog(u64 pawn) {
     put({0x4C, 0x8B, 0x44, 0x24, 0x60});       // mov r8, [rsp+0x60]
     put({0x4C, 0x8B, 0x4C, 0x24, 0x68});       // mov r9, [rsp+0x68]
     put({0x48, 0x83, 0xC4, 0x78});             // add rsp, 0x78
-    put({0xE9}); // jmp to the game's own function
-    put32(static_cast<s32>(ThrowTarget - (ThrowCave + c.size() + 4)));
-    const u64 cave = ThrowCave;
-    if (!WriteCode(ThrowCave, c.data(), c.size()) ||
-        !WriteCode(slot, reinterpret_cast<const u8*>(&cave), sizeof(cave))) {
+    put({0x48, 0x83, 0xEC, 0x08});             // sub rsp, 8 (aligned for the game's call)
+    put({0x41, 0xFF, 0xD4});                   // call r12 (the game's own call)
+    put({0x48, 0x83, 0xC4, 0x08});             // add rsp, 8
+    put({0xC3});                               // ret
+    u8 site[14]{0xE8, 0, 0, 0, 0, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+    const s32 to_cave = static_cast<s32>(ThrowCave - (ThrowSite + 5));
+    std::memcpy(&site[1], &to_cave, 4);
+    if (c.size() > 0xc0 || !WriteCode(ThrowCave, c.data(), c.size()) ||
+        !WriteCode(ThrowSite, site, sizeof(site))) {
         LOG_WARNING(Lib_Move, "Grenade log: could not write the hook");
         return;
     }
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
-    LOG_INFO(Lib_Move, "Grenade log: hooked the throw hand-off (table {:#x}, {} bytes)", vt,
-             c.size());
+    LOG_INFO(Lib_Move, "Grenade log: hooked the throw call ({} bytes)", c.size());
 }
 
 static bool HoldBlend() {
