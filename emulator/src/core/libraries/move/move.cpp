@@ -1037,6 +1037,7 @@ static void HideGunForGrenade(u64 gun) {
 // launcher's folder, default 0) is pinned with K2_AttachToComponent (0x1a10560) to the parent and
 // socket the hidden gun's root sits on (its AttachParent +0x100, AttachSocketName +0x108), shown
 // (actor and every component), and on letting go put back where it was and hidden again.
+static std::atomic<u32> g_spot_resets{0};
 static void GrenadeInHand(u64 gun, u64 pawn) {
     using Attach = bool(PS4_SYSV_ABI*)(u64, u64, u64, u32, u32, u32, u32);
     using SetHidden = void(PS4_SYSV_ABI*)(u64, bool);
@@ -1074,6 +1075,21 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
         return out;
     };
     const bool want = g_grenade_held.load();
+    // 18 Dec (G: the grenade showed but the arc never came, and the game never started its aim):
+    // it is shown only once the game has itself begun the throw (it sets the throw spot, counted
+    // in g_spot_resets), so taking the actor out of hiding cannot get in before that.
+    static bool waiting = false;
+    static u32 resets_at_grab = 0;
+    if (want && eq == 0 && !waiting) {
+        waiting = true;
+        resets_at_grab = g_spot_resets.load();
+    }
+    if (!want) {
+        waiting = false;
+    }
+    if (want && eq == 0 && g_spot_resets.load() == resets_at_grab) {
+        return;
+    }
     if (want && eq == 0) {
         if (!ok_obj(pawn, 0x1950) || !ok_obj(gun, 0x160)) {
             return;
@@ -1158,6 +1174,7 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
             if (ok_obj(home_parent, 0x10)) {
                 reinterpret_cast<Attach>(0x801a10560ULL)(eq, home_parent, home_socket, 2, 2, 1, 0);
             }
+            actor_hidden(eq, true);
             LOG_INFO(Lib_Move, "Grenade in hand: put back ({} parts off)", shown.size());
         }
         eq = 0;
@@ -2858,6 +2875,9 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
             throw_log_tried = true;
             InstallThrowLog(pawn);
             InstallArcStart();
+        }
+        if (pawn == g_grenade_pawn.load()) {
+            g_spot_resets.fetch_add(1);
         }
         if (pawn == g_grenade_pawn.load() && g_have_left_hand) {
             PlaceGrenadeSpot(g_last_left_hand);

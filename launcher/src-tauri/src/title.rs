@@ -11,7 +11,7 @@ use std::path::Path;
 
 /// The input that asks for the REBORN title. It names the pictures' version: the mod pak is only
 /// rebuilt when its inputs change, so a new picture needs a new name here (18 Dec: 70%, 3D).
-pub const TITLE: &str = "--title=18dec-bolt2";
+pub const TITLE: &str = "--title=18dec-big";
 
 const PIXEL_FORMAT: &[u8] = b"PF_B8G8R8A8\0";
 const FOLDER: &str = "Firewall/Content/Main/Art/UI/Textures/ElementImages/";
