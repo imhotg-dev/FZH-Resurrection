@@ -1084,6 +1084,8 @@ static void AddLocalTurn(u64 component, float pitch, float yaw, float roll) {
 // How the grenade is turned in the hand (18 Dec, G: "upside down"): pitch yaw roll in degrees from
 // nade_rot.txt in the launcher's folder (read at each grab, so it can be tuned), else roll 180.
 static float g_nade_turn[3]{0.0f, 0.0f, 0.0f};
+// The borrowed part was hidden before (a gun with no showing static mesh part).
+static bool g_nade_part_hidden = false;
 static void GrenadeInHand(u64 gun, u64 pawn) {
     using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
     using SetVisible = void(PS4_SYSV_ABI*)(u64, bool, bool);
@@ -1154,6 +1156,10 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
                 AddRelative(g_nade_part, -g_nade_shift.x, -g_nade_shift.y, -g_nade_shift.z);
             }
             g_nade_shift = {0.0f, 0.0f, 0.0f};
+            if (g_nade_part_hidden && ok_obj(g_nade_part, 0x1c0)) {
+                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(g_nade_part, false, false);
+            }
+            g_nade_part_hidden = false;
             LOG_INFO(Lib_Move, "Grenade in hand: gun part {:#x} has its own mesh back",
                      g_nade_part);
             g_nade_part = 0;
@@ -1220,20 +1226,30 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
     u64 best = 0;
     float best_d = 1e30f;
     s32 n_mesh = 0;
-    for (const u64 c : tree(gun)) {
-        // Only a part that was showing (18 Dec: on the pistol the nearest was the hidden glowing
-        // rack ball, left lit after the throw).
-        if (!is_static_mesh(c) || *reinterpret_cast<const u64*>(c + 0x698) == 0 ||
-            std::find(g_gun_shown.begin(), g_gun_shown.end(), c) == g_gun_shown.end()) {
-            continue;
+    // A part that was showing first (18 Dec: on the pistol the nearest was the hidden glowing
+    // rack ball, left lit after the throw); if the gun has none (18 Dec: a plain gun from a
+    // custom loadout), any static mesh part, hidden again on letting go.
+    for (const bool shown_only : {true, false}) {
+        for (const u64 c : tree(gun)) {
+            const bool shown =
+                std::find(g_gun_shown.begin(), g_gun_shown.end(), c) != g_gun_shown.end();
+            if (!is_static_mesh(c) || *reinterpret_cast<const u64*>(c + 0x698) == 0 ||
+                (shown_only && !shown)) {
+                continue;
+            }
+            ++n_mesh;
+            const WorldPlace p = ReadWorld(c);
+            const float dx = p.pos.x - hand.pos.x, dy = p.pos.y - hand.pos.y,
+                        dz = p.pos.z - hand.pos.z;
+            const float d = dx * dx + dy * dy + dz * dz;
+            if (d < best_d) {
+                best_d = d;
+                best = c;
+                g_nade_part_hidden = !shown;
+            }
         }
-        ++n_mesh;
-        const WorldPlace p = ReadWorld(c);
-        const float dx = p.pos.x - hand.pos.x, dy = p.pos.y - hand.pos.y, dz = p.pos.z - hand.pos.z;
-        const float d = dx * dx + dy * dy + dz * dz;
-        if (d < best_d) {
-            best_d = d;
-            best = c;
+        if (best != 0) {
+            break;
         }
     }
     if (best == 0) {
@@ -2418,7 +2434,19 @@ static void TendDust(u64 pawn) {
     }
     u64 name = 0;
     reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, u"P_DustMotes_01", 1);
-    const u64 dust = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
+    u64 dust = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
+    if (dust < 0x1000000000ULL && tries == 1) {
+        // Not in this map: loaded from the game's files with StaticLoadObject (0x7ef0a0: class,
+        // outer, name, file name, load flags, sandbox, allow reconciliation; the one that says
+        // "Failed to find object" when it cannot).
+        using LoadFn = u64(PS4_SYSV_ABI*)(u64, u64, const char16_t*, const char16_t*, u32, u64,
+                                          bool);
+        dust = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(
+            0, 0,
+            u"/Game/Main/Art/Effects/Ambient/DustMotes/Particles/P_DustMotes_01.P_DustMotes_01",
+            nullptr, 0, 0, true);
+        LOG_INFO(Lib_Move, "Dust: loaded P_DustMotes_01 from the game's files: {:#x}", dust);
+    }
     const u64 root = *reinterpret_cast<const u64*>(pawn + 0x158);
     if (dust < 0x1000000000ULL || root < 0x1000000000ULL) {
         if (tries == 1) {
