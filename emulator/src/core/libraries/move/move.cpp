@@ -2770,7 +2770,7 @@ static void TendLights(u64 pawn, u64 world) {
 // StaticLoadObject, and placed with SetActorTransform (0x1a1ec30) from where the player first
 // stood, facing their way. xmas.txt in the launcher's folder (read every 2 s, so it is placed
 // live): one line per thing: model path, forward right up in cm, turn in degrees, size.
-static void TendXmas(u64 pawn, u64 world) {
+static void TendXmas(u64 world, const WorldPlace& start) {
     using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
     using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
     using LoadFn = u64(PS4_SYSV_ABI*)(u64, u64, const char16_t*, const char16_t*, u32, u64, bool);
@@ -2795,7 +2795,7 @@ static void TendXmas(u64 pawn, u64 world) {
     if (!on || world == 0) {
         return;
     }
-    if (++frame % 120 != 0) {
+    if (++frame % 60 != 0) {
         return;
     }
     const auto find = [](const char16_t* text) {
@@ -2806,17 +2806,10 @@ static void TendXmas(u64 pawn, u64 world) {
     if (world != done_world) {
         done_world = world;
         things.clear();
-        in_menu = find(u"SM_MainMenuWires_01") >= 0x1000000000ULL;
-        LOG_INFO(Lib_Move, "Christmas: {} the main menu", in_menu ? "in" : "not in");
-        if (!in_menu) {
-            return;
-        }
-        const u64 root = *reinterpret_cast<const u64*>(pawn + 0x158);
-        if (root < 0x1000000000ULL) {
-            in_menu = false;
-            return;
-        }
-        origin = ReadWorld(root);
+        in_menu = true;
+        origin = start;
+        LOG_INFO(Lib_Move, "Christmas: main menu world {:#x}, placed from ({:.0f} {:.0f} {:.0f})",
+                 world, origin.pos.x, origin.pos.y, origin.pos.z);
     }
     if (!in_menu) {
         return;
@@ -2938,6 +2931,79 @@ static void TendXmas(u64 pawn, u64 world) {
     }
     things = std::move(wanted);
 }
+// The main menu has no player (TendWeapon never runs there), so this runs from the game's own
+// thread in sceMoveReadStateLatest. In the menu (its cable mesh SM_MainMenuWires_01 is loaded):
+// the World object and the cable mesh's component are found among all objects; the corner is
+// placed from that component.
+static void MenuTick() {
+    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
+    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
+    static u32 calls = 0;
+    static u64 world = 0;
+    static WorldPlace start{};
+    static u32 misses = 0;
+    if (++calls % 30 != 0) {
+        if (world != 0) {
+            TendXmas(world, start);
+        }
+        return;
+    }
+    const auto find = [](const char16_t* text) {
+        u64 name = 0;
+        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, text, 1);
+        return reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
+    };
+    const u64 wires = find(u"SM_MainMenuWires_01");
+    if (wires < 0x1000000000ULL) {
+        if (world != 0) {
+            LOG_INFO(Lib_Move, "Christmas: left the main menu");
+        }
+        world = 0;
+        return;
+    }
+    if (world != 0) {
+        if (Readable(world, 0x20) && *reinterpret_cast<const u64*>(world + 0x10) != 0) {
+            TendXmas(world, start);
+            return;
+        }
+        world = 0;
+    }
+    if (misses > 20 || !FindObjTable(wires)) {
+        return;
+    }
+    const u64 world_cls = find(u"World");
+    const u64 smc_cls = find(u"StaticMeshComponent");
+    u64 found_world = 0, comp = 0;
+    s32 n_worlds = 0;
+    for (s32 i = 0; i < g_objs.count; ++i) {
+        const u64 o = ObjectAt(i);
+        if (o < 0x1000000000ULL || !Readable(o, 0x20)) {
+            continue;
+        }
+        if ((*reinterpret_cast<const u32*>(o + 0x8) & 0x30) != 0) {
+            continue;
+        }
+        const u64 cls = *reinterpret_cast<const u64*>(o + 0x10);
+        if (cls == world_cls && world_cls != 0) {
+            ++n_worlds;
+            found_world = o;
+        } else if (cls == smc_cls && smc_cls != 0 && comp == 0 && Readable(o, 0x6a0) &&
+                   *reinterpret_cast<const u64*>(o + 0x698) == wires) {
+            comp = o;
+        }
+    }
+    LOG_INFO(Lib_Move,
+             "Christmas: in the main menu: {} worlds (last {:#x}), cable component {:#x} "
+             "(classes {:#x} {:#x})",
+             n_worlds, found_world, comp, world_cls, smc_cls);
+    if (found_world == 0 || comp == 0 || n_worlds != 1) {
+        ++misses;
+        return;
+    }
+    world = found_world;
+    start = ReadWorld(comp);
+    TendXmas(world, start);
+}
 static void TendWeapon(u64 anim) {
     using WeakGet = u64(PS4_SYSV_ABI*)(u64);
     using Call = void(PS4_SYSV_ABI*)(u64);
@@ -3006,7 +3072,6 @@ static void TendWeapon(u64 anim) {
             if (InTitleCode(wfn)) {
                 const u64 w = reinterpret_cast<GetWorldFn>(wfn)(p);
                 TendLights(p, w);
-                TendXmas(p, w);
             }
         }
     }
@@ -3681,6 +3746,7 @@ s32 PS4_SYSV_ABI sceMoveReadStateLatest(s32 handle, OrbisMoveData* data) {
             }
         }
     }
+    MenuTick();
     if (FakeMove()) {
         HostState(data);
         return ORBIS_OK;
