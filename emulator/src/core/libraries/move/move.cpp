@@ -2827,15 +2827,15 @@ static void TendXmas(u64 world, const WorldPlace& start) {
             std::fputs(
                 "# Christmas corner: model, forward right up (cm from where you start; up -90 = the floor), turn, size\n"
                 "/Game/Main/Art/Environment/Props/Global/PlantPotted_01/Meshes/Kit/"
-                "SM_PlantPotted_01_01.SM_PlantPotted_01_01 200 -100 -90 0 1.6\n"
+                "SM_PlantPotted_01_01.SM_PlantPotted_01_01 80 -160 -90 0 1.6\n"
                 "/Game/Main/Art/Environment/Arch/Hotel/HotelAtrium_01/Meshes/Parts/"
-                "SM_HotelAtrium_01_StringLight_01.SM_HotelAtrium_01_StringLight_01 200 -100 30 0 0.3\n"
+                "SM_HotelAtrium_01_StringLight_01.SM_HotelAtrium_01_StringLight_01 80 -160 30 0 0.3\n"
                 "/Game/Main/Art/Environment/Props/Apartment/CardboardBox_01/Meshes/Kit/"
-                "SM_CardboardBox_01_01.SM_CardboardBox_01_01 170 -60 -90 20 0.5\n"
+                "SM_CardboardBox_01_01.SM_CardboardBox_01_01 50 -120 -90 20 0.5\n"
                 "/Game/Main/Art/Environment/Props/Apartment/CardboardBox_01/Meshes/Kit/"
-                "SM_CardboardBox_01_02.SM_CardboardBox_01_02 180 -140 -90 -15 0.45\n"
+                "SM_CardboardBox_01_02.SM_CardboardBox_01_02 60 -200 -90 -15 0.45\n"
                 "/Game/Main/Art/Environment/Props/Apartment/CardboardBox_01/Meshes/Kit/"
-                "SM_CardboardBox_01_03.SM_CardboardBox_01_03 150 -100 -90 40 0.4\n",
+                "SM_CardboardBox_01_03.SM_CardboardBox_01_03 30 -160 -90 40 0.4\n",
                 w);
             std::fclose(w);
         }
@@ -2953,8 +2953,18 @@ static void MenuTick() {
         reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, text, 1);
         return reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
     };
+    // In the menu: its World object is named after the map (L_MainMenu).
+    const u64 world_cls = find(u"World");
+    const u64 menu = find(u"L_MainMenu");
     const u64 wires = find(u"SM_MainMenuWires_01");
-    if (wires < 0x1000000000ULL) {
+    const bool is_world = menu >= 0x1000000000ULL && Readable(menu, 0x20) &&
+                          *reinterpret_cast<const u64*>(menu + 0x10) == world_cls;
+    static u32 logged = 0;
+    if ((logged++ % 20) == 0 && logged < 400) {
+        LOG_INFO(Lib_Move, "Christmas: menu check: L_MainMenu {:#x} (a world: {}), cables {:#x}",
+                 menu, is_world, wires);
+    }
+    if (!is_world) {
         if (world != 0) {
             LOG_INFO(Lib_Move, "Christmas: left the main menu");
         }
@@ -2962,19 +2972,19 @@ static void MenuTick() {
         return;
     }
     if (world != 0) {
-        if (Readable(world, 0x20) && *reinterpret_cast<const u64*>(world + 0x10) != 0) {
+        if (world == menu) {
             TendXmas(world, start);
             return;
         }
         world = 0;
     }
-    if (misses > 20 || !FindObjTable(wires)) {
+    if (misses > 20 || !FindObjTable(menu)) {
         return;
     }
-    const u64 world_cls = find(u"World");
+    // Where to put it from: the menu's camera (CameraActor or CineCameraActor), else the cables.
+    const u64 cam_cls[2]{find(u"CameraActor"), find(u"CineCameraActor")};
     const u64 smc_cls = find(u"StaticMeshComponent");
-    u64 found_world = 0, comp = 0;
-    s32 n_worlds = 0;
+    u64 cam = 0, comp = 0;
     for (s32 i = 0; i < g_objs.count; ++i) {
         const u64 o = ObjectAt(i);
         if (o < 0x1000000000ULL || !Readable(o, 0x20)) {
@@ -2984,23 +2994,28 @@ static void MenuTick() {
             continue;
         }
         const u64 cls = *reinterpret_cast<const u64*>(o + 0x10);
-        if (cls == world_cls && world_cls != 0) {
-            ++n_worlds;
-            found_world = o;
-        } else if (cls == smc_cls && smc_cls != 0 && comp == 0 && Readable(o, 0x6a0) &&
-                   *reinterpret_cast<const u64*>(o + 0x698) == wires) {
+        if (cls == 0) {
+            continue;
+        }
+        if (cam == 0 && (cls == cam_cls[0] || cls == cam_cls[1]) && Readable(o, 0x160)) {
+            const u64 root = *reinterpret_cast<const u64*>(o + 0x158);
+            if (root >= 0x1000000000ULL && Readable(root, 0x1c0)) {
+                cam = root;
+            }
+        } else if (comp == 0 && cls == smc_cls && wires >= 0x1000000000ULL &&
+                   Readable(o, 0x6a0) && *reinterpret_cast<const u64*>(o + 0x698) == wires) {
             comp = o;
         }
     }
-    LOG_INFO(Lib_Move,
-             "Christmas: in the main menu: {} worlds (last {:#x}), cable component {:#x} "
-             "(classes {:#x} {:#x})",
-             n_worlds, found_world, comp, world_cls, smc_cls);
-    if (found_world == 0 || comp == 0 || n_worlds != 1) {
+    const u64 from = cam != 0 ? cam : comp;
+    u64 found_world = menu;
+    LOG_INFO(Lib_Move, "Christmas: in the main menu {:#x}: camera {:#x}, cable component {:#x}",
+             menu, cam, comp);
+    if (from == 0) {
         ++misses;
         return;
     }
-    world = found_world;
+    comp = from;    world = found_world;
     start = ReadWorld(comp);
     TendXmas(world, start);
 }
