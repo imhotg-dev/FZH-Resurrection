@@ -2782,7 +2782,13 @@ static void TendXmas(u64 world, const WorldPlace& start) {
         std::string path;
         float fwd, right, up, turn, size;
         u64 actor;
+        // A coloured light (line "light fwd right up red green blue brightness"): twinkles.
+        bool light;
+        u8 r, g, b;
+        float power;
+        u32 phase;
     };
+    using SetIntensity = void(PS4_SYSV_ABI*)(u64, float);
     static const bool on = [] {
         const char* value = std::getenv("SHADPS4_VR_XMAS");
         return value == nullptr || value[0] != '0';
@@ -2795,7 +2801,20 @@ static void TendXmas(u64 world, const WorldPlace& start) {
     if (!on || world == 0) {
         return;
     }
-    if (++frame % 60 != 0) {
+    // Twinkling: each light fades between dim and bright on its own beat.
+    ++frame;
+    for (auto& t : things) {
+        if (!t.light || t.actor < 0x1000000000ULL || !Readable(t.actor, 0x160)) {
+            continue;
+        }
+        const u64 comp = *reinterpret_cast<const u64*>(t.actor + 0x158);
+        if (comp < 0x1000000000ULL || !Readable(comp, 0x2b0)) {
+            continue;
+        }
+        const float s = 0.5f + 0.5f * std::sin((frame + t.phase) * 0.12f);
+        reinterpret_cast<SetIntensity>(0x801ccc3e0ULL)(comp, t.power * (0.15f + 0.85f * s * s));
+    }
+    if (frame % 60 != 0) {
         return;
     }
     const auto find = [](const char16_t* text) {
@@ -2849,8 +2868,29 @@ static void TendXmas(u64 world, const WorldPlace& start) {
             char model[400]{};
             Thing t{};
             t.size = 1.0f;
-            if (line[0] == '#' || std::sscanf(line, "%399s %f %f %f %f %f", model, &t.fwd,
-                                              &t.right, &t.up, &t.turn, &t.size) < 4) {
+            if (line[0] == '#') {
+                continue;
+            }
+            if (std::strncmp(line, "light ", 6) == 0) {
+                int r = 255, g = 255, b = 255;
+                t.power = 300.0f;
+                if (std::sscanf(line + 6, "%f %f %f %d %d %d %f", &t.fwd, &t.right, &t.up, &r, &g,
+                                &b, &t.power) < 3) {
+                    continue;
+                }
+                t.light = true;
+                t.r = static_cast<u8>(std::clamp(r, 0, 255));
+                t.g = static_cast<u8>(std::clamp(g, 0, 255));
+                t.b = static_cast<u8>(std::clamp(b, 0, 255));
+                t.phase = static_cast<u32>(wanted.size()) * 37u;
+                t.path = "light";
+                wanted.push_back(t);
+                continue;
+            }
+            // Only a full model path (18 Dec: a bare word crashed StaticLoadObject).
+            if (std::sscanf(line, "%399s %f %f %f %f %f", model, &t.fwd, &t.right, &t.up, &t.turn,
+                            &t.size) < 4 ||
+                model[0] != '/' || std::strchr(model, '.') == nullptr) {
                 continue;
             }
             t.path = model;
@@ -2862,10 +2902,21 @@ static void TendXmas(u64 world, const WorldPlace& start) {
     for (size_t i = 0; i < wanted.size(); ++i) {
         if (i < things.size() && things[i].path == wanted[i].path) {
             wanted[i].actor = things[i].actor;
+            if (wanted[i].light && wanted[i].actor >= 0x1000000000ULL &&
+                Readable(wanted[i].actor, 0x160)) {
+                const u64 comp = *reinterpret_cast<const u64*>(wanted[i].actor + 0x158);
+                if (comp >= 0x1000000000ULL && Readable(comp, 0x2b0)) {
+                    u8* c = reinterpret_cast<u8*>(comp + 0x2a8); // LightColor, B G R A
+                    c[0] = wanted[i].b;
+                    c[1] = wanted[i].g;
+                    c[2] = wanted[i].r;
+                }
+            }
         }
     }
-    for (size_t i = wanted.size(); i < things.size(); ++i) {
-        if (things[i].actor != 0 && Readable(things[i].actor, 0x160)) {
+    for (size_t i = 0; i < things.size(); ++i) {
+        const bool kept = i < wanted.size() && wanted[i].actor == things[i].actor;
+        if (!kept && things[i].actor >= 0x1000000000ULL && Readable(things[i].actor, 0x160)) {
             // Not wanted any more: shrunk away.
             alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.001f, 0.001f, 0.001f, 0};
             reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(things[i].actor, xf, 0, 0, 0);
@@ -2878,6 +2929,39 @@ static void TendXmas(u64 world, const WorldPlace& start) {
     for (auto& t : wanted) {
         if (t.actor != 0 && !Readable(t.actor, 0x160)) {
             t.actor = 0;
+        }
+        if (t.actor == 0 && t.light) {
+            const u64 cls = find(u"PointLight");
+            if (cls < 0x1000000000ULL) {
+                LOG_INFO(Lib_Move, "Christmas: no PointLight class");
+                t.actor = 1;
+                continue;
+            }
+            alignas(16) u8 params[0x40]{};
+            reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
+            params[0x28] = 1;
+            alignas(16) float xf[12]{0, 0, 0, 1, origin.pos.x, origin.pos.y, origin.pos.z, 0,
+                                     1, 1, 1, 0};
+            const u64 actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
+            const u64 comp = actor >= 0x1000000000ULL
+                                 ? *reinterpret_cast<const u64*>(actor + 0x158)
+                                 : 0;
+            if (comp < 0x1000000000ULL || !Readable(comp, 0x2b0)) {
+                LOG_INFO(Lib_Move, "Christmas: light not made ({:#x})", actor);
+                t.actor = 1;
+                continue;
+            }
+            u8* c = reinterpret_cast<u8*>(comp + 0x2a8);
+            LOG_INFO(Lib_Move,
+                     "Christmas: light {:#x}: mobility {}, brightness {:.0f}, colour {} {} {} {}",
+                     actor, *reinterpret_cast<const u8*>(comp + 0x1be),
+                     *reinterpret_cast<const float*>(comp + 0x2a4), c[0], c[1], c[2], c[3]);
+            *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
+            c[0] = t.b;
+            c[1] = t.g;
+            c[2] = t.r;
+            reinterpret_cast<SetIntensity>(0x801ccc3e0ULL)(comp, t.power);
+            t.actor = actor;
         }
         if (t.actor == 0) {
             const u64 cls = find(u"StaticMeshActor");
