@@ -474,6 +474,57 @@ static void InstallThrowLog(u64 /*pawn*/) {
     LOG_INFO(Lib_Move, "Grenade log: hooked the throw call ({} bytes)", c.size());
 }
 
+// 18 Dec, version B: the arc (the throw preview, the same function that sets the throw spot)
+// starts at a socket on the held item: 0x382f905 `call [rcx+0x400]` (the mesh's socket place,
+// returned as x y in xmm0 and z in xmm1). The call becomes a call to a cave that makes the same
+// call, then lets us put the left hand there instead. Same direction as before (the game's aim).
+static constexpr s32 ArcMagic = 0x7FC0DE06;
+static constexpr u64 ArcCave = 0x804b7c200ULL;
+static constexpr u64 ArcSite = 0x80382f905ULL;
+static void InstallArcStart() {
+    static constexpr u8 SiteExpected[6]{0xFF, 0x91, 0x00, 0x04, 0x00, 0x00};
+    if (std::memcmp(reinterpret_cast<const u8*>(ArcSite), SiteExpected, 6) != 0) {
+        LOG_WARNING(Lib_Move, "Grenade arc: the arc code is not as expected, not hooked");
+        return;
+    }
+    for (u64 a = ArcCave; a < ArcCave + 0x40; ++a) {
+        if (*reinterpret_cast<const u8*>(a) != 0) {
+            LOG_WARNING(Lib_Move, "Grenade arc: the spare space is in use, not hooked");
+            return;
+        }
+    }
+    std::vector<u8> c;
+    const auto put = [&c](std::initializer_list<u8> b) { c.insert(c.end(), b); };
+    const auto put32 = [&c](s32 v) {
+        const u8* p = reinterpret_cast<const u8*>(&v);
+        c.insert(c.end(), p, p + 4);
+    };
+    put({0x48, 0x83, 0xEC, 0x28});             // sub rsp, 0x28 (aligned for both calls)
+    put({0xFF, 0x91, 0x00, 0x04, 0x00, 0x00}); // call [rcx+0x400] (the game's own call)
+    put({0xC5, 0xF8, 0x13, 0x04, 0x24});       // vmovlps [rsp], xmm0   (x y)
+    put({0xC5, 0xFA, 0x11, 0x4C, 0x24, 0x08}); // vmovss [rsp+8], xmm1  (z)
+    put({0x48, 0x89, 0xDE});                   // mov rsi, rbx (the pawn)
+    put({0x48, 0x89, 0xE2});                   // mov rdx, rsp (the place)
+    put({0xBF});                               // mov edi, ArcMagic
+    put32(ArcMagic);
+    put({0xE8}); // call sceMoveGetDeviceInfo
+    put32(static_cast<s32>(DeviceInfoStub - (ArcCave + c.size() + 4)));
+    put({0xC5, 0xFB, 0x10, 0x04, 0x24});       // vmovsd xmm0, [rsp]
+    put({0xC5, 0xFA, 0x10, 0x4C, 0x24, 0x08}); // vmovss xmm1, [rsp+8]
+    put({0x48, 0x83, 0xC4, 0x28});             // add rsp, 0x28
+    put({0xC3});                               // ret
+    u8 site[6]{0xE8, 0, 0, 0, 0, 0x90};
+    const s32 to_cave = static_cast<s32>(ArcCave - (ArcSite + 5));
+    std::memcpy(&site[1], &to_cave, 4);
+    if (c.size() > 0x40 || !WriteCode(ArcCave, c.data(), c.size()) ||
+        !WriteCode(ArcSite, site, sizeof(site))) {
+        LOG_WARNING(Lib_Move, "Grenade arc: could not write the hook");
+        return;
+    }
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    LOG_INFO(Lib_Move, "Grenade arc: hooked the arc start ({} bytes)", c.size());
+}
+
 static bool HoldBlend() {
     static const bool on = [] {
         const char* value = std::getenv("SHADPS4_VR_ARM_HOLD");
@@ -2338,6 +2389,32 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
         EndLeftArm(reinterpret_cast<u8*>(info));
         return ORBIS_OK;
     }
+    if (handle == ArcMagic) {
+        // The arc's start: the left hand, for our own pawn, when the hand is known.
+        const u64 pawn = reinterpret_cast<u64>(info);
+        float* r = reinterpret_cast<float*>(extra);
+        static u32 n = 0;
+        const bool log = (n++ % 120) == 0;
+        if (pawn == g_grenade_pawn.load() && g_have_left_hand) {
+            if (const auto w = ToWorld(g_last_left_hand)) {
+                if (std::isfinite(w->x) && std::isfinite(w->y) && std::isfinite(w->z)) {
+                    if (log) {
+                        LOG_INFO(Lib_Move,
+                                 "Grenade arc: start moved from ({:.1f} {:.1f} {:.1f}) to the left "
+                                 "hand ({:.1f} {:.1f} {:.1f})",
+                                 r[0], r[1], r[2], w->x, w->y, w->z);
+                    }
+                    r[0] = w->x;
+                    r[1] = w->y;
+                    r[2] = w->z;
+                }
+            }
+        } else if (log) {
+            LOG_INFO(Lib_Move, "Grenade arc: left as the game's ({:.1f} {:.1f} {:.1f})", r[0],
+                     r[1], r[2]);
+        }
+        return ORBIS_OK;
+    }
     if (handle == ThrowMagic) {
         const u64 pawn = reinterpret_cast<u64>(info);
         float* r = reinterpret_cast<float*>(extra);
@@ -2390,6 +2467,7 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
         if (pawn == g_grenade_pawn.load() && !throw_log_tried) {
             throw_log_tried = true;
             InstallThrowLog(pawn);
+            InstallArcStart();
         }
         if (pawn == g_grenade_pawn.load() && g_have_left_hand) {
             PlaceGrenadeSpot(g_last_left_hand);
