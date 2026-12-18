@@ -1252,6 +1252,30 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
             break;
         }
     }
+    // Still none (18 Dec: a plain pistol has no static mesh part at all): a part of one of the
+    // pawn's other guns (Weapons TArray +0x1928, count +0x1930), put back as it was afterwards.
+    if (best == 0 && ok_obj(pawn, 0x1938)) {
+        const u64 list = *reinterpret_cast<const u64*>(pawn + 0x1928);
+        const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1930);
+        if (list >= 0x1000000000ULL && count > 0 && count < 16 &&
+            Readable(list, static_cast<u64>(count) * 8)) {
+            for (s32 k = 0; k < count && best == 0; ++k) {
+                const u64 other = reinterpret_cast<const u64*>(list)[k];
+                if (other == gun || !ok_obj(other, 0x500)) {
+                    continue;
+                }
+                for (const u64 c : tree(other)) {
+                    if (is_static_mesh(c) && *reinterpret_cast<const u64*>(c + 0x698) != 0) {
+                        best = c;
+                        g_nade_part_hidden =
+                            (*reinterpret_cast<const u8*>(c + 0x1bc) & 0x10) == 0;
+                        ++n_mesh;
+                        break;
+                    }
+                }
+            }
+        }
+    }
     if (best == 0) {
         LOG_INFO(Lib_Move, "Grenade in hand: the gun has no static mesh part to borrow");
         return;
@@ -1259,6 +1283,9 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
     own_mesh = *reinterpret_cast<const u64*>(best + 0x698);
     g_nade_part = best;
     set_mesh(best, nade_mesh);
+    if (g_nade_part_hidden) {
+        reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(best, true, false);
+    }
     // Into the palm (18 Dec, G: "floating about 3 inches above the hand"): moved by the hand's
     // offset from it, in its parent's axes, with USceneComponent::K2_AddRelativeLocation
     // (0x1d2ed20: this, delta in xmm0/xmm1, sweep, hit result, teleport); taken back on letting go.
@@ -2454,13 +2481,29 @@ static void TendDust(u64 pawn) {
         }
         return;
     }
-    const u64 comp = reinterpret_cast<SpawnAttached>(0x801e8c320ULL)(
-        dust, root, 0, V3{0.0f, 0.0f, 0.0f}, V3{0.0f, 0.0f, 0.0f}, V3{1.0f, 1.0f, 1.0f}, 0,
-        false);
+    // How thick (18 Dec, G: "turn up the dust a little bit more"): that many copies of it, from
+    // dust.txt in the launcher's folder (1 to 6, read at each map), else 2.
+    s32 copies = 2;
+    if (const char* base = std::getenv("LOCALAPPDATA")) {
+        const std::string path = std::string{base} + "\\com.fzh-resurrection.launcher\\dust.txt";
+        if (FILE* f = std::fopen(path.c_str(), "r")) {
+            if (std::fscanf(f, "%d", &copies) != 1) {
+                copies = 2;
+            }
+            std::fclose(f);
+        }
+    }
+    copies = std::clamp(copies, 0, 6);
+    u64 comp = 0;
+    for (s32 i = 0; i < copies; ++i) {
+        comp = reinterpret_cast<SpawnAttached>(0x801e8c320ULL)(
+            dust, root, 0, V3{0.0f, 0.0f, 0.0f}, V3{0.0f, 0.0f, 0.0f}, V3{1.0f, 1.0f, 1.0f}, 0,
+            false);
+    }
     done_world = world;
     done_pawn = pawn;
-    LOG_INFO(Lib_Move, "Dust: P_DustMotes_01 {:#x} round the player (component {:#x})", dust,
-             comp);
+    LOG_INFO(Lib_Move, "Dust: P_DustMotes_01 {:#x} round the player, {} times (last {:#x})",
+             dust, copies, comp);
 }
 
 static void TendWeapon(u64 anim) {
