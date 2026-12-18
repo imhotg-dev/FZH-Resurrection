@@ -1,4 +1,5 @@
 import { unixSeconds } from "../clock.js";
+import { JoinLog } from "../joinlog.js";
 import { MatchLog } from "../matchlog.js";
 import { onlineSockets } from "../session.js";
 import { b64, deserializeRoom, removeLeaver, serializeRoom, unb64 } from "./room.js";
@@ -37,6 +38,24 @@ export class MatchingStore {
         this.rooms = null;
         this.keyIds = new Map();
         this.log = new MatchLog(ctx.storage);
+        this.joins = new JoinLog(ctx.storage);
+    }
+
+    // A failure to count never stops a join or a leave.
+    countJoin() {
+        try {
+            this.joins.joined();
+        } catch (e) {
+            console.error("join log failed:", e);
+        }
+    }
+
+    countLeave(staySeconds) {
+        try {
+            this.joins.left(staySeconds);
+        } catch (e) {
+            console.error("join log failed:", e);
+        }
     }
 
     // Reads every room once per wake. A member whose user has no signed-in socket can only be
