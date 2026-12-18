@@ -2371,6 +2371,65 @@ static void PlaceChestMags(u64 body) {
     }
 }
 
+// Dust in the air round the player (18 Dec, G): the game's own ambient P_DustMotes_01
+// (Main/Art/Effects/Ambient/DustMotes), found among the loaded objects by name with
+// StaticFindObjectFast (0x7e89e0: class, outer, FName, exact class, any package, flags, internal
+// flags) and attached to the pawn's root with UGameplayStatics::SpawnEmitterAttached (0x1e8c320:
+// template, component, socket FName, location, rotation, scale in xmm0-5, location type, auto
+// destroy). Once per map; off with SHADPS4_VR_DUST=0. Only maps that load the effect have it.
+static void TendDust(u64 pawn) {
+    static const bool on = [] {
+        const char* value = std::getenv("SHADPS4_VR_DUST");
+        return value == nullptr || value[0] != '0';
+    }();
+    if (!on || pawn < 0x1000000000ULL || !Readable(pawn, 0x160) ||
+        !InTitleData(*reinterpret_cast<const u64*>(pawn))) {
+        return;
+    }
+    using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
+    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, s32);
+    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
+    struct V3 {
+        float x, y, z;
+    };
+    using SpawnAttached = u64(PS4_SYSV_ABI*)(u64, u64, u64, V3, V3, V3, u8, bool);
+    static u64 done_world = 0;
+    static u64 done_pawn = 0;
+    static u32 tries = 0;
+    const u64 vt = *reinterpret_cast<const u64*>(pawn);
+    const u64 world_fn = *reinterpret_cast<const u64*>(vt + 0x140);
+    if (!InTitleCode(world_fn)) {
+        return;
+    }
+    const u64 world = reinterpret_cast<GetWorldFn>(world_fn)(pawn);
+    if (world == 0 || (world == done_world && pawn == done_pawn)) {
+        return;
+    }
+    if (world != done_world) {
+        tries = 0;
+    }
+    if (++tries % 300 != 1) { // a look every 5 s until found
+        return;
+    }
+    u64 name = 0;
+    reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, u"P_DustMotes_01", 1);
+    const u64 dust = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
+    const u64 root = *reinterpret_cast<const u64*>(pawn + 0x158);
+    if (dust < 0x1000000000ULL || root < 0x1000000000ULL) {
+        if (tries == 1) {
+            LOG_INFO(Lib_Move, "Dust: P_DustMotes_01 not loaded in this map ({:#x})", dust);
+        }
+        return;
+    }
+    const u64 comp = reinterpret_cast<SpawnAttached>(0x801e8c320ULL)(
+        dust, root, 0, V3{0.0f, 0.0f, 0.0f}, V3{0.0f, 0.0f, 0.0f}, V3{1.0f, 1.0f, 1.0f}, 0,
+        false);
+    done_world = world;
+    done_pawn = pawn;
+    LOG_INFO(Lib_Move, "Dust: P_DustMotes_01 {:#x} round the player (component {:#x})", dust,
+             comp);
+}
+
 static void TendWeapon(u64 anim) {
     using WeakGet = u64(PS4_SYSV_ABI*)(u64);
     using Call = void(PS4_SYSV_ABI*)(u64);
@@ -2436,6 +2495,7 @@ static void TendWeapon(u64 anim) {
     const u64 pawn = reinterpret_cast<WeakGet>(0x800803df0ULL)(anim + 0x4d0);
     if (pawn >= 0x1000000000ULL) {
         g_grenade_pawn.store(pawn);
+        TendDust(pawn);
     }
     if (pawn >= 0x1000000000ULL && Readable(pawn, 0x18e0)) {
         // Grenade step 2 (17 Dec): the throw spot. ThrowEquipmentSpeed +0x1870,
