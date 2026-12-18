@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 
 #include "common/types.h"
@@ -358,6 +359,8 @@ private:
     HeadsetIdentity headset_identity;
     Fov headset_fov;
     bool has_headset_fov{};
+    // What the title was told with Config::fov_from_headset, once it asked.
+    std::optional<Fov> told_fov;
     PadFeedback pad_feedback;
     std::function<void(const PadFeedback&)> pad_feedback_listener;
     std::function<void(const PresentedFrame&)> frame_listener;

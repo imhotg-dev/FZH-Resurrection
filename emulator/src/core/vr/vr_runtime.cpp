@@ -15,6 +15,7 @@
 #include "common/path_util.h"
 #include "core/libraries/system/systemservice.h"
 #include "core/vr/headset_fov_cache.h"
+#include "core/vr/title_fov.h"
 #include "core/vr/vr_host_link.h"
 #include "core/vr/vr_runtime.h"
 #ifdef ENABLE_OPENXR_HOST
@@ -192,6 +193,7 @@ Runtime& Runtime::Instance() {
 void Runtime::Configure(bool psvr_supported, bool psvr_required) {
     const FileConfig file_config = LoadFileConfig();
     config = file_config.config;
+    told_fov.reset();
     if (std::ifstream file{OwnPadPlacePath()}; file) {
         const auto json = nlohmann::json::parse(file, nullptr, false);
         if (const auto it = json.is_object() ? json.find("own_place") : json.end();
@@ -825,6 +827,13 @@ Fov Runtime::TitleFov() {
     // The title asks once, when it opens the headset: what it is told is what it draws for
     // the rest of the session. The host learns what its headset shows once its session runs.
     // (Only for a headset that is there: a game on the monitor has nothing to wait for.)
+    // Its 2D screens ask on every frame, and are told the same without waiting again.
+    {
+        std::scoped_lock lock{mutex};
+        if (told_fov) {
+            return *told_fov;
+        }
+    }
     bool headset_there = false;
 #ifdef ENABLE_OPENXR_HOST
     headset_there = OpenXrHost::Instance().IsAvailable();
@@ -855,19 +864,14 @@ Fov Runtime::TitleFov() {
         }
     }
     const float scale = config.fov_scale;
-    if (config.fov_symmetric) {
-        // Scaling asymmetric per-eye bounds also shrinks the binocular overlap: directions
-        // visible on one eye's temple side become black on the other's nose side. Render an
-        // encompassing, centred frustum in both eyes instead. At 100% it covers the entire
-        // real headset; the compositor clips the extra area to the actual lens bounds.
-        base.tan_out = base.tan_in = std::max(base.tan_out, base.tan_in);
-        base.tan_top = base.tan_bottom = std::max(base.tan_top, base.tan_bottom);
-    }
-    const Fov fov{base.tan_out * scale, base.tan_in * scale, base.tan_top * scale,
-                  base.tan_bottom * scale};
+    const Fov fov = TitleFovFrom(base, scale, config.fov_symmetric);
     {
         std::scoped_lock lock{mutex};
+        if (told_fov) {
+            return *told_fov;
+        }
         config.fov = fov;
+        told_fov = fov;
     }
     LOG_INFO(Core_Vr,
              "The title draws {:.0f}% of {}{}: {:.1f}/{:.1f}/{:.1f}/{:.1f} degrees an eye (out, in, "

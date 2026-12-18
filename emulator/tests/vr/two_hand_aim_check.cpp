@@ -244,7 +244,10 @@ void UnnormalizedInputIsTakenAsTurned() {
 
 } // namespace
 
+int TitleFovChecks();
+
 int main() {
+    const int title_fov = TitleFovChecks();
     TakesHoldAndAimsAlongTheLine();
     FarHandChangesNothing();
     StaysHeldWhileTheHandWanders();
@@ -261,5 +264,5 @@ int main() {
         return 1;
     }
     std::printf("two-hand aim: all checks passed\n");
-    return 0;
+    return title_fov;
 }

@@ -882,6 +882,7 @@ set(VR_LIBS  src/core/libraries/hmd/hmd.cpp
              src/core/vr/vr_runtime.cpp
              src/core/vr/vr_runtime.h
              src/core/vr/two_hand_aim.h
+             src/core/vr/title_fov.h
 )
 if (ENABLE_OPENXR)
     list(APPEND VR_LIBS src/core/vr/openxr_host.cpp
@@ -1497,7 +1498,7 @@ add_executable(shadps4
 )
 
 # Checks of VR helpers that need no headset; build.ps1 builds and runs them with the emulator.
-add_executable(vr_checks tests/vr/two_hand_aim_check.cpp)
+add_executable(vr_checks tests/vr/two_hand_aim_check.cpp tests/vr/title_fov_check.cpp)
 target_include_directories(vr_checks PRIVATE src)
 
 add_executable(input_checks tests/input/headset_bindings_check.cpp)
