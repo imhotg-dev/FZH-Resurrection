@@ -1156,7 +1156,9 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
             if (ok_obj(g_nade_part, 0x6a0)) {
                 set_mesh(g_nade_part, own_mesh);
                 SetWorld(g_nade_part, g_nade_home.x, g_nade_home.y, g_nade_home.z);
-                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(g_nade_part, false, false);
+                // Hidden again only if it was hidden before (18 Dec: the rifle's grenade part was
+                // left hidden, so the rifle's grenades went too).
+                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(g_nade_part, !g_nade_part_hidden, false);
             }
             LOG_INFO(Lib_Move, "Grenade in hand: borrowed part {:#x} put back", g_nade_part);
             g_nade_follow = false;
@@ -1311,7 +1313,8 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
                 for (const u64 c : tree(other)) {
                     if (is_static_mesh(c) && *reinterpret_cast<const u64*>(c + 0x698) != 0) {
                         best = c;
-                        g_nade_part_hidden = true;
+                        g_nade_part_hidden =
+                            (*reinterpret_cast<const u8*>(c + 0x1bc) & 0x10) == 0;
                         g_nade_follow = true;
                         g_nade_home = ReadWorld(c).pos;
                         break;
@@ -2741,7 +2744,9 @@ static void TendWeapon(u64 anim) {
                         best = static_cast<s32>(k);
                     }
                 }
-                if (best >= 0 && static_cast<u32>(best) != g_held_gun) {
+                // Not while a grenade is out (18 Dec: the gun is hidden then and the rifle part
+                // held at the hand made it look like the rifle, calling the pistol's grenade off).
+                if (best >= 0 && static_cast<u32>(best) != g_held_gun && !g_grenade_held.load()) {
                     LOG_INFO(Lib_Move,
                              "Free arm: gun {} is in the hand ({:.2f} m from the controller; "
                              "gun 0 at {:.2f}, gun 1 at {:.2f})",
