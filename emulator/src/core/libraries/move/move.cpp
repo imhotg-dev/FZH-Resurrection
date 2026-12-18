@@ -919,6 +919,76 @@ bool LeftHandOnFrontGrip() {
     return g_snapped;
 }
 
+// 18 Dec (G, version B): while a grenade is held the gun and its magazine are hidden, with the
+// game's own AActor::SetActorHiddenInGame (vtable +0x2c0, found from its native thunk 0x25dbee0).
+static bool InTitleCode(u64 address);
+static bool InTitleData(u64 address);
+static std::atomic<bool> g_grenade_held{false};
+void SetGrenadeHeld(bool held) {
+    g_grenade_held.store(held);
+}
+static void HideGunForGrenade(u64 gun) {
+    using SetHidden = void(PS4_SYSV_ABI*)(u64, bool);
+    static u64 hidden_gun = 0, hidden_mag = 0;
+    const auto set = [](u64 actor, bool hide) {
+        if (actor < 0x1000000000ULL || !Readable(actor, 8)) {
+            return;
+        }
+        const u64 vt = *reinterpret_cast<const u64*>(actor);
+        if (!InTitleData(vt) || !Readable(vt + 0x2c0, 8)) {
+            return;
+        }
+        const u64 fn = *reinterpret_cast<const u64*>(vt + 0x2c0);
+        if (InTitleCode(fn)) {
+            reinterpret_cast<SetHidden>(fn)(actor, hide);
+        }
+    };
+    const bool want = g_grenade_held.load();
+    if (want && hidden_gun == 0 && gun >= 0x1000000000ULL) {
+        hidden_gun = gun;
+        hidden_mag = Readable(gun + 0x478, 8) ? *reinterpret_cast<const u64*>(gun + 0x478) : 0;
+        set(hidden_gun, true);
+        set(hidden_mag, true);
+        LOG_INFO(Lib_Move, "Grenade: gun {:#x} and magazine {:#x} hidden", hidden_gun, hidden_mag);
+    } else if (!want && hidden_gun != 0) {
+        set(hidden_gun, false);
+        set(hidden_mag, false);
+        LOG_INFO(Lib_Move, "Grenade: gun {:#x} shown again", hidden_gun);
+        hidden_gun = 0;
+        hidden_mag = 0;
+    }
+}
+
+// What the pawn keeps for its equipment (looking for a grenade model to hold, 18 Dec): the eight
+// pointers after the Weapons array, and what each one is.
+static void LogEquipment(u64 pawn) {
+    if (pawn < 0x1000000000ULL || !Readable(pawn + 0x1938, 0x60)) {
+        return;
+    }
+    const u64* p = reinterpret_cast<const u64*>(pawn + 0x1938);
+    for (int k = 0; k < 12; ++k) {
+        const u64 v = p[k];
+        std::string what = "-";
+        if (v >= 0x1000000000ULL && Readable(v, 8)) {
+            const u64 vt = *reinterpret_cast<const u64*>(v);
+            what = fmt::format("vtable {:#x}{}", vt, InTitleData(vt) ? " (object)" : "");
+            if (!InTitleData(vt) && Readable(v, 0x10)) {
+                // An array's data: its first two entries.
+                const u64* a = reinterpret_cast<const u64*>(v);
+                for (int i = 0; i < 2; ++i) {
+                    if (a[i] >= 0x1000000000ULL && Readable(a[i], 0x400)) {
+                        const u64 avt = *reinterpret_cast<const u64*>(a[i]);
+                        const u64 root = *reinterpret_cast<const u64*>(a[i] + 0x158);
+                        what += fmt::format(" [{}]: {:#x} vtable {:#x} root {:#x}", i, a[i], avt,
+                                            root);
+                    }
+                }
+            }
+        }
+        LOG_INFO(Lib_Move, "Grenade: pawn +{:#x} = {:#x} {}", 0x1938 + k * 8, v, what);
+    }
+}
+
 bool FreeArmActive() {
     std::lock_guard lock{g_left_mutex};
     return g_left_valid && g_grip_known;
@@ -1979,6 +2049,14 @@ static void TendWeapon(u64 anim) {
         g_needs_rack.store(g_unracked_mag != 0 && g_held_gun == g_unracked_index);
         PlaceRackPart();
         TendHandMagazine();
+        HideGunForGrenade(g_held_gun_ptr);
+        {
+            static bool logged_equipment = false;
+            if (g_grenade_held.load() && !logged_equipment) {
+                logged_equipment = true;
+                LogEquipment(g_grenade_pawn.load());
+            }
+        }
         if (anim >= 0x1000000000ULL && Readable(anim + 0x20, 8)) {
             PlaceChestMags(*reinterpret_cast<const u64*>(anim + 0x20));
         }

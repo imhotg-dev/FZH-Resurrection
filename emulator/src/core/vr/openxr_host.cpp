@@ -1701,6 +1701,7 @@ struct OpenXrHost::Impl {
                     grenade = false;
                 }
                 grip_was = squeezed;
+                Libraries::Move::SetGrenadeHeld(grenade && squeezed);
                 if (grenade && squeezed) {
                     buttons |= grenade_button;
                 } else {
