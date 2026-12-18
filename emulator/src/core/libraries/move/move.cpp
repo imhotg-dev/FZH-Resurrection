@@ -1141,37 +1141,23 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
         // +0x868 is SetStaticMesh 0x1d6e100, StaticMesh at +0x698) gives the grenade's mesh; a
         // spare of the gun's magazine (as the chest ones: harmless) is made and its own static
         // mesh set to the grenade's (the others in it hidden).
-        using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
-        const auto is_static_mesh = [](u64 c) {
-            const u64 vt = *reinterpret_cast<const u64*>(c);
-            return Readable(vt + 0x868, 8) &&
-                   *reinterpret_cast<const u64*>(vt + 0x868) == 0x801d6e100ULL;
-        };
-        u64 nade_mesh = 0;
-        for (const u64 c : tree(a)) {
-            if (is_static_mesh(c) && Readable(c + 0x698, 8)) {
-                nade_mesh = *reinterpret_cast<const u64*>(c + 0x698);
-                if (nade_mesh != 0) {
-                    break;
-                }
-            }
-        }
-        u64 cls = *reinterpret_cast<const u64*>(gun + 0x470);
-        if (cls == 0) {
-            cls = *reinterpret_cast<const u64*>(gun + 0x438);
-        }
+        // Build 5 (the magazine's mesh is a skeletal one: it could not take the grenade's): back to
+        // a copy of the grenade's own class, but spawned deferred (FActorSpawnParameters
+        // bDeferConstruction, bit 2 of +0x29) and never finished, so it has its parts but never
+        // begins play: nothing in it can reach the game's real throw.
+        const u64 cls = *reinterpret_cast<const u64*>(a + 0x10);
         const u64 world_fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(gun) + 0x140);
         const u64 world = InTitleCode(world_fn) ? reinterpret_cast<GetWorldFn>(world_fn)(gun) : 0;
-        if (nade_mesh < 0x1000000000ULL || cls < 0x1000000000ULL || world == 0) {
+        if (cls < 0x1000000000ULL || world == 0) {
             eq = 1;
-            LOG_INFO(Lib_Move, "Grenade in hand: no grenade mesh ({:#x}), class ({:#x}) or world ({:#x})",
-                     nade_mesh, cls, world);
+            LOG_INFO(Lib_Move, "Grenade in hand: no class ({:#x}) or world ({:#x})", cls, world);
             return;
         }
         const WorldPlace gw = ReadWorld(gun_root);
         alignas(16) u8 params[0x40]{};
         reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
         params[0x28] = 1; // always spawn, whatever is in the way
+        params[0x29] |= 0x04; // bDeferConstruction: no construction finish, no BeginPlay
         alignas(16) float xf[12]{gw.rot.x, gw.rot.y, gw.rot.z, gw.rot.w, gw.pos.x, gw.pos.y,
                                  gw.pos.z, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f};
         const u64 copy = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
@@ -1189,23 +1175,12 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
         actor_hidden(a, false);
         shown.clear();
         const auto parts = tree(a);
-        bool set_one = false;
         for (const u64 c : parts) {
-            if (!is_static_mesh(c)) {
-                continue;
-            }
-            if (!set_one) {
-                const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(c) + 0x868);
-                reinterpret_cast<SetMeshFn>(fn)(c, nade_mesh);
-                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, true, false);
+            if ((*reinterpret_cast<const u8*>(c + 0x1bc) & 0x10) == 0) {
                 shown.push_back(c);
-                set_one = true;
-            } else {
-                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, false, false);
             }
+            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, true, false);
         }
-        LOG_INFO(Lib_Move, "Grenade in hand: grenade mesh {:#x} on a magazine copy ({})", nade_mesh,
-                 set_one ? "set" : "NO static mesh in it");
         const WorldPlace w = ReadWorld(a_root);
         LOG_INFO(Lib_Move,
                  "Grenade in hand: slot {} of {}, actor {:#x} (vtable {:#x}) from {:#x}/{:#x} {} to "

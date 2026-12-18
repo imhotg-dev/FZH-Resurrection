@@ -54,6 +54,9 @@
 
 namespace Core::Vr {
 
+// 18 Dec: the gun hand's trigger throws a held grenade; until it is let go it fires nothing.
+static bool g_eat_trigger = false;
+
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -1683,9 +1686,8 @@ struct OpenXrHost::Impl {
                 static bool grip_was = false;
                 static bool grenade = false;
                 const auto grenade_button = other_hand == 0 ? Buttons::L1 : Buttons::R1;
-                const bool squeezed = (other_hand == 0 ? left_grip : right_grip) >= 0.5f;
-                if (squeezed && !grip_was) {
-                    grenade = false;
+                bool squeezed = (other_hand == 0 ? left_grip : right_grip) >= 0.5f;
+                if (squeezed && !grip_was && !grenade) {
                     XrSpaceLocation eyes{XR_TYPE_SPACE_LOCATION};
                     const auto hand = LocateGrip(other_hand, time);
                     if (hand && !Libraries::Move::LeftHandOnFrontGrip() &&
@@ -1696,11 +1698,25 @@ struct OpenXrHost::Impl {
                     LOG_INFO(Core_Vr, "Grenade: grip squeezed {} the shoulder",
                              grenade ? "over" : "away from");
                 }
-                if (!squeezed && grip_was && grenade) {
-                    LOG_INFO(Core_Vr, "Grenade: let go, thrown");
+                // 18 Dec (G): once taken the arc stays (letting go of the grip no longer throws);
+                // the grenade is thrown with the gun hand's trigger, which then never fires the
+                // gun until it is let go.
+                const float main_trigger = other_hand == 0 ? right_trigger : left_trigger;
+                static bool trigger_was = false;
+                const bool trigger_now = main_trigger >= 0.5f;
+                if (grenade && trigger_now && !trigger_was) {
+                    LOG_INFO(Core_Vr, "Grenade: trigger pressed, thrown");
                     grenade = false;
+                    g_eat_trigger = true;
+                }
+                trigger_was = trigger_now;
+                if (grenade) {
+                    g_eat_trigger = true;
+                } else if (main_trigger < 0.2f) {
+                    g_eat_trigger = false;
                 }
                 grip_was = squeezed;
+                squeezed = grenade;
                 Libraries::Move::SetGrenadeHeld(grenade && squeezed);
                 if (grenade && squeezed) {
                     buttons |= grenade_button;
@@ -1837,8 +1853,8 @@ struct OpenXrHost::Impl {
             axis(-run_move.y),
             gamepad_layout ? axis(finger.x) : 128,
             gamepad_layout ? axis(-finger.y) : 128,
-            trigger(given(Out::L2)),
-            trigger(given(Out::R2)),
+            g_eat_trigger && pad_hand == 0 ? 0 : trigger(given(Out::L2)),
+            g_eat_trigger && pad_hand != 0 ? 0 : trigger(given(Out::R2)),
         };
         // (The trigger buttons follow from the axes where they are applied.)
         if (axes[4] > 0) {
