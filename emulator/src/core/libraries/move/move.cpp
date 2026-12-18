@@ -2886,6 +2886,9 @@ static void TendLights(u64 pawn, u64 world) {
 // StaticLoadObject, and placed with SetActorTransform (0x1a1ec30) from where the player first
 // stood, facing their way. xmas.txt in the launcher's folder (read every 2 s, so it is placed
 // live): one line per thing: model path, forward right up in cm, turn in degrees, size.
+// 18 Dec (G: the corner was there at first, but not back in the menu after a match): the new
+// menu world can sit at the old one's address, so leaving the menu says to start afresh.
+static bool g_xmas_left = false;
 static void TendXmas(u64 world, const WorldPlace& start) {
     using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
     using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
@@ -2944,6 +2947,10 @@ static void TendXmas(u64 world, const WorldPlace& start) {
         reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, text, 1);
         return reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
     };
+    if (g_xmas_left) {
+        g_xmas_left = false;
+        done_world = 0;
+    }
     if (world != done_world) {
         done_world = world;
         things.clear();
@@ -3238,6 +3245,7 @@ static void MenuTick() {
     if (!is_world) {
         if (world != 0) {
             LOG_INFO(Lib_Move, "Christmas: left the main menu");
+            g_xmas_left = true;
         }
         world = 0;
         return;
