@@ -882,6 +882,7 @@ struct OpenXrHost::Impl {
         if (has_refresh_rate) {
             get_refresh_rate = GetFunction<PFN_xrGetDisplayRefreshRateFB>(
                 instance, "xrGetDisplayRefreshRateFB");
+            RequestRefreshRate();
         }
         if (!command_pool && !CreateCopyResources()) {
             DestroySession();
@@ -900,6 +901,55 @@ struct OpenXrHost::Impl {
         StartReport(state_since);
         LOG_INFO(Core_Vr, "Session with the headset made");
         return true;
+    }
+
+    // Asks the headset for the refresh rate chosen for the title (SHADPS4_VR_REFRESH_RATE), when
+    // it offers that rate; a runtime that fixes the rate elsewhere keeps its own.
+    void RequestRefreshRate() {
+        const char* wanted_text = std::getenv("SHADPS4_VR_REFRESH_RATE");
+        const float wanted = wanted_text != nullptr ? static_cast<float>(std::atof(wanted_text)) : 0.0f;
+        if (wanted < 60.0f) {
+            return;
+        }
+        const auto enumerate = GetFunction<PFN_xrEnumerateDisplayRefreshRatesFB>(
+            instance, "xrEnumerateDisplayRefreshRatesFB");
+        const auto request = GetFunction<PFN_xrRequestDisplayRefreshRateFB>(
+            instance, "xrRequestDisplayRefreshRateFB");
+        if (enumerate == nullptr || request == nullptr) {
+            return;
+        }
+        u32 count = 0;
+        if (XR_FAILED(enumerate(session, 0, &count, nullptr)) || count == 0) {
+            return;
+        }
+        std::vector<float> rates(count);
+        if (XR_FAILED(enumerate(session, count, &count, rates.data()))) {
+            return;
+        }
+        rates.resize(count);
+        std::string offered;
+        for (const float rate : rates) {
+            fmt::format_to(std::back_inserter(offered), "{}{:.0f}", offered.empty() ? "" : ", ",
+                           rate);
+        }
+        const auto match = std::ranges::find_if(
+            rates, [wanted](float rate) { return std::abs(rate - wanted) < 0.5f; });
+        if (match == rates.end()) {
+            LOG_WARNING(Core_Vr,
+                        "The headset does not offer {:.0f} refreshes a second (it offers {}): it "
+                        "keeps its own rate",
+                        wanted, offered);
+            return;
+        }
+        const XrResult result = request(session, *match);
+        if (XR_FAILED(result)) {
+            LOG_WARNING(Core_Vr,
+                        "The headset refused {:.0f} refreshes a second (it offers {}), error {}",
+                        wanted, offered, static_cast<int>(result));
+        } else {
+            LOG_INFO(Core_Vr, "The headset was asked for {:.0f} refreshes a second (it offers {})",
+                     wanted, offered);
+        }
     }
 
     void CreateHandTrackers() {
