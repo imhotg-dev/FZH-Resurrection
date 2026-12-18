@@ -52,6 +52,21 @@ export function fmt(k: SettingKey): string {
   return number(v, step < 1 ? 2 : 0) + (m.u ?? "");
 }
 
+/** A slider setting as its field shows it (millimetres for a setting kept in metres). */
+export function typed(k: SettingKey): string {
+  const n = meta(k).n;
+  return n ? (+S[k] * n[0]).toFixed(n[2]) : String(S[k]);
+}
+
+/** What a field's text means for its setting, or null when it is no number in the slider's range. */
+export function fromTyped(k: SettingKey, text: string): number | null {
+  const m = meta(k);
+  if (!m.n || !m.a || text.trim() === "") return null;
+  const v = +text / m.n[0];
+  if (!Number.isFinite(v) || v < m.a[0] - 1e-9 || v > m.a[1] + 1e-9) return null;
+  return +v.toFixed(Math.round(Math.log10(m.n[0])) + m.n[2]);
+}
+
 function ctl(k: SettingKey): string {
   const m = meta(k);
   const val = S[k];
@@ -68,7 +83,12 @@ function ctl(k: SettingKey): string {
   if (m.t === "sld" && m.a) {
     const [a, b, s] = m.a;
     const n = +val;
-    return `<div class="sl"><input type="range" data-k="${k}" min="${a}" max="${b}" step="${s}" value="${n}" aria-label="${label(k)}" style="--v:${(((n - a) / (b - a)) * 100).toFixed(1)}%"><output data-out="${k}">${esc(fmt(k))}</output></div>`;
+    const slider = `<input type="range" data-k="${k}" min="${a}" max="${b}" step="${s}" value="${n}" aria-label="${label(k)}" style="--v:${(((n - a) / (b - a)) * 100).toFixed(1)}%">`;
+    if (m.n) {
+      const [scale, unit, digits] = m.n;
+      return `<div class="sl">${slider}<label class="num"><input type="number" data-n="${k}" min="${a * scale}" max="${b * scale}" step="${1 / 10 ** digits}" value="${typed(k)}" inputmode="decimal" aria-label="${label(k)}"><span>${esc(unit)}</span></label></div>`;
+    }
+    return `<div class="sl">${slider}<output data-out="${k}">${esc(fmt(k))}</output></div>`;
   }
   return `<label class="fld"><input data-k="${k}" value="${esc(val)}" aria-label="${label(k)}" spellcheck="false"></label>`;
 }
