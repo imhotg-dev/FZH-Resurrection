@@ -2875,17 +2875,19 @@ static void TendXmas(u64 world, const WorldPlace& start) {
             std::fputs(
                 "# Christmas corner: model, forward right up (cm), turn, size. light forward right up red green blue brightness\n"
                 "/Game/Main/Art/Environment/Props/Global/PlantPotted_01/Meshes/Kit/SM_PlantPotted_01_01.SM_PlantPotted_01_01 80 160 0 0 1.6\n"
-                "light 80 130 120 255 20 20 200\n"
-                "light 110 165 170 20 255 40 200\n"
-                "light 50 175 200 40 80 255 200\n"
-                "light 80 190 90 255 180 20 200\n"
-                "light 250 -300 260 255 20 20 400\n"
-                "light 250 -200 260 20 255 40 400\n"
-                "light 250 -100 260 40 80 255 400\n"
-                "light 250 0 260 255 180 20 400\n"
-                "light 250 100 260 255 20 20 400\n"
-                "light 250 200 260 20 255 40 400\n"
-                "light 250 300 260 40 80 255 400\n",
+                "light 80 130 120 255 20 20 3000\n"
+                "light 110 165 170 20 255 40 3000\n"
+                "light 50 175 200 40 80 255 3000\n"
+                "light 80 190 90 255 180 20 3000\n"
+                "light 80 90 260 255 20 20 6000\n"
+                "light 80 40 260 20 255 40 6000\n"
+                "light 80 -10 260 40 80 255 6000\n"
+                "light 80 -60 260 255 180 20 6000\n"
+                "light 80 -110 260 255 20 20 6000\n"
+                "light 80 -160 260 20 255 40 6000\n"
+                "light 80 -210 260 40 80 255 6000\n"
+                "/Game/Main/Art/Environment/Arch/Hotel/HotelAtrium_01/Meshes/Parts/SM_HotelAtrium_01_StringLight_01.SM_HotelAtrium_01_StringLight_01 80 40 290 12 1.5 /Game/Main/Art/Weapons/Global/Attach/Trinket/GlowStick_01/Materials/MI_Global_Attach_Trinket_GlowStick_01.MI_Global_Attach_Trinket_GlowStick_01\n"
+                "/Game/Main/Art/Environment/Arch/Hotel/HotelAtrium_01/Meshes/Parts/SM_HotelAtrium_01_StringLight_01.SM_HotelAtrium_01_StringLight_01 80 40 280 -12 1.5 /Game/Main/Art/Weapons/Global/Attach/Trinket/GlowStick_01/Materials/MI_Global_Attach_Trinket_GlowStick_02.MI_Global_Attach_Trinket_GlowStick_02\n",
                 w);
             std::fclose(w);
         }

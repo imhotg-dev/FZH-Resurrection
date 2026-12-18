@@ -1700,7 +1700,14 @@ struct OpenXrHost::Impl {
                     (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Right)) != 0;
                 buttons &= ~Buttons::Up;
                 buttons &= ~Buttons::Right;
-                if (!grenade && ((up_now && !up_was) || (right_now && !right_was))) {
+                // 18 Dec (G: a grenade called off stayed in the hand and the rifle would not come
+                // back): pressing the D-pad up or right again while one is taken puts it away.
+                if (grenade && ((up_now && !up_was) || (right_now && !right_was))) {
+                    LOG_INFO(Core_Vr, "Grenade: put away with the D-pad");
+                    grenade = false;
+                    up_was = up_now;
+                    right_was = right_now;
+                } else if (!grenade && ((up_now && !up_was) || (right_now && !right_was))) {
                     tactical = right_now && !right_was;
                     Libraries::Move::SetGrenadeTactical(tactical);
                     grenade = true;
