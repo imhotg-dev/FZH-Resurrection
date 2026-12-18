@@ -14,6 +14,8 @@ namespace shadNotifications {
 std::optional<NotificationsUI> current_notif;
 std::queue<NotificationInfo> notif_queue;
 std::mutex queueMtx;
+// Each waiting entry holds an ImGui descriptor set for its icon until it is shown.
+constexpr size_t MaxQueuedNotifications = 8;
 
 const std::map<shadNotifications::stockIcons, std::string> iconMap = {
     {shadNotifications::stockIcons::shadPS4, "src/resources/shadps4.png"},
@@ -155,6 +157,9 @@ void QueueNotification(std::string message, float timer, position pos, std::vect
     if (!current_notif.has_value()) {
         current_notif.emplace(info);
     } else {
+        if (notif_queue.size() >= MaxQueuedNotifications) {
+            notif_queue.pop();
+        }
         notif_queue.push(info);
     }
 }

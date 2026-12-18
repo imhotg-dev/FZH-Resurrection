@@ -38,8 +38,9 @@ struct ScreenshotRequests {
     u32 with_overlays_count{};
 };
 
-/// Queues an in-emulator screenshot request to be consumed by the presenter.
-void RequestScreenshot(ScreenshotRequest request);
+/// Queues an in-emulator screenshot request to be consumed by the presenter. Automatic captures
+/// pass notify = false so they do not queue a notification.
+void RequestScreenshot(ScreenshotRequest request, bool notify = true);
 
 /// Atomically consumes and returns pending "game only" screenshot request counter.
 u32 ConsumeGameOnlyScreenshotRequests();
@@ -49,5 +50,8 @@ u32 ConsumeWithOverlaysScreenshotRequests();
 
 /// Atomically consumes and returns pending screenshot request counters.
 ScreenshotRequests ConsumeScreenshotRequests();
+
+/// Atomically consumes whether a pending request of this kind asked for a notification.
+bool ConsumeScreenshotNotify(ScreenshotRequest request);
 
 } // namespace VideoCore

@@ -171,6 +171,7 @@ struct ScreenshotReadback {
     u32 height{};
     vk::Format format{};
     bool hdr_encoded{};
+    bool notify{};
 
     ScreenshotReadback(const Instance& instance, Scheduler& scheduler, ScreenshotKind kind_,
                        std::vector<std::filesystem::path> paths_, const u32 width_,
@@ -487,14 +488,17 @@ static void SavePendingScreenshots(const std::vector<ScreenshotReadback>& readba
 
         LOG_INFO(Render_Vulkan, "Saved screenshot: {}", primary_path.string());
 
-        std::ifstream file(primary_path, std::ios::binary);
-        std::vector<u8> imgdata;
-        if (file) {
-            imgdata = std::vector<u8>(std::istreambuf_iterator<char>(file),
-                                      std::istreambuf_iterator<char>());
+        if (readback.notify) {
+            std::ifstream file(primary_path, std::ios::binary);
+            std::vector<u8> imgdata;
+            if (file) {
+                imgdata = std::vector<u8>(std::istreambuf_iterator<char>(file),
+                                          std::istreambuf_iterator<char>());
+            }
+            shadNotifications::QueueNotification("Saved screenshot:\n" + primary_path.string(),
+                                                 3.0f, shadNotifications::position::BottomRight,
+                                                 imgdata);
         }
-        shadNotifications::QueueNotification("Saved screenshot:\n" + primary_path.string(), 3.0f,
-                                             shadNotifications::position::BottomRight, imgdata);
 
         for (size_t i = 1; i < readback.paths.size(); ++i) {
             const auto& path = readback.paths[i];
@@ -510,6 +514,9 @@ static void SavePendingScreenshots(const std::vector<ScreenshotReadback>& readba
             }
 
             LOG_INFO(Render_Vulkan, "Saved screenshot: {}", path.string());
+            if (!readback.notify) {
+                continue;
+            }
             std::ifstream file(path, std::ios::binary);
             std::vector<u8> imgdata;
             if (file) {
@@ -836,6 +843,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             BuildScreenshotPaths(ScreenshotKind::GameOnly, capture_game_only_count),
             image_size.width, image_size.height, view_info.format, hdr_encoded);
         auto& readback = pending_screenshots.back();
+        readback.notify = VideoCore::ConsumeScreenshotNotify(VideoCore::ScreenshotRequest::GameOnly);
 
         // Capture the guest output before any host-side scaling (FSR/PP) is applied.
         image.Transit(vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead, {},
@@ -1552,8 +1560,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame) {
         return 0u;
     }();
     if (shot_every > 0 && trace_id > 0 && trace_id % shot_every == 0) {
-        VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::GameOnly);
-        VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::WithOverlays);
+        VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::GameOnly, false);
+        VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::WithOverlays, false);
     }
     // SHADPS4_SHOT_SECONDS=<n>[,<from>]: a picture every n seconds by the clock instead (from
     // so many seconds in), so that runs at different frame rates can be compared moment by
@@ -1577,7 +1585,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame) {
             std::chrono::duration<double>(Clock::now() - shot_start).count() >=
                 shot_from + shot_seconds * (shots_taken + 1)) {
             ++shots_taken;
-            VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::WithOverlays);
+            VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::WithOverlays, false);
         }
     }
     // The first 64, then one in 4096: every 16th filled the log of a long session.
@@ -1770,6 +1778,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame) {
                                    : swapchain.GetSurfaceFormat().format,
                 swapchain.GetHDR());
             auto& readback = pending_screenshots.back();
+            readback.notify =
+                VideoCore::ConsumeScreenshotNotify(VideoCore::ScreenshotRequest::WithOverlays);
 
             const vk::ImageMemoryBarrier to_transfer{
                 .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
