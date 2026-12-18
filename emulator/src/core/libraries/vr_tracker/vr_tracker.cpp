@@ -6,7 +6,12 @@
 #include <atomic>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <vector>
+#ifdef _MSC_VER
+#include <intrin.h>
+#include <windows.h>
+#endif
 
 #include "common/logging/log.h"
 #include "common/elf_info.h"
@@ -44,6 +49,7 @@ struct PadRegistration {
 static std::vector<PadRegistration> g_pads;
 static std::mutex g_pads_mutex;
 static s32 g_move_handle = -1;
+static s32 g_move_handle2 = -1;
 static s32 g_gun_handle = -1;
 static s32 g_hmd_handle = -1;
 
@@ -235,18 +241,79 @@ s32 PS4_SYSV_ABI sceVrTrackerInit(const OrbisVrTrackerInitParam* param) {
 s32 PS4_SYSV_ABI sceVrTrackerRegisterDevice(const OrbisVrTrackerDeviceType device_type,
                                             const s32 handle) {
     LOG_TRACE(Lib_VrTracker, "redirected to sceVrTrackerRegisterDeviceInternal");
+    LOG_INFO(Lib_VrTracker, "Move probe: RegisterDevice type {} called from {}",
+             static_cast<u32>(device_type), __builtin_return_address(0));
+    {
+        // Crude guest call chain: every word on the stack above us that points into the
+        // title's code (eboot at 0x800000000, text 0x4B7C5FC long).
+        // Start at our own return address slot (the guest's stack pointer at its call), read
+        // through a volatile pointer so the compiler cannot drop the scan as out-of-bounds.
+        const volatile u64* sp =
+            reinterpret_cast<const volatile u64*>(_AddressOfReturnAddress());
+        std::string chain;
+        int found = 0;
+        // Never read past the end of the stack's memory region (the last run faulted there).
+        int limit = 0;
+        {
+            MEMORY_BASIC_INFORMATION info{};
+            if (VirtualQuery(const_cast<u64*>(sp), &info, sizeof(info)) == sizeof(info) &&
+                info.State == MEM_COMMIT) {
+                const auto end = reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
+                limit = static_cast<int>(
+                    std::min<uintptr_t>(0x800, (end - reinterpret_cast<uintptr_t>(sp)) / 8));
+            }
+        }
+        for (int i = 0; i < limit && found < 24; ++i) {
+            const u64 v = sp[i];
+            if (v > 0x800000000ULL && v < 0x804B7C5FCULL) {
+                chain += fmt::format(" {:#x}", v);
+                ++found;
+            }
+        }
+        LOG_INFO(Lib_VrTracker, "Move probe: stack:{}", chain);
+    }
+    if (__builtin_return_address(0) == reinterpret_cast<void*>(0x802939844ULL)) {
+        // Firewall's tracker manager (its register step at 0x29397c0) only registers so many
+        // tracked controllers (count at +0xd80): the gun and one Move fill it, and the second
+        // Move is never offered. Its caller keeps the manager in rbx, which the register step
+        // saved just above our return address.
+        const auto ret = reinterpret_cast<const u8*>(_AddressOfReturnAddress());
+        const u64 manager = *reinterpret_cast<const u64*>(ret + 8);
+        bool sane = manager > 0x100000000ULL && manager < 0x7FFFFFFFFFFFULL;
+        if (sane) {
+            sane = false;
+            for (int slot = 0; slot < 8; ++slot) {
+                if (*reinterpret_cast<const s32*>(manager + 0x88 + slot * 0x150) == handle) {
+                    sane = true;
+                }
+            }
+        }
+        if (sane) {
+            s32& cap = *reinterpret_cast<s32*>(manager + 0xd80);
+            LOG_INFO(Lib_VrTracker, "Move probe: tracker manager {:#x} allows {} controllers",
+                     manager, cap);
+            if (cap >= 0 && cap < 4) {
+                cap = 4;
+                LOG_INFO(Lib_VrTracker, "Move probe: now allows 4");
+            }
+        } else {
+            LOG_INFO(Lib_VrTracker, "Move probe: tracker manager not found");
+        }
+    }
     return sceVrTrackerRegisterDeviceInternal(device_type, handle, -1, 0);
 }
 
 s32 PS4_SYSV_ABI sceVrTrackerRegisterDevice2(const OrbisVrTrackerDeviceType device_type,
                                              const s32 handle) {
     LOG_TRACE(Lib_VrTracker, "redirected to sceVrTrackerRegisterDeviceInternal");
+    LOG_INFO(Lib_VrTracker, "Move probe: RegisterDevice2 type {} called from {}",
+             static_cast<u32>(device_type), __builtin_return_address(0));
     return sceVrTrackerRegisterDeviceInternal(device_type, handle, -1, 1);
 }
 
 s32 PS4_SYSV_ABI sceVrTrackerRegisterDeviceInternal(const OrbisVrTrackerDeviceType device_type,
                                                     const s32 handle, s32 unk0, s32 unk1) {
-    LOG_DEBUG(Lib_VrTracker, "Register device_type = {}, handle = {}",
+    LOG_INFO(Lib_VrTracker, "Register device_type = {}, handle = {}",
                 static_cast<u32>(device_type), handle);
     if (!g_library_initialized) {
         return ORBIS_VR_TRACKER_ERROR_NOT_INIT;
@@ -309,10 +376,19 @@ s32 PS4_SYSV_ABI sceVrTrackerRegisterDeviceInternal(const OrbisVrTrackerDeviceTy
         break;
     }
     case OrbisVrTrackerDeviceType::ORBIS_VR_TRACKER_DEVICE_MOVE: {
-        if (g_move_handle != -1) {
+        // A player can hold two Move controllers.
+        if (g_move_handle == handle || g_move_handle2 == handle) {
             return ORBIS_VR_TRACKER_ERROR_DEVICE_ALREADY_REGISTERED;
         }
-        g_move_handle = handle;
+        if (g_move_handle == -1) {
+            g_move_handle = handle;
+        } else if (g_move_handle2 == -1) {
+            g_move_handle2 = handle;
+        } else {
+            return ORBIS_VR_TRACKER_ERROR_DEVICE_ALREADY_REGISTERED;
+        }
+        LOG_INFO(Lib_VrTracker, "Move probe: the title registered a Move controller, handle {}",
+                 handle);
         break;
     }
     case OrbisVrTrackerDeviceType::ORBIS_VR_TRACKER_DEVICE_GUN: {
@@ -360,9 +436,10 @@ s32 PS4_SYSV_ABI sceVrTrackerGetResult(const OrbisVrTrackerGetResultParam* param
     }
     static std::atomic<unsigned> diagnostics{};
     if (diagnostics.fetch_add(1) < 8 && param) {
-        LOG_INFO(Lib_VrTracker, "Tracker request: size {} expected {}, handle {}, type {}",
+        LOG_INFO(Lib_VrTracker,
+                 "Tracker request: size {} expected {}, handle {}, type {}, called from {}",
                  param->size, sizeof(OrbisVrTrackerGetResultParam), param->handle,
-                 static_cast<unsigned>(param->result_type));
+                 static_cast<unsigned>(param->result_type), __builtin_return_address(0));
     }
     if (param == nullptr || result == nullptr ||
         param->size != sizeof(OrbisVrTrackerGetResultParam) || param->handle < 0) {
@@ -370,6 +447,55 @@ s32 PS4_SYSV_ABI sceVrTrackerGetResult(const OrbisVrTrackerGetResultParam* param
     }
 
     const s32 handle = param->handle;
+    if (handle != -1 && (handle == g_move_handle || handle == g_move_handle2)) {
+        static std::atomic<unsigned> move_asks{};
+        const unsigned n = move_asks.fetch_add(1) + 1;
+        if (n <= 5 || n == 100 || n == 10000) {
+            LOG_INFO(Lib_VrTracker, "Move probe: the title asks where the Move controller is ({} "
+                                    "times), handle {}, type {}",
+                     n, handle, static_cast<unsigned>(param->result_type));
+        }
+        if (param->size != sizeof(OrbisVrTrackerGetResultParam) || result == nullptr) {
+            return ORBIS_VR_TRACKER_ERROR_ARGUMENT_INVALID;
+        }
+        // The headset's other hand answers for it.
+        std::memset(result, 0, sizeof(OrbisVrTrackerResultData));
+        result->handle = handle;
+        result->user_frame_number = param->user_frame_number;
+        result->camera_orientation_w = 1.0f;
+        const Core::Vr::DeviceState hand = Core::Vr::Runtime::Instance().GetOffHand();
+        if (n <= 3 || n % 2000 == 0) {
+            LOG_INFO(Lib_VrTracker,
+                     "Move probe: answering handle {}: headset {}, hand tracked {} at ({:.2f}, "
+                     "{:.2f}, {:.2f})",
+                     handle, HeadsetConnected(), hand.tracked, hand.pose.position.x,
+                     hand.pose.position.y, hand.pose.position.z);
+        }
+        if (!HeadsetConnected() || !hand.tracked) {
+            result->status = OrbisVrTrackerStatus::ORBIS_VR_TRACKER_STATUS_NOT_TRACKING;
+            return ORBIS_OK;
+        }
+        const u64 now = Libraries::Kernel::sceKernelGetProcessTime();
+        result->connected = 1;
+        result->timestamp = param->prediction_time != 0 ? param->prediction_time : now;
+        result->device_timestamp = now;
+        result->recalibrate_necessity =
+            OrbisVrTrackerRecalibrateNecessityType::ORBIS_VR_TRACKER_RECALIBRATE_NECESSITY_NOTHING;
+        result->playarea_brightness_risk =
+            OrbisVrTrackerPlayareaBrightnessRiskType::ORBIS_VR_TRACKER_PLAYAREA_BRIGHTNESS_RISK_LOW;
+        result->led_color = OrbisVrTrackerLedColor::ORBIS_VR_TRACKER_LED_COLOR_BLUE;
+        result->status = OrbisVrTrackerStatus::ORBIS_VR_TRACKER_STATUS_TRACKING;
+        result->position_quality = OrbisVrTrackerQuality::ORBIS_VR_TRACKER_QUALITY_FULL;
+        result->orientation_quality = OrbisVrTrackerQuality::ORBIS_VR_TRACKER_QUALITY_FULL;
+        result->velocity_x = hand.linear_velocity.x;
+        result->velocity_y = hand.linear_velocity.y;
+        result->velocity_z = hand.linear_velocity.z;
+        result->angular_velocity_x = hand.angular_velocity.x;
+        result->angular_velocity_y = hand.angular_velocity.y;
+        result->angular_velocity_z = hand.angular_velocity.z;
+        WritePose(result->move_info.device_pose, hand.pose);
+        return ORBIS_OK;
+    }
     const bool is_hmd = handle == g_hmd_handle;
     const bool is_gun = handle == g_gun_handle;
     const auto pad_registration = FindPad(handle);
@@ -730,6 +856,8 @@ s32 PS4_SYSV_ABI sceVrTrackerUnregisterDevice(const s32 handle) {
         std::erase_if(g_pads, [&](const PadRegistration& pad) { return pad.handle == handle; });
     } else if (handle == g_move_handle) {
         g_move_handle = -1;
+    } else if (handle == g_move_handle2) {
+        g_move_handle2 = -1;
     } else if (handle == g_gun_handle) {
         g_gun_handle = -1;
     } else {

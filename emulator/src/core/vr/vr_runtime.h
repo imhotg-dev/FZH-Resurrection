@@ -274,6 +274,13 @@ public:
     /// Only a position tracked by the host; never synthesize a weapon pose from the head.
     DeviceState GetTrackedPad();
 
+    /// The other hand, standing in for a Move controller (host space in, tracker space out).
+    void UpdateOffHand(const DeviceState& host_state);
+    DeviceState GetOffHand();
+    /// The gun hand's own controller, as it is (no gamepad offset or turn).
+    void UpdateMainHand(const DeviceState& host_state);
+    DeviceState GetMainHand();
+
     /// Converts a tracker-space pose handed back by the guest into host space.
     Pose ToHostSpace(const Pose& tracker_pose) const;
 
@@ -290,6 +297,10 @@ private:
     void RecenterSeatLocked();
     void PlaceHead();
     Vec3 PositionToTracker(const Vec3& host) const;
+    /// Looking down drops the eyes (they sit in front of and above the neck): all of the
+    /// player is raised by that much, so the title's crouch on a low head stays for a real
+    /// crouch (17 Dec: looking down at the chest magazines, walking, it crouched).
+    float head_lift{};
     Vec3 DirectionToTracker(const Vec3& host) const;
 
     Config config;
@@ -321,6 +332,8 @@ private:
     std::chrono::steady_clock::time_point seat_changed;
     bool title_asked{};
     DeviceState pad;
+    DeviceState off_hand;
+    DeviceState main_hand;
     bool pad_position_tracked{};
     // When a host last said where the controller is and how it is turned (UpdatePad).
     std::chrono::steady_clock::time_point pad_host_pose_time;

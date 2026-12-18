@@ -15,8 +15,14 @@ export type FrameRate = (typeof FRAME_RATES)[number];
 export const PIXEL_DENSITIES = ["default", "0.5", "0.7", "0.85", "1.2", "1.4", "1.6", "1.8", "2.0"] as const;
 export type PixelDensity = (typeof PIXEL_DENSITIES)[number];
 
-export const SHADOW_QUALITIES = ["default", "0"] as const;
+export const SHADOW_QUALITIES = ["default", "0", "1", "2", "3", "4", "5"] as const;
 export type ShadowQuality = (typeof SHADOW_QUALITIES)[number];
+
+export const SHADOW_RESOLUTIONS = ["default", "512", "1024", "2048", "4096"] as const;
+export const AMBIENT_OCCLUSION_LEVELS = ["default", "0", "1", "2", "3"] as const;
+export const REFLECTION_QUALITIES = ["default", "0", "1", "2", "3", "4"] as const;
+export const DETAIL_MODES = ["default", "0", "1", "2"] as const;
+export const TEXTURE_POOLS = ["default", "1000", "1500", "2000", "3000"] as const;
 
 export const ANISOTROPIC_FILTERS = ["default", "4", "8", "16"] as const;
 export type AnisotropicFiltering = (typeof ANISOTROPIC_FILTERS)[number];
@@ -70,6 +76,15 @@ export interface Settings {
   shadowQuality: ShadowQuality;
   anisotropicFiltering: AnisotropicFiltering;
   antialiasing: Antialiasing;
+  shadowResolution: (typeof SHADOW_RESOLUTIONS)[number];
+  /** r.Shadow.DistanceScale, 1 as the game has it. */
+  shadowDistance: number;
+  /** r.ViewDistanceScale, 1 as the game has it. */
+  viewDistance: number;
+  ambientOcclusion: (typeof AMBIENT_OCCLUSION_LEVELS)[number];
+  reflections: (typeof REFLECTION_QUALITIES)[number];
+  detailMode: (typeof DETAIL_MODES)[number];
+  texturePool: (typeof TEXTURE_POOLS)[number];
   /** Frames per second in the game window (emulator --show-fps). */
   fpsCounter: boolean;
   /** Frame timing in the emulator log (SHADPS4_FRAME_STATS=1). */
@@ -80,6 +95,13 @@ export interface Settings {
   modTwoHandAim: boolean;
   /** Mod: the game shows the headset controllers' buttons, as they are bound, where it shows PlayStation ones. */
   modControllerIcons: boolean;
+  /** Mod: reloading by hand; off, the game reloads itself (SHADPS4_VR_MANUAL_RELOAD=1). */
+  modManualReload: boolean;
+  modGripDoubleLock: boolean;
+  /** Mod: the game's title pictures show the REBORN title. */
+  modRebornTitle: boolean;
+  /** Look for the original project's launcher updates; off in this build by default. */
+  checkUpdates: boolean;
   usePrivateServer: boolean;
   privateServer: string;
 }
@@ -116,11 +138,22 @@ export const DEFAULT_SETTINGS: Settings = {
   shadowQuality: "default",
   anisotropicFiltering: "default",
   antialiasing: "default",
+  shadowResolution: "default",
+  shadowDistance: 1,
+  viewDistance: 1,
+  ambientOcclusion: "default",
+  reflections: "default",
+  detailMode: "default",
+  texturePool: "default",
   fpsCounter: false,
   frameStats: false,
   modFreeTurn: false,
   modTwoHandAim: false,
   modControllerIcons: false,
+  modManualReload: false,
+  modGripDoubleLock: false,
+  modRebornTitle: true,
+  checkUpdates: false,
   usePrivateServer: false,
   privateServer: "",
 };

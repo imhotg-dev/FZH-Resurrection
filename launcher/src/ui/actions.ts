@@ -1,7 +1,7 @@
 import { BackendError, errorMessage, type Invite, type Msg, type PickKind, type Registration, type Session } from "../backend";
 import { t, th, tr } from "../i18n";
 import { avatarPng } from "./avatar";
-import { gb, natBox, recognised, relaysBox } from "./components";
+import { gb, natBox, recognised, relaysBox, replayIntro } from "./components";
 import { fileName, type ScreenId } from "./meta";
 import { ask, cancelAction, closeModal, confirmIt, refresh, render, root, toast } from "./overlay";
 import { DP, F, NAT, PR, REC, RELAYS, S, SAVED, SP, UPD, app, applyFiles, applySession, backend, dirty, dirtyP, installing, log, logMsg, needsInstall } from "./state";
@@ -33,6 +33,7 @@ export async function launch(): Promise<void> {
   app.invites = [];
   log(logMsg("log.event.launching"));
   toast(t("toast.launchingGame"));
+  replayIntro();
   render();
   try {
     const warning = await backend.launchGame();
@@ -476,6 +477,14 @@ export async function save(): Promise<void> {
 
 /** `quiet`: the check at start, which shows nothing when it fails (the back end logs why). */
 export async function checkUpdate(quiet: boolean): Promise<void> {
+  // Our own build (Firewall Zero Hour Reborn): the original launcher's updates would replace
+  // this launcher and its extra options, so they are looked for only with the switch on.
+  if (!SAVED.checkUpdates) {
+    UPD.phase = "idle";
+    if (!quiet) toast(t("meta.checkUpdates.note"));
+    render();
+    return;
+  }
   if (UPD.phase === "checking" || UPD.phase === "downloading" || UPD.phase === "ready") return;
   UPD.phase = "checking";
   render();
@@ -497,6 +506,7 @@ export async function checkUpdate(quiet: boolean): Promise<void> {
 const refused = (e: unknown): boolean => e instanceof BackendError && (e.code === "game_running" || e.code === "busy");
 
 export async function downloadUpdate(): Promise<void> {
+  if (!SAVED.checkUpdates) return;
   if (app.run) {
     toast(t("toast.closeBeforeUpdate"), true);
     return;

@@ -888,6 +888,10 @@ if (ENABLE_OPENXR)
                         src/core/vr/openxr_host.h
                         src/core/vr/openxr_banner_quad.cpp
                         src/core/vr/openxr_banner_quad.h
+                        src/core/vr/openxr_glow_quad.cpp
+                        src/core/vr/openxr_glow_quad.h
+                        src/core/vr/openxr_count_text.cpp
+                        src/core/vr/openxr_count_text.h
     )
 endif()
 

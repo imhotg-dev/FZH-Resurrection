@@ -40,7 +40,7 @@ pub fn changes(inputs: &[String]) -> (Vec<Change>, Vec<Change>) {
         change("/Script/OnlineSubsystemUtils.IpNetDriver", "ConnectionTimeout", "300.0"),
         change("/Script/OnlineSubsystemUtils.IpNetDriver", "InitialConnectTimeout", "300.0"),
     ];
-    let args: Vec<&String> = inputs.iter().filter(|a| !a.starts_with("--server=") && !a.starts_with(ICONS)).collect();
+    let args: Vec<&String> = inputs.iter().filter(|a| !a.starts_with("--server=") && !a.starts_with(ICONS) && a.as_str() != crate::title::TITLE).collect();
     let lobby: Vec<&String> = args.iter().copied().filter(|a| !a.contains('=')).collect();
     if let Some(players) = lobby.first() {
         default_engine.push(change("SystemSettings", "FCDebug.Session.PVEPlayers", players));
@@ -116,6 +116,9 @@ pub fn build(game_pak: &Path, inputs: &[String]) -> Result<Vec<u8>, String> {
     let mut files = ini_files(&ini[0], &ini[1], inputs)?;
     if let Some(spec) = inputs.iter().filter_map(|a| a.strip_prefix(ICONS)).last() {
         files.extend(icons::files(game_pak, spec)?);
+    }
+    if inputs.iter().any(|a| a == crate::title::TITLE) {
+        files.extend(crate::title::files(game_pak)?);
     }
     Ok(pak::write(&files))
 }

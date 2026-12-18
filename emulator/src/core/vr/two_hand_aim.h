@@ -64,7 +64,7 @@ public:
             const Vec3 foregrip = Add(*rear, Scale(barrel, settings.foregrip));
             const float away = Length(Sub(*front, foregrip));
             const bool ahead = Dot(span, barrel) >= settings.min_reach;
-            holding = ahead && away <= (holding ? settings.release : settings.grab);
+            holding = ahead && (force_hold || away <= (holding ? settings.release : settings.grab));
             if (holding) {
                 // Kept in the controller's own directions, so that a fade after losing sight of
                 // the other hand turns with the holding hand.
@@ -90,6 +90,12 @@ public:
         const float s = std::sin(angle * 0.5f) / sine;
         const Quat turn{axis.x * s, axis.y * s, axis.z * s, std::cos(angle * 0.5f)};
         return Normalize(Multiply(turn, q));
+    }
+
+    /// The other hand is on the weapon's front grip by other means (the free arm has it
+    /// there): it holds wherever the foregrip point is guessed to be.
+    void SetForceHold(bool on) {
+        force_hold = on;
     }
 
     /// Whether the other hand holds the weapon now.
@@ -148,6 +154,7 @@ private:
 
     Settings settings;
     bool holding{};
+    bool force_hold{};
     float ramp{};
     float unseen_for{};
     std::optional<double> last_time;

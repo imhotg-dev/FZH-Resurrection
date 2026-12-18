@@ -1,4 +1,6 @@
 import banner from "../assets/banner.jpg";
+import bannerPulse from "../assets/banner_pulse.png";
+import bannerSpark from "../assets/banner_spark.svg?raw";
 import { type DumpInfo, type Friend, type Msg, type PickKind, type Relay } from "../backend";
 import { escapeHtml, has, html, number, size, t, th, tr } from "../i18n";
 import { I } from "./icons";
@@ -21,7 +23,7 @@ export function lab(v: string, k?: SettingKey): string {
   if (d) return d.label;
   if (k === "gameLanguage") return t(`gameLang.${v}`);
   if (k === "pixelDensity" && v === "default") return t("option.pixelDensityDefault");
-  if (k === "shadowQuality" && v === "0") return t("option.off");
+  if ((k === "shadowQuality" || k === "ambientOcclusion" || k === "reflections") && v === "0") return t("option.off");
   if (k === "dpadShift") return t(`dpadShift.${v}`);
   if (k?.startsWith("bind") && v !== "none") return t(`input.${v}`);
   return has(`option.${v}`) ? t(`option.${v}`) : v;
@@ -92,9 +94,21 @@ export const avatar = (o: { id: string; av: AvatarChoice; img: string | null }, 
     ? `<span class="av pic ${cls}" style="background-image:url(${esc(o.img)})"></span>`
     : `<span class="av ${cls} ${AV[typeof o.av === "number" ? o.av : 0] ?? AV[0]}">${esc(ini(o.id))}</span>`;
 
-/** The banner of the Game screen. */
-export const art = (): string =>
-  `<div class="art pic" role="img" aria-label="${th("screen.play.artLabel")}" style="background-image:url(${banner})"></div>`;
+/** When the banner's intro (sparks along the letters, then REBORN lights up) last started. */
+let introAt: number | null = null; // starts when the banner is first shown, not when the launcher loads
+const INTRO_SECONDS = 11;
+/** Plays the banner intro again, as when the game is launched. */
+export const replayIntro = (): void => {
+  introAt = performance.now();
+};
+
+/** The banner of the Game screen. Re-renders carry on the intro where it was. */
+export const art = (): string => {
+  introAt ??= performance.now();
+  const e = (performance.now() - introAt) / 1000;
+  const intro = e < INTRO_SECONDS ? ` intro" style="--e:-${e.toFixed(2)}s;background-image:url(${banner})` : `" style="background-image:url(${banner})`;
+  return `<div class="art pic${intro}" role="img" aria-label="${th("screen.play.artLabel")}"><i class="pulse" aria-hidden="true" style="background-image:url(${bannerPulse})"></i>${bannerSpark}</div>`;
+};
 
 export const logLines = (): string =>
   app.log.length

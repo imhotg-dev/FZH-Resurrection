@@ -258,7 +258,7 @@ Vec3 Runtime::PositionToTracker(const Vec3& host) const {
     const Vec3 seated = Rotate(Conjugate(seat_yaw), {host.x - seat_position.x,
                                                      host.y - seat_position.y,
                                                      host.z - seat_position.z});
-    return {seated.x + config.origin_offset.x, seated.y + config.origin_offset.y,
+    return {seated.x + config.origin_offset.x, seated.y + config.origin_offset.y + head_lift,
             seated.z + config.origin_offset.z};
 }
 
@@ -268,6 +268,13 @@ Vec3 Runtime::DirectionToTracker(const Vec3& host) const {
 
 void Runtime::PlaceHead() {
     const u64 sequence = head.sequence + 1;
+    // The eyes sit about 10 cm above and 8 cm in front of the neck: pitched down, they drop by
+    // what that offset loses in height. Everything is raised by it (head and hands alike, so
+    // nothing moves against anything else). Only for looking down, never up.
+    {
+        const Vec3 eyes = Rotate(host_head.pose.orientation, {0.0f, 0.10f, -0.08f});
+        head_lift = host_head.tracked ? std::max(0.0f, 0.10f - eyes.y) : 0.0f;
+    }
     head = host_head;
     head.pose.position = PositionToTracker(host_head.pose.position);
     head.pose.orientation = Normalize(Multiply(Conjugate(seat_yaw), host_head.pose.orientation));
@@ -944,6 +951,40 @@ DeviceState Runtime::GetHead() {
         RecenterSeatLocked();
     }
     return head;
+}
+
+void Runtime::UpdateOffHand(const DeviceState& host_state) {
+    std::scoped_lock lock{mutex};
+    const u64 sequence = off_hand.sequence + 1;
+    off_hand = host_state;
+    off_hand.pose.position = PositionToTracker(host_state.pose.position);
+    off_hand.pose.orientation =
+        Normalize(Multiply(Conjugate(seat_yaw), host_state.pose.orientation));
+    off_hand.linear_velocity = DirectionToTracker(host_state.linear_velocity);
+    off_hand.angular_velocity = DirectionToTracker(host_state.angular_velocity);
+    off_hand.sequence = sequence;
+    off_hand.tracked = true;
+}
+
+DeviceState Runtime::GetOffHand() {
+    std::scoped_lock lock{mutex};
+    return off_hand.sequence != 0 ? off_hand : DeviceState{};
+}
+
+void Runtime::UpdateMainHand(const DeviceState& host_state) {
+    std::scoped_lock lock{mutex};
+    const u64 sequence = main_hand.sequence + 1;
+    main_hand = host_state;
+    main_hand.pose.position = PositionToTracker(host_state.pose.position);
+    main_hand.pose.orientation =
+        Normalize(Multiply(Conjugate(seat_yaw), host_state.pose.orientation));
+    main_hand.sequence = sequence;
+    main_hand.tracked = true;
+}
+
+DeviceState Runtime::GetMainHand() {
+    std::scoped_lock lock{mutex};
+    return main_hand.sequence != 0 ? main_hand : DeviceState{};
 }
 
 DeviceState Runtime::GetTrackedPad() {
