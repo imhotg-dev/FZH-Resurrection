@@ -2782,6 +2782,12 @@ static void TendXmas(u64 world, const WorldPlace& start) {
         std::string path;
         float fwd, right, up, turn, size;
         u64 actor;
+        std::string material; // optional: a material path after the size (a coloured glow)
+        // Where the model's middle sits from its pivot, at size 1 (18 Dec: the hotel's string
+        // lights are modelled where they hang in the hotel, far from their pivot, so they never
+        // showed); taken off so the middle lands on the spot asked for.
+        Core::Vr::Vec3 centre;
+        bool measured;
         // A coloured light (line "light fwd right up red green blue brightness"): twinkles.
         bool light;
         u8 r, g, b;
@@ -2844,17 +2850,19 @@ static void TendXmas(u64 world, const WorldPlace& start) {
     if (FILE* f = std::fopen(path.c_str(), "r"); f == nullptr) {
         if (FILE* w = std::fopen(path.c_str(), "w")) {
             std::fputs(
-                "# Christmas corner: model, forward right up (cm from where you start; up -90 = the floor), turn, size\n"
-                "/Game/Main/Art/Environment/Props/Global/PlantPotted_01/Meshes/Kit/"
-                "SM_PlantPotted_01_01.SM_PlantPotted_01_01 80 -160 -90 0 1.6\n"
-                "/Game/Main/Art/Environment/Arch/Hotel/HotelAtrium_01/Meshes/Parts/"
-                "SM_HotelAtrium_01_StringLight_01.SM_HotelAtrium_01_StringLight_01 80 -160 30 0 0.3\n"
-                "/Game/Main/Art/Environment/Props/Apartment/CardboardBox_01/Meshes/Kit/"
-                "SM_CardboardBox_01_01.SM_CardboardBox_01_01 50 -120 -90 20 0.5\n"
-                "/Game/Main/Art/Environment/Props/Apartment/CardboardBox_01/Meshes/Kit/"
-                "SM_CardboardBox_01_02.SM_CardboardBox_01_02 60 -200 -90 -15 0.45\n"
-                "/Game/Main/Art/Environment/Props/Apartment/CardboardBox_01/Meshes/Kit/"
-                "SM_CardboardBox_01_03.SM_CardboardBox_01_03 30 -160 -90 40 0.4\n",
+                "# Christmas corner: model, forward right up (cm), turn, size. light forward right up red green blue brightness\n"
+                "/Game/Main/Art/Environment/Props/Global/PlantPotted_01/Meshes/Kit/SM_PlantPotted_01_01.SM_PlantPotted_01_01 80 160 0 0 1.6\n"
+                "light 80 130 120 255 20 20 200\n"
+                "light 110 165 170 20 255 40 200\n"
+                "light 50 175 200 40 80 255 200\n"
+                "light 80 190 90 255 180 20 200\n"
+                "light 250 -300 260 255 20 20 400\n"
+                "light 250 -200 260 20 255 40 400\n"
+                "light 250 -100 260 40 80 255 400\n"
+                "light 250 0 260 255 180 20 400\n"
+                "light 250 100 260 255 20 20 400\n"
+                "light 250 200 260 20 255 40 400\n"
+                "light 250 300 260 40 80 255 400\n",
                 w);
             std::fclose(w);
         }
@@ -2888,12 +2896,17 @@ static void TendXmas(u64 world, const WorldPlace& start) {
                 continue;
             }
             // Only a full model path (18 Dec: a bare word crashed StaticLoadObject).
-            if (std::sscanf(line, "%399s %f %f %f %f %f", model, &t.fwd, &t.right, &t.up, &t.turn,
-                            &t.size) < 4 ||
+            char material[400]{};
+            if (std::sscanf(line, "%399s %f %f %f %f %f %399s", model, &t.fwd, &t.right, &t.up,
+                            &t.turn, &t.size, material) < 4 ||
                 model[0] != '/' || std::strchr(model, '.') == nullptr) {
                 continue;
             }
             t.path = model;
+            if (material[0] == '/' && std::strchr(material, '.') != nullptr) {
+                t.material = material;
+                t.path += std::string{" "} + material; // a new material makes it anew
+            }
             wanted.push_back(t);
         }
         std::fclose(f);
@@ -2902,6 +2915,8 @@ static void TendXmas(u64 world, const WorldPlace& start) {
     for (size_t i = 0; i < wanted.size(); ++i) {
         if (i < things.size() && things[i].path == wanted[i].path) {
             wanted[i].actor = things[i].actor;
+            wanted[i].centre = things[i].centre;
+            wanted[i].measured = things[i].measured;
             if (wanted[i].light && wanted[i].actor >= 0x1000000000ULL &&
                 Readable(wanted[i].actor, 0x160)) {
                 const u64 comp = *reinterpret_cast<const u64*>(wanted[i].actor + 0x158);
@@ -2965,7 +2980,8 @@ static void TendXmas(u64 world, const WorldPlace& start) {
         }
         if (t.actor == 0) {
             const u64 cls = find(u"StaticMeshActor");
-            std::u16string wide(t.path.begin(), t.path.end());
+            const std::string model_path = t.path.substr(0, t.path.find(' '));
+            std::u16string wide(model_path.begin(), model_path.end());
             const u64 mesh = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, wide.c_str(), nullptr,
                                                                       0, 0, true);
             if (cls < 0x1000000000ULL || mesh < 0x1000000000ULL) {
@@ -2991,6 +3007,19 @@ static void TendXmas(u64 world, const WorldPlace& start) {
             *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
             const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x868);
             const bool ok = InTitleCode(fn) && reinterpret_cast<SetMeshFn>(fn)(comp, mesh);
+            if (ok && !t.material.empty()) {
+                // UPrimitiveComponent::SetMaterial (vtable +0x518: this, element index, material).
+                using SetMatFn = void(PS4_SYSV_ABI*)(u64, s32, u64);
+                std::u16string wm(t.material.begin(), t.material.end());
+                const u64 mat = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, wm.c_str(), nullptr,
+                                                                         0, 0, true);
+                const u64 mfn =
+                    *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x518);
+                if (mat >= 0x1000000000ULL && InTitleCode(mfn)) {
+                    reinterpret_cast<SetMatFn>(mfn)(comp, 0, mat);
+                }
+                LOG_INFO(Lib_Move, "Christmas: material {} ({:#x})", t.material, mat);
+            }
             LOG_INFO(Lib_Move, "Christmas: made {:#x} with {} ({})", actor, t.path,
                      ok ? "model set" : "model refused");
             t.actor = actor;
@@ -3011,7 +3040,34 @@ static void TendXmas(u64 world, const WorldPlace& start) {
                                  t.size,
                                  t.size,
                                  0.0f};
+        if (!t.light) {
+            xf[4] -= t.centre.x;
+            xf[5] -= t.centre.y;
+            xf[6] -= t.centre.z;
+        }
         reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(t.actor, xf, 0, 0, 0);
+        if (!t.light && !t.measured) {
+            // AActor::GetActorBounds (0x1a1f880: this, only colliding, origin out, extent out).
+            using BoundsFn = void(PS4_SYSV_ABI*)(u64, bool, float*, float*);
+            alignas(16) float o[4]{}, e[4]{};
+            reinterpret_cast<BoundsFn>(0x801a1f880ULL)(t.actor, false, o, e);
+            t.centre = {o[0] - xf[4], o[1] - xf[5], o[2] - xf[6]};
+            t.measured = true;
+            const float off_pivot = std::sqrt(t.centre.x * t.centre.x + t.centre.y * t.centre.y +
+                                        t.centre.z * t.centre.z);
+            if (off_pivot < 200.0f) {
+                t.centre = {0.0f, 0.0f, 0.0f}; // an ordinary model: its pivot is fine
+            }
+            LOG_INFO(Lib_Move,
+                     "Christmas: {} is {:.0f} x {:.0f} x {:.0f} cm, its middle ({:.0f} {:.0f} "
+                     "{:.0f}) from its pivot",
+                     t.path.substr(t.path.rfind('/') + 1), e[0] * 2, e[1] * 2, e[2] * 2,
+                     t.centre.x, t.centre.y, t.centre.z);
+            xf[4] -= t.centre.x;
+            xf[5] -= t.centre.y;
+            xf[6] -= t.centre.z;
+            reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(t.actor, xf, 0, 0, 0);
+        }
     }
     things = std::move(wanted);
 }
