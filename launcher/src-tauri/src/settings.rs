@@ -479,6 +479,11 @@ impl Settings {
         env.push(("SHADPS4_VR_FAKE_MOVE", if aim { "1" } else { "" }.into()));
         env.push(("SHADPS4_XR_BINDINGS", self.bindings()));
         env.push(("SHADPS4_XR_DPAD_SHIFT", self.dpad_shift.clone()));
+        // 18 Dec: the game may not take r.MaxAnisotropy, so the emulator forces it as well.
+        env.push((
+            "SHADPS4_FORCE_ANISO",
+            if self.anisotropic_filtering == "default" { String::new() } else { self.anisotropic_filtering.clone() },
+        ));
         env.push(("SHADPS4_ASYNC_PIPELINES", if self.async_shaders { "1" } else { "0" }.into()));
         env.push((
             "SHADPS4_CONSOLE_LANGUAGE",
