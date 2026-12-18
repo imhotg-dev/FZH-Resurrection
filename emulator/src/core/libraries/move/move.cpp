@@ -2616,10 +2616,20 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
         if (!t0 || !t1) {
             return ORBIS_OK;
         }
-        const Core::Vr::Quat turn =
-            Core::Vr::Normalize(Core::Vr::Multiply(ql, Core::Vr::Conjugate(qg)));
-        const Core::Vr::Vec3 t =
-            Core::Vr::Rotate(turn, {t1->x - t0->x, t1->y - t0->y, t1->z - t0->z});
+        // 18 Dec (G: the right hand still moved the arc, with the gun hidden): the gun's aim, as
+        // the controller holds it, is taken once when the grenade is grabbed; from then on only
+        // the left controller turns it.
+        static bool have_local = false;
+        static Core::Vr::Vec3 local{1.0f, 0.0f, 0.0f};
+        if (!g_grenade_held.load()) {
+            have_local = false;
+        }
+        if (!have_local) {
+            local = Core::Vr::Rotate(Core::Vr::Conjugate(qg),
+                                     {t1->x - t0->x, t1->y - t0->y, t1->z - t0->z});
+            have_local = true;
+        }
+        const Core::Vr::Vec3 t = Core::Vr::Rotate(ql, local);
         const auto w = ToWorld({g_last_left_hand.x + t.x, g_last_left_hand.y + t.y,
                                 g_last_left_hand.z + t.z});
         if (!w) {
