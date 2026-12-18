@@ -1520,9 +1520,6 @@ static std::optional<Core::Vr::Vec3> ToWorld(const Core::Vr::Vec3& t);
 static std::atomic<u64> g_grenade_pawn{0};
 // The left hand, as last placed on the game thread (the grenade hooks run on it too).
 static Core::Vr::Vec3 g_last_left_hand{};
-// Where the left controller points, in the tracker's space (18 Dec: the arc and the throw
-// follow the left arm, version B).
-static Core::Vr::Vec3 g_last_left_fwd{0.0f, 0.0f, -1.0f};
 static bool g_have_left_hand = false;
 static void PlaceGrenadeSpot(const Core::Vr::Vec3& left_hand_tracker) {
     static u32 frame = 0;
@@ -1613,41 +1610,6 @@ static void PlaceGrenadeSpot(const Core::Vr::Vec3& left_hand_tracker) {
     place[0] = want[0];
     place[1] = want[1];
     place[2] = want[2];
-    // 18 Dec, version B: the spot also turns so its forward (X) is where the left controller
-    // points, in the mesh's own space. The game's spot is a 90-degree yaw off the mesh, its X the
-    // body's forward, and the arc and the throw go out along it.
-    float* spot_rot = reinterpret_cast<float*>(pawn + 0x1880);
-    const Core::Vr::Vec3 tip{left_hand_tracker.x + g_last_left_fwd.x * 0.3f,
-                             left_hand_tracker.y + g_last_left_fwd.y * 0.3f,
-                             left_hand_tracker.z + g_last_left_fwd.z * 0.3f};
-    bool turned = false;
-    if (const auto tip_world = ToWorld(tip)) {
-        const Core::Vr::Vec3 d = Core::Vr::Rotate(
-            Core::Vr::Conjugate(m.rot),
-            {tip_world->x - world->x, tip_world->y - world->y, tip_world->z - world->z});
-        const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-        if (std::isfinite(len) && len > 1.0f) {
-            const Core::Vr::Vec3 u{d.x / len, d.y / len, d.z / len};
-            // The shortest turn from X (1 0 0) to u.
-            const float w = 1.0f + u.x;
-            if (w > 1e-3f) {
-                const Core::Vr::Quat q =
-                    Core::Vr::Normalize(Core::Vr::Quat{0.0f, -u.z, u.y, w});
-                if (std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) &&
-                    std::isfinite(q.w)) {
-                    spot_rot[0] = q.x;
-                    spot_rot[1] = q.y;
-                    spot_rot[2] = q.z;
-                    spot_rot[3] = q.w;
-                    turned = true;
-                }
-            }
-        }
-    }
-    if ((frame % 120) == 1) {
-        LOG_INFO(Lib_Move, "Grenade: spot turned to the left arm: {} ({:.2f} {:.2f} {:.2f} {:.2f})",
-                 turned, spot_rot[0], spot_rot[1], spot_rot[2], spot_rot[3]);
-    }
     if ((frame % 120) == 1) {
         if (const auto at = ToTracker(m.pos)) {
             LOG_INFO(Lib_Move, "Grenade: the throw is measured from ({:.2f} {:.2f} {:.2f}) m off "
@@ -2277,7 +2239,6 @@ static void PlaceLeftArm(u8* data, u64 anim) {
     if (anim != 0) {
         TendWeapon(anim);
         g_last_left_hand = {hand.pose.position.x, hand.pose.position.y, hand.pose.position.z};
-        g_last_left_fwd = Core::Vr::Rotate(hand.pose.orientation, {0.0f, 0.0f, -1.0f});
         g_have_left_hand = true;
         PlaceGrenadeSpot(g_last_left_hand);
         // The gun hand's forearm twist (17 Dec, G: twisting the gun hand, the gun goes through
