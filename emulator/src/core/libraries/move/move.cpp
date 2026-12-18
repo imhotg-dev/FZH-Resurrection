@@ -3154,7 +3154,8 @@ static void MenuTick() {
         }
         world = 0;
     }
-    if (misses > 20 || !FindObjTable(menu)) {
+    if (misses < 3 && !FindObjTable(menu)) {
+        ++misses;
         return;
     }
     // Where to put it from: the menu's camera (CameraActor or CineCameraActor), else the cables.
@@ -3187,13 +3188,16 @@ static void MenuTick() {
     u64 found_world = menu;
     LOG_INFO(Lib_Move, "Christmas: in the main menu {:#x}: camera {:#x}, cable component {:#x}",
              menu, cam, comp);
-    if (from == 0) {
+    if (from == 0 && misses < 3) {
         ++misses;
         g_objs = {}; // maybe the wrong table: look again next time
         return;
     }
-    comp = from;    world = found_world;
-    start = ReadWorld(comp);
+    world = found_world;
+    // The menu camera stands at the world's middle, unturned (seen 18 Dec); without it the
+    // corner is placed from there.
+    start = from != 0 ? ReadWorld(from) : WorldPlace{{0.0f, 0.0f, 0.0f, 1.0f}, {}, {1.0f, 1.0f, 1.0f}};
+    LOG_INFO(Lib_Move, "Christmas: placed from {} turn {:.2f} {:.2f} {:.2f} {:.2f}", from != 0 ? "the camera" : "the middle", start.rot.x, start.rot.y, start.rot.z, start.rot.w);
     TendXmas(world, start);
 }
 static void TendWeapon(u64 anim) {
