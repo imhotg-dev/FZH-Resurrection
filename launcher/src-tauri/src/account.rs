@@ -25,7 +25,7 @@ use crate::{accounts, avatar, clock, recovery, store};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The email the backend gives every account it registers; older launchers used `fzh.invalid`.
 const PLACEHOLDER_EMAIL_DOMAINS: [&str; 2] = ["users.invalid", "fzh.invalid"];
@@ -34,6 +34,7 @@ const PLAY_CLIENT: &str = "fzh-backend";
 const PLAY_SCOPE: &str = "fzh:play";
 const MONITOR_INTERVAL: Duration = Duration::from_secs(15);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+const PLAYERS_INTERVAL: Duration = Duration::from_secs(60);
 const AVATARS: u64 = 5;
 
 /// What the account service needs from the application: the Tauri app, or a test harness.
@@ -115,6 +116,8 @@ struct Inner {
     friends: FriendsState,
     suspended: bool,
     status: Option<ServerStatus>,
+    /// The players online as last asked: when, of which server, and the answer.
+    players: Option<(Instant, String, Option<u32>)>,
     problem: String,
     in_use: bool,
 }
@@ -749,13 +752,26 @@ impl Account {
         let at = Server::of(&host);
         let network = self.live_conn(&host).is_some() || connection::port_open(&at.host, at.game, PROBE_TIMEOUT);
         let progression = connection::port_open(&at.host, at.backend, PROBE_TIMEOUT);
-        let status = ServerStatus { online: network && progression, players: None, region: host, network, progression };
+        let players = if progression { self.players_online(&host) } else { None };
+        let status = ServerStatus { online: network && progression, players, region: host, network, progression };
         let mut i = self.inner.lock().unwrap();
         if i.status.as_ref() != Some(&status) {
             i.status = Some(status.clone());
             env.emit("server-status", serde_json::to_value(&status).unwrap_or(Value::Null));
         }
         status
+    }
+
+    /// The server's count of players, asked again once PLAYERS_INTERVAL has passed.
+    fn players_online(&self, host: &str) -> Option<u32> {
+        if let Some((at, of, players)) = &self.inner.lock().unwrap().players {
+            if of == host && at.elapsed() < PLAYERS_INTERVAL {
+                return *players;
+            }
+        }
+        let players = backend_api::players_online(host);
+        self.inner.lock().unwrap().players = Some((Instant::now(), host.to_string(), players));
+        players
     }
 
     /// One round of the monitor: server status, and signing in again when the session is gone.
