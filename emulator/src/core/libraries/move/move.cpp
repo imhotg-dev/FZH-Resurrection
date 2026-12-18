@@ -150,6 +150,13 @@ static std::atomic<u64> g_our_anim{};
 static std::mutex g_left_mutex;
 static float g_left[3]{};
 static Core::Vr::Quat g_left_rot{};      // our left hand's turn, in the anim's axes
+// The two controllers' own turns, as the headset gives them (18 Dec: the arc's direction is the
+// gun's aim turned by the turn from the gun controller to the left one).
+static Core::Vr::Quat g_raw_left{0.0f, 0.0f, 0.0f, 1.0f};
+static Core::Vr::Quat g_raw_gun{0.0f, 0.0f, 0.0f, 1.0f};
+static bool g_raw_ok = false;
+static bool g_arc_dir_ok = false;
+static float g_arc_dir[3]{1.0f, 0.0f, 0.0f}; // the arc's direction, in the world
 static float g_right[3]{};               // the game's right hand this frame
 static Core::Vr::Quat g_right_rot{};     // and its turn
 static bool g_left_valid = false;
@@ -481,13 +488,18 @@ static void InstallThrowLog(u64 /*pawn*/) {
 static constexpr s32 ArcMagic = 0x7FC0DE06;
 static constexpr u64 ArcCave = 0x804b7c200ULL;
 static constexpr u64 ArcSite = 0x80382f905ULL;
-static void InstallArcStart() {
-    static constexpr u8 SiteExpected[6]{0xFF, 0x91, 0x00, 0x04, 0x00, 0x00};
-    if (std::memcmp(reinterpret_cast<const u8*>(ArcSite), SiteExpected, 6) != 0) {
-        LOG_WARNING(Lib_Move, "Grenade arc: the arc code is not as expected, not hooked");
+// The arc's direction: the next call, 0x382f943 `call [rcx+0x408]` (the socket's turn, an
+// FRotator: pitch yaw in xmm0, roll in xmm1), the same way (18 Dec: the gun still steered the arc).
+static constexpr s32 ArcDirMagic = 0x7FC0DE07;
+static constexpr u64 ArcDirCave = 0x804b7c240ULL;
+static constexpr u64 ArcDirSite = 0x80382f943ULL;
+static void InstallArcHook(u64 site_at, u64 cave_at, u8 slot, s32 magic, const char* what) {
+    const u8 SiteExpected[6]{0xFF, 0x91, slot, 0x04, 0x00, 0x00};
+    if (std::memcmp(reinterpret_cast<const u8*>(site_at), SiteExpected, 6) != 0) {
+        LOG_WARNING(Lib_Move, "Grenade arc: the arc {} code is not as expected, not hooked", what);
         return;
     }
-    for (u64 a = ArcCave; a < ArcCave + 0x40; ++a) {
+    for (u64 a = cave_at; a < cave_at + 0x40; ++a) {
         if (*reinterpret_cast<const u8*>(a) != 0) {
             LOG_WARNING(Lib_Move, "Grenade arc: the spare space is in use, not hooked");
             return;
@@ -500,29 +512,33 @@ static void InstallArcStart() {
         c.insert(c.end(), p, p + 4);
     };
     put({0x48, 0x83, 0xEC, 0x28});             // sub rsp, 0x28 (aligned for both calls)
-    put({0xFF, 0x91, 0x00, 0x04, 0x00, 0x00}); // call [rcx+0x400] (the game's own call)
+    put({0xFF, 0x91, slot, 0x04, 0x00, 0x00}); // call [rcx+0x4xx] (the game's own call)
     put({0xC5, 0xF8, 0x13, 0x04, 0x24});       // vmovlps [rsp], xmm0   (x y)
     put({0xC5, 0xFA, 0x11, 0x4C, 0x24, 0x08}); // vmovss [rsp+8], xmm1  (z)
     put({0x48, 0x89, 0xDE});                   // mov rsi, rbx (the pawn)
-    put({0x48, 0x89, 0xE2});                   // mov rdx, rsp (the place)
-    put({0xBF});                               // mov edi, ArcMagic
-    put32(ArcMagic);
+    put({0x48, 0x89, 0xE2});                   // mov rdx, rsp (the three floats)
+    put({0xBF});                               // mov edi, magic
+    put32(magic);
     put({0xE8}); // call sceMoveGetDeviceInfo
-    put32(static_cast<s32>(DeviceInfoStub - (ArcCave + c.size() + 4)));
+    put32(static_cast<s32>(DeviceInfoStub - (cave_at + c.size() + 4)));
     put({0xC5, 0xFB, 0x10, 0x04, 0x24});       // vmovsd xmm0, [rsp]
     put({0xC5, 0xFA, 0x10, 0x4C, 0x24, 0x08}); // vmovss xmm1, [rsp+8]
     put({0x48, 0x83, 0xC4, 0x28});             // add rsp, 0x28
     put({0xC3});                               // ret
     u8 site[6]{0xE8, 0, 0, 0, 0, 0x90};
-    const s32 to_cave = static_cast<s32>(ArcCave - (ArcSite + 5));
+    const s32 to_cave = static_cast<s32>(cave_at - (site_at + 5));
     std::memcpy(&site[1], &to_cave, 4);
-    if (c.size() > 0x40 || !WriteCode(ArcCave, c.data(), c.size()) ||
-        !WriteCode(ArcSite, site, sizeof(site))) {
-        LOG_WARNING(Lib_Move, "Grenade arc: could not write the hook");
+    if (c.size() > 0x40 || !WriteCode(cave_at, c.data(), c.size()) ||
+        !WriteCode(site_at, site, sizeof(site))) {
+        LOG_WARNING(Lib_Move, "Grenade arc: could not write the {} hook", what);
         return;
     }
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
-    LOG_INFO(Lib_Move, "Grenade arc: hooked the arc start ({} bytes)", c.size());
+    LOG_INFO(Lib_Move, "Grenade arc: hooked the arc {} ({} bytes)", what, c.size());
+}
+static void InstallArcStart() {
+    InstallArcHook(ArcSite, ArcCave, 0x00, ArcMagic, "start");
+    InstallArcHook(ArcDirSite, ArcDirCave, 0x08, ArcDirMagic, "direction");
 }
 
 static bool HoldBlend() {
@@ -2365,6 +2381,9 @@ static void PlaceLeftArm(u8* data, u64 anim) {
         g_left[1] = left.y;
         g_left[2] = left.z;
         g_left_rot = Core::Vr::Normalize(Core::Vr::Multiply(ours_left, offset));
+        g_raw_left = hand.pose.orientation;
+        g_raw_gun = gun.pose.orientation;
+        g_raw_ok = true;
         g_right[0] = right_ue.x;
         g_right[1] = right_ue.y;
         g_right[2] = right_ue.z;
@@ -2415,6 +2434,69 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
         }
         return ORBIS_OK;
     }
+    if (handle == ArcDirMagic) {
+        // The arc's direction (pitch yaw roll, degrees): the game's aim, turned by the turn that
+        // takes the gun controller to the left controller, worked in the headset's own space.
+        const u64 pawn = reinterpret_cast<u64>(info);
+        float* r = reinterpret_cast<float*>(extra);
+        static u32 n = 0;
+        const bool log = (n++ % 120) == 0;
+        if (pawn != g_grenade_pawn.load() || !g_have_left_hand) {
+            g_arc_dir_ok = false;
+            return ORBIS_OK;
+        }
+        Core::Vr::Quat ql, qg;
+        {
+            std::lock_guard lock{g_left_mutex};
+            if (!g_raw_ok) {
+                return ORBIS_OK;
+            }
+            ql = g_raw_left;
+            qg = g_raw_gun;
+        }
+        const Core::Vr::Vec3 aim =
+            Core::Vr::Rotate(FromRotator(r[0], r[1], r[2]), {1.0f, 0.0f, 0.0f});
+        const auto p = ToWorld(g_last_left_hand);
+        if (!p) {
+            return ORBIS_OK;
+        }
+        const auto t0 = ToTracker(*p);
+        const auto t1 = ToTracker({p->x + aim.x * 30.0f, p->y + aim.y * 30.0f, p->z + aim.z * 30.0f});
+        if (!t0 || !t1) {
+            return ORBIS_OK;
+        }
+        const Core::Vr::Quat turn =
+            Core::Vr::Normalize(Core::Vr::Multiply(ql, Core::Vr::Conjugate(qg)));
+        const Core::Vr::Vec3 t =
+            Core::Vr::Rotate(turn, {t1->x - t0->x, t1->y - t0->y, t1->z - t0->z});
+        const auto w = ToWorld({g_last_left_hand.x + t.x, g_last_left_hand.y + t.y,
+                                g_last_left_hand.z + t.z});
+        if (!w) {
+            return ORBIS_OK;
+        }
+        const float dx = w->x - p->x, dy = w->y - p->y, dz = w->z - p->z;
+        const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!std::isfinite(len) || len < 1.0f) {
+            return ORBIS_OK;
+        }
+        const float ux = dx / len, uy = dy / len, uz = dz / len;
+        const float deg = 180.0f / 3.14159265f;
+        const float pitch = std::asin(std::clamp(uz, -1.0f, 1.0f)) * deg;
+        const float yaw = std::atan2(uy, ux) * deg;
+        if (log) {
+            LOG_INFO(Lib_Move,
+                     "Grenade arc: aim (pitch {:.0f} yaw {:.0f}) from the gun, (pitch {:.0f} yaw "
+                     "{:.0f}) from the left hand",
+                     r[0], r[1], pitch, yaw);
+        }
+        r[0] = pitch;
+        r[1] = yaw;
+        g_arc_dir[0] = ux;
+        g_arc_dir[1] = uy;
+        g_arc_dir[2] = uz;
+        g_arc_dir_ok = true;
+        return ORBIS_OK;
+    }
     if (handle == ThrowMagic) {
         const u64 pawn = reinterpret_cast<u64>(info);
         float* r = reinterpret_cast<float*>(extra);
@@ -2425,6 +2507,19 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
                  "Grenade THROW ({}): start ({:.1f} {:.1f} {:.1f}) b ({:.1f} {:.1f} {:.1f}) c "
                  "({:.1f} {:.1f} {:.1f})",
                  ours ? "ours" : "other", r[0], r[1], r[4], r[8], r[9], r[12], r[16], r[17], r[20]);
+        if (ours && g_arc_dir_ok) {
+            // The throw goes the way the arc shows: the left hand's direction, kept at the
+            // game's own length.
+            const float len = std::sqrt(r[16] * r[16] + r[17] * r[17] + r[20] * r[20]);
+            if (std::isfinite(len) && len > 0.01f) {
+                r[16] = g_arc_dir[0] * len;
+                r[17] = g_arc_dir[1] * len;
+                r[20] = g_arc_dir[2] * len;
+                LOG_INFO(Lib_Move, "Grenade THROW: direction set to the left hand ({:.2f} {:.2f} "
+                                   "{:.2f})",
+                         r[16], r[17], r[20]);
+            }
+        }
         if (ours && g_have_left_hand) {
             // 18 Dec: from the hand it hit our own body and fell at the feet (an impact grenade
             // went off there), so start 30 cm further out along the way the game throws it.
