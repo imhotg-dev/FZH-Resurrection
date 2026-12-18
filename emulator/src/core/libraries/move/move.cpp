@@ -2526,6 +2526,418 @@ static void TendDust(u64 pawn) {
              dust, copies, comp);
 }
 
+// Flickering lights (18 Dec, G: "a few flickering lights here and there, in the darker areas").
+// Every object of the game is in GUObjectArray; it is found once from a known object (its
+// InternalIndex at +0xc) by looking through the title's data for the table that holds it
+// (chunked: a table of chunk pointers, 65536 items of 0x18 bytes each; or one flat table).
+// Lights are the objects whose class is PointLightComponent or SpotLightComponent. Their
+// brightness is +0x2a4 and their mobility +0x1be (0 static: ULightComponent::SetIntensity,
+// 0x1ccc3e0, refuses those, so only the others are used). Up to 6 of the dimmest are picked
+// per map; each is steady most of the time, then dips and flicks for a moment now and then.
+// Off with SHADPS4_VR_FLICKER=0. Count from flicker.txt in the launcher's folder (0 to 12).
+struct ObjTable {
+    u64 chunks = 0; // FUObjectItem** (chunked)
+    u64 flat = 0;   // FUObjectItem* (flat)
+    u32 stride = 0x18;
+    s32 count = 0;
+};
+static ObjTable g_objs{};
+static u64 ObjectAt(s32 i) {
+    if (g_objs.chunks != 0) {
+        const u64 chunk = *reinterpret_cast<const u64*>(g_objs.chunks + (i / 65536) * 8);
+        if (chunk < 0x1000000000ULL) {
+            return 0;
+        }
+        return *reinterpret_cast<const u64*>(chunk + static_cast<u64>(i % 65536) * g_objs.stride);
+    }
+    if (g_objs.flat != 0) {
+        return *reinterpret_cast<const u64*>(g_objs.flat + static_cast<u64>(i) * g_objs.stride);
+    }
+    return 0;
+}
+static bool FindObjTable(u64 known) {
+    if (g_objs.count > 0) {
+        return true;
+    }
+    if (known < 0x1000000000ULL || !Readable(known, 0x20)) {
+        return false;
+    }
+    const s32 idx = *reinterpret_cast<const s32*>(known + 0xc);
+    if (idx <= 0 || idx > 4000000) {
+        return false;
+    }
+    // Readable, with the last few regions remembered (the look runs over millions of words).
+    std::array<std::pair<u64, u64>, 8> seen{};
+    size_t seen_next = 0;
+    const auto Readable = [&](u64 address, u64 length) {
+        for (const auto& [lo, hi] : seen) {
+            if (address >= lo && address + length <= hi) {
+                return true;
+            }
+        }
+        if (address < 0x10000 || address > 0x7fffffffffffULL) {
+            return false;
+        }
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQuery(reinterpret_cast<void*>(address), &info, sizeof(info)) == 0 ||
+            info.State != MEM_COMMIT ||
+            (info.Protect & (PAGE_READWRITE | PAGE_READONLY)) == 0 ||
+            (info.Protect & PAGE_GUARD) != 0) {
+            return false;
+        }
+        const u64 lo = reinterpret_cast<u64>(info.BaseAddress);
+        const u64 hi = lo + info.RegionSize;
+        seen[seen_next++ % seen.size()] = {lo, hi};
+        return address + length <= hi;
+    };
+    for (u64 a = 0x804b7c000ULL; a < 0x806000000ULL; a += 0x1000) {
+        if (!Readable(a, 0x1000)) {
+            continue;
+        }
+        for (u64 p = a; p < a + 0x1000; p += 8) {
+            const u64 q = *reinterpret_cast<const u64*>(p);
+            if (q < 0x1000000000ULL || q > 0x7fffffffffffULL || (q & 7) != 0) {
+                continue;
+            }
+            // Chunked: q is the chunk table.
+            const u64 chunk_slot = q + static_cast<u64>(idx / 65536) * 8;
+            if (Readable(chunk_slot, 8)) {
+                const u64 chunk = *reinterpret_cast<const u64*>(chunk_slot);
+                const u64 item = chunk + static_cast<u64>(idx % 65536) * 0x18;
+                if (chunk >= 0x1000000000ULL && Readable(item, 8) &&
+                    *reinterpret_cast<const u64*>(item) == known) {
+                    // MaxElements, NumElements follow the two pointers.
+                    const s32 num = *reinterpret_cast<const s32*>(p + 0x14);
+                    g_objs.chunks = q;
+                    g_objs.count = (num > idx && num < 8000000) ? num : idx + 1;
+                    LOG_INFO(Lib_Move,
+                             "Lights: object table (chunked) at {:#x} -> {:#x}, {} objects", p, q,
+                             g_objs.count);
+                    return true;
+                }
+            }
+            for (const u32 stride : {0x18u, 0x10u}) {
+                const u64 item = q + static_cast<u64>(idx) * stride;
+                if (Readable(item, 8) && *reinterpret_cast<const u64*>(item) == known) {
+                    const s32 num = *reinterpret_cast<const s32*>(p + 0xc);
+                    g_objs.flat = q;
+                    g_objs.stride = stride;
+                    g_objs.count = (num > idx && num < 8000000) ? num : idx + 1;
+                    LOG_INFO(Lib_Move,
+                             "Lights: object table (flat, {:#x} each) at {:#x} -> {:#x}, {} objects",
+                             stride, p, q, g_objs.count);
+                    return true;
+                }
+            }
+        }
+    }
+    LOG_INFO(Lib_Move, "Lights: no object table found (object {:#x}, index {})", known, idx);
+    g_objs.count = -1;
+    return false;
+}
+static void TendLights(u64 pawn, u64 world) {
+    static const bool on = [] {
+        const char* value = std::getenv("SHADPS4_VR_FLICKER");
+        return value == nullptr || value[0] != '0';
+    }();
+    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
+    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
+    using SetIntensity = void(PS4_SYSV_ABI*)(u64, float);
+    struct Flicker {
+        u64 light;
+        float base;
+        u32 next;  // frame of the next flicker
+        u32 until; // flickering until this frame
+    };
+    static u64 done_world = 0;
+    static std::vector<Flicker> lights;
+    static u32 frame = 0;
+    static u32 rng = 0x12345u;
+    const auto rand = [] {
+        rng = rng * 1664525u + 1013904223u;
+        return rng >> 8;
+    };
+    ++frame;
+    if (!on || g_objs.count < 0 || world == 0) {
+        return;
+    }
+    if (world != done_world) {
+        lights.clear();
+        if (frame % 120 != 0) { // a look once the map has settled
+            return;
+        }
+        done_world = world;
+        if (!FindObjTable(pawn)) {
+            return;
+        }
+        u64 classes[2]{};
+        const char16_t* names[2]{u"PointLightComponent", u"SpotLightComponent"};
+        for (int i = 0; i < 2; ++i) {
+            u64 name = 0;
+            reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, names[i], 1);
+            classes[i] = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
+        }
+        s32 wanted = 6;
+        if (const char* base = std::getenv("LOCALAPPDATA")) {
+            const std::string path =
+                std::string{base} + "\\com.fzh-resurrection.launcher\\flicker.txt";
+            if (FILE* f = std::fopen(path.c_str(), "r")) {
+                if (std::fscanf(f, "%d", &wanted) != 1) {
+                    wanted = 6;
+                }
+                std::fclose(f);
+            }
+        }
+        wanted = std::clamp(wanted, 0, 12);
+        std::vector<Flicker> found;
+        s32 n_lights = 0, n_static = 0;
+        const s32 count = g_objs.count;
+        for (s32 i = 0; i < count; ++i) {
+            const u64 o = ObjectAt(i);
+            if (o < 0x1000000000ULL || !Readable(o, 0x2b0)) {
+                continue;
+            }
+            const u64 cls = *reinterpret_cast<const u64*>(o + 0x10);
+            if (cls == 0 || (cls != classes[0] && cls != classes[1])) {
+                continue;
+            }
+            // Not a class default or archetype (flags +0x8: 0x10, 0x20).
+            if ((*reinterpret_cast<const u32*>(o + 0x8) & 0x30) != 0) {
+                continue;
+            }
+            ++n_lights;
+            const u8 mobility = *reinterpret_cast<const u8*>(o + 0x1be);
+            const float brightness = *reinterpret_cast<const float*>(o + 0x2a4);
+            if (mobility == 0) {
+                ++n_static;
+                continue;
+            }
+            if (!(brightness > 0.0f) || brightness > 1.0e6f) {
+                continue;
+            }
+            found.push_back({o, brightness, 0, 0});
+        }
+        // The dimmest ones (the darker areas).
+        std::sort(found.begin(), found.end(),
+                  [](const Flicker& a, const Flicker& b) { return a.base < b.base; });
+        if (static_cast<s32>(found.size()) > wanted) {
+            found.resize(static_cast<size_t>(wanted));
+        }
+        for (auto& l : found) {
+            l.next = frame + 60 + rand() % 600;
+        }
+        lights = std::move(found);
+        LOG_INFO(Lib_Move,
+                 "Lights: {} lights in the objects ({} fixed, cannot change); flickering {} "
+                 "(classes {:#x} {:#x})",
+                 n_lights, n_static, lights.size(), classes[0], classes[1]);
+        for (const auto& l : lights) {
+            LOG_INFO(Lib_Move, "Lights: flickers {:#x}, brightness {:.1f}", l.light, l.base);
+        }
+        return;
+    }
+    for (auto& l : lights) {
+        if (!Readable(l.light, 0x2b0) || *reinterpret_cast<const u64*>(l.light + 0x10) == 0) {
+            l.light = 0;
+            continue;
+        }
+        float k = 1.0f;
+        if (frame >= l.next && l.until == 0) {
+            l.until = frame + 10 + rand() % 50; // a moment: 0.1 to 0.6 s
+        }
+        if (l.until != 0) {
+            if (frame >= l.until) {
+                l.until = 0;
+                l.next = frame + 180 + rand() % 900; // again in 2 to 12 s
+            } else {
+                const u32 r = rand() % 100;
+                k = r < 45 ? 0.05f : (r < 70 ? 0.4f : 1.0f);
+            }
+        }
+        const float want = l.base * k;
+        if (*reinterpret_cast<const float*>(l.light + 0x2a4) != want) {
+            reinterpret_cast<SetIntensity>(0x801ccc3e0ULL)(l.light, want);
+        }
+    }
+    std::erase_if(lights, [](const Flicker& l) { return l.light == 0; });
+}
+
+// Christmas corner in the main menu (18 Dec, G: "a Christmas tree with presents and some tinsel
+// and lighting"). The game has no tree, so: a potted plant, the hotel's string lights, cardboard
+// boxes as presents. Only in the main menu (its cable mesh SM_MainMenuWires_01 is loaded there).
+// Each is a StaticMeshActor made with SpawnActor (0x1facf90), its mesh component set movable
+// (mobility +0x1be = 2, else a placed mesh will not take a new model), given the model loaded with
+// StaticLoadObject, and placed with SetActorTransform (0x1a1ec30) from where the player first
+// stood, facing their way. xmas.txt in the launcher's folder (read every 2 s, so it is placed
+// live): one line per thing: model path, forward right up in cm, turn in degrees, size.
+static void TendXmas(u64 pawn, u64 world) {
+    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
+    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
+    using LoadFn = u64(PS4_SYSV_ABI*)(u64, u64, const char16_t*, const char16_t*, u32, u64, bool);
+    using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
+    using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
+    using SetXfFn = u8(PS4_SYSV_ABI*)(u64, const float*, u32, u64, u32);
+    using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
+    struct Thing {
+        std::string path;
+        float fwd, right, up, turn, size;
+        u64 actor;
+    };
+    static const bool on = [] {
+        const char* value = std::getenv("SHADPS4_VR_XMAS");
+        return value == nullptr || value[0] != '0';
+    }();
+    static u64 done_world = 0;
+    static bool in_menu = false;
+    static WorldPlace origin{};
+    static std::vector<Thing> things;
+    static u32 frame = 0;
+    if (!on || world == 0) {
+        return;
+    }
+    if (++frame % 120 != 0) {
+        return;
+    }
+    const auto find = [](const char16_t* text) {
+        u64 name = 0;
+        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, text, 1);
+        return reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
+    };
+    if (world != done_world) {
+        done_world = world;
+        things.clear();
+        in_menu = find(u"SM_MainMenuWires_01") >= 0x1000000000ULL;
+        LOG_INFO(Lib_Move, "Christmas: {} the main menu", in_menu ? "in" : "not in");
+        if (!in_menu) {
+            return;
+        }
+        const u64 root = *reinterpret_cast<const u64*>(pawn + 0x158);
+        if (root < 0x1000000000ULL) {
+            in_menu = false;
+            return;
+        }
+        origin = ReadWorld(root);
+    }
+    if (!in_menu) {
+        return;
+    }
+    // The list, from xmas.txt (written with the defaults the first time).
+    std::string path;
+    if (const char* base = std::getenv("LOCALAPPDATA")) {
+        path = std::string{base} + "\\com.fzh-resurrection.launcher\\xmas.txt";
+    }
+    if (path.empty()) {
+        return;
+    }
+    if (FILE* f = std::fopen(path.c_str(), "r"); f == nullptr) {
+        if (FILE* w = std::fopen(path.c_str(), "w")) {
+            std::fputs(
+                "# Christmas corner: model, forward right up (cm from where you start; up -90 = the floor), turn, size\n"
+                "/Game/Main/Art/Environment/Props/Global/PlantPotted_01/Meshes/Kit/"
+                "SM_PlantPotted_01_01.SM_PlantPotted_01_01 200 -100 -90 0 1.6\n"
+                "/Game/Main/Art/Environment/Arch/Hotel/HotelAtrium_01/Meshes/Parts/"
+                "SM_HotelAtrium_01_StringLight_01.SM_HotelAtrium_01_StringLight_01 200 -100 30 0 0.3\n"
+                "/Game/Main/Art/Environment/Props/Apartment/CardboardBox_01/Meshes/Kit/"
+                "SM_CardboardBox_01_01.SM_CardboardBox_01_01 170 -60 -90 20 0.5\n"
+                "/Game/Main/Art/Environment/Props/Apartment/CardboardBox_01/Meshes/Kit/"
+                "SM_CardboardBox_01_02.SM_CardboardBox_01_02 180 -140 -90 -15 0.45\n"
+                "/Game/Main/Art/Environment/Props/Apartment/CardboardBox_01/Meshes/Kit/"
+                "SM_CardboardBox_01_03.SM_CardboardBox_01_03 150 -100 -90 40 0.4\n",
+                w);
+            std::fclose(w);
+        }
+    } else {
+        std::fclose(f);
+    }
+    std::vector<Thing> wanted;
+    if (FILE* f = std::fopen(path.c_str(), "r")) {
+        char line[512];
+        while (std::fgets(line, sizeof(line), f)) {
+            char model[400]{};
+            Thing t{};
+            t.size = 1.0f;
+            if (line[0] == '#' || std::sscanf(line, "%399s %f %f %f %f %f", model, &t.fwd,
+                                              &t.right, &t.up, &t.turn, &t.size) < 4) {
+                continue;
+            }
+            t.path = model;
+            wanted.push_back(t);
+        }
+        std::fclose(f);
+    }
+    // Keep the ones already made (same model, same place in the list).
+    for (size_t i = 0; i < wanted.size(); ++i) {
+        if (i < things.size() && things[i].path == wanted[i].path) {
+            wanted[i].actor = things[i].actor;
+        }
+    }
+    for (size_t i = wanted.size(); i < things.size(); ++i) {
+        if (things[i].actor != 0 && Readable(things[i].actor, 0x160)) {
+            // Not wanted any more: shrunk away.
+            alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.001f, 0.001f, 0.001f, 0};
+            reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(things[i].actor, xf, 0, 0, 0);
+        }
+    }
+    const Core::Vr::Vec3 f3 = Core::Vr::Rotate(origin.rot, {1.0f, 0.0f, 0.0f});
+    const float yaw0 = std::atan2(f3.y, f3.x);
+    const Core::Vr::Vec3 fwd{std::cos(yaw0), std::sin(yaw0), 0.0f};
+    const Core::Vr::Vec3 right{-std::sin(yaw0), std::cos(yaw0), 0.0f};
+    for (auto& t : wanted) {
+        if (t.actor != 0 && !Readable(t.actor, 0x160)) {
+            t.actor = 0;
+        }
+        if (t.actor == 0) {
+            const u64 cls = find(u"StaticMeshActor");
+            std::u16string wide(t.path.begin(), t.path.end());
+            const u64 mesh = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, wide.c_str(), nullptr,
+                                                                      0, 0, true);
+            if (cls < 0x1000000000ULL || mesh < 0x1000000000ULL) {
+                LOG_INFO(Lib_Move, "Christmas: cannot make {} (class {:#x}, model {:#x})", t.path,
+                         cls, mesh);
+                t.actor = 1; // not tried again on this map
+                continue;
+            }
+            alignas(16) u8 params[0x40]{};
+            reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
+            params[0x28] = 1;
+            alignas(16) float xf[12]{0, 0, 0, 1, origin.pos.x, origin.pos.y, origin.pos.z, 0,
+                                     1, 1, 1, 0};
+            const u64 actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
+            const u64 comp = actor >= 0x1000000000ULL
+                                 ? *reinterpret_cast<const u64*>(actor + 0x158)
+                                 : 0;
+            if (comp < 0x1000000000ULL || !Readable(comp, 0x6a0)) {
+                LOG_INFO(Lib_Move, "Christmas: {} not made ({:#x})", t.path, actor);
+                t.actor = 1;
+                continue;
+            }
+            *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
+            const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x868);
+            const bool ok = InTitleCode(fn) && reinterpret_cast<SetMeshFn>(fn)(comp, mesh);
+            LOG_INFO(Lib_Move, "Christmas: made {:#x} with {} ({})", actor, t.path,
+                     ok ? "model set" : "model refused");
+            t.actor = actor;
+        }
+        if (t.actor < 0x1000000000ULL) {
+            continue;
+        }
+        const float yaw = yaw0 + t.turn * 3.14159265f / 180.0f;
+        alignas(16) float xf[12]{0.0f,
+                                 0.0f,
+                                 std::sin(yaw * 0.5f),
+                                 std::cos(yaw * 0.5f),
+                                 origin.pos.x + fwd.x * t.fwd + right.x * t.right,
+                                 origin.pos.y + fwd.y * t.fwd + right.y * t.right,
+                                 origin.pos.z + t.up,
+                                 0.0f,
+                                 t.size,
+                                 t.size,
+                                 t.size,
+                                 0.0f};
+        reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(t.actor, xf, 0, 0, 0);
+    }
+    things = std::move(wanted);
+}
 static void TendWeapon(u64 anim) {
     using WeakGet = u64(PS4_SYSV_ABI*)(u64);
     using Call = void(PS4_SYSV_ABI*)(u64);
@@ -2585,6 +2997,19 @@ static void TendWeapon(u64 anim) {
     }
     const bool eject = g_eject_wanted.exchange(false);
     const bool events = g_mag_events_waiting.load();
+    // Every frame: the flickering lights.
+    {
+        const u64 p = reinterpret_cast<WeakGet>(0x800803df0ULL)(anim + 0x4d0);
+        if (p >= 0x1000000000ULL && Readable(p, 0x160) && InTitleData(*reinterpret_cast<const u64*>(p))) {
+            using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
+            const u64 wfn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(p) + 0x140);
+            if (InTitleCode(wfn)) {
+                const u64 w = reinterpret_cast<GetWorldFn>(wfn)(p);
+                TendLights(p, w);
+                TendXmas(p, w);
+            }
+        }
+    }
     if (!eject && !events && n % 60 != 0) {
         return;
     }
