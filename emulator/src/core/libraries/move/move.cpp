@@ -1135,7 +1135,15 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
         if (g_nade_part != 0) {
             if (ok_obj(g_nade_part, 0x6a0)) {
                 set_mesh(g_nade_part, own_mesh);
-        // 18 Dec: turning the part (K2_AddLocalRotation) corrupted the game (no arc, stuck weapon switch, crash): off.
+                if (g_nade_turn[2] != 0.0f) {
+                    AddLocalTurn(g_nade_part, 0.0f, 0.0f, -g_nade_turn[2]);
+                }
+                if (g_nade_turn[1] != 0.0f) {
+                    AddLocalTurn(g_nade_part, 0.0f, -g_nade_turn[1], 0.0f);
+                }
+                if (g_nade_turn[0] != 0.0f) {
+                    AddLocalTurn(g_nade_part, -g_nade_turn[0], 0.0f, 0.0f);
+                }
                 g_nade_turn[0] = g_nade_turn[1] = g_nade_turn[2] = 0.0f;
                 AddRelative(g_nade_part, -g_nade_shift.x, -g_nade_shift.y, -g_nade_shift.z);
             }
@@ -1231,27 +1239,37 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
     // Into the palm (18 Dec, G: "floating about 3 inches above the hand"): moved by the hand's
     // offset from it, in its parent's axes, with USceneComponent::K2_AddRelativeLocation
     // (0x1d2ed20: this, delta in xmm0/xmm1, sweep, hit result, teleport); taken back on letting go.
-    // nade_rot.txt in the launcher's folder (read at each grab, so it is tuned while playing):
-    // pitch yaw roll in degrees (default 180 0 0), then optionally x y z in centimetres from the
-    // grip along the gun's own axes (x forward, y right, z up).
+    // nade_rot.txt in the launcher's folder (read at each grab, so it is tuned while playing): a
+    // line per gun in the hand (the first for gun 0, the rifle; the second for gun 1, the pistol),
+    // each pitch yaw roll in degrees then optionally x y z in centimetres along the hand's axes.
+    // 18 Dec: from the rifle it sits the right way up, from the pistol upside down (its part
+    // faces the other way), so the pistol's default is a half turn.
     {
-        float t[3]{180.0f, 0.0f, 0.0f};
+        float t[3]{0.0f, 0.0f, g_held_gun == 1 ? 180.0f : 0.0f};
         float extra[3]{0.0f, 0.0f, 0.0f};
         if (const char* base = std::getenv("LOCALAPPDATA")) {
             const std::string path =
                 std::string{base} + "\\com.fzh-resurrection.launcher\\nade_rot.txt";
             if (FILE* f = std::fopen(path.c_str(), "r")) {
-                float r[3];
-                if (std::fscanf(f, "%f %f %f", &r[0], &r[1], &r[2]) == 3) {
-                    t[0] = r[0];
-                    t[1] = r[1];
-                    t[2] = r[2];
-                    float e[3];
-                    if (std::fscanf(f, "%f %f %f", &e[0], &e[1], &e[2]) == 3) {
-                        extra[0] = e[0];
-                        extra[1] = e[1];
-                        extra[2] = e[2];
+                char line[256];
+                for (u32 n = 0; std::fgets(line, sizeof(line), f) != nullptr; ++n) {
+                    if (n != g_held_gun) {
+                        continue;
                     }
+                    float v[6]{};
+                    const int got = std::sscanf(line, "%f %f %f %f %f %f", &v[0], &v[1], &v[2],
+                                                &v[3], &v[4], &v[5]);
+                    if (got >= 3) {
+                        t[0] = v[0];
+                        t[1] = v[1];
+                        t[2] = v[2];
+                    }
+                    if (got == 6) {
+                        extra[0] = v[3];
+                        extra[1] = v[4];
+                        extra[2] = v[5];
+                    }
+                    break;
                 }
                 std::fclose(f);
             }
@@ -1269,12 +1287,30 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
             g_nade_shift = {d.x / safe(pp.size.x), d.y / safe(pp.size.y), d.z / safe(pp.size.z)};
             AddRelative(best, g_nade_shift.x, g_nade_shift.y, g_nade_shift.z);
         }
+        // Its up (local z) in the hand's axes, before and after the turn, to see it took.
+        const auto up_in_hand = [&] {
+            return Core::Vr::Rotate(Core::Vr::Conjugate(hand.rot),
+                                    Core::Vr::Rotate(ReadWorld(best).rot, {0.0f, 0.0f, 1.0f}));
+        };
+        const Core::Vr::Vec3 up0 = up_in_hand();
+        if (t[0] != 0.0f) {
+            AddLocalTurn(best, t[0], 0.0f, 0.0f);
+        }
+        if (t[1] != 0.0f) {
+            AddLocalTurn(best, 0.0f, t[1], 0.0f);
+        }
+        if (t[2] != 0.0f) {
+            AddLocalTurn(best, 0.0f, 0.0f, t[2]);
+        }
         g_nade_turn[0] = t[0];
         g_nade_turn[1] = t[1];
         g_nade_turn[2] = t[2];
-        // 18 Dec: turning the part (K2_AddLocalRotation) corrupted the game (no arc, stuck weapon switch, crash): off.
-        LOG_INFO(Lib_Move, "Grenade in hand: turned ({} {} {}), moved ({} {} {}) cm", t[0], t[1],
-                 t[2], extra[0], extra[1], extra[2]);
+        const Core::Vr::Vec3 up1 = up_in_hand();
+        LOG_INFO(Lib_Move,
+                 "Grenade in hand: gun {} turned ({} {} {}), moved ({} {} {}) cm; its up in the "
+                 "hand's axes ({:.2f} {:.2f} {:.2f}) then ({:.2f} {:.2f} {:.2f})",
+                 g_held_gun, t[0], t[1], t[2], extra[0], extra[1], extra[2], up0.x, up0.y, up0.z,
+                 up1.x, up1.y, up1.z);
     }
     reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(best, true, false);
     LOG_INFO(Lib_Move,
