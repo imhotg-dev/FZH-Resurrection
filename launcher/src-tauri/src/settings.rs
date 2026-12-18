@@ -467,6 +467,9 @@ impl Settings {
         env.push(("SHADPS4_VR_TWO_HAND", if aim && self.mod_two_hand_aim { "1" } else { "" }.into()));
         env.push(("SHADPS4_VR_MANUAL_RELOAD", if aim && self.mod_manual_reload { "1" } else { "" }.into()));
         env.push(("SHADPS4_VR_GRIP_DOUBLE_LOCK", if aim && self.mod_grip_double_lock { "1" } else { "" }.into()));
+        // Reborn (18 Dec): the free left arm is always on with the controllers, as in the version
+        // tested in the headset: the hand off the gun, grenades from the left hand, reloads by hand.
+        env.push(("SHADPS4_VR_FAKE_MOVE", if aim { "1" } else { "" }.into()));
         env.push(("SHADPS4_XR_BINDINGS", self.bindings()));
         env.push(("SHADPS4_XR_DPAD_SHIFT", self.dpad_shift.clone()));
         env.push(("SHADPS4_ASYNC_PIPELINES", if self.async_shaders { "1" } else { "0" }.into()));
@@ -894,6 +897,7 @@ mod tests {
         let lock = Settings { mod_grip_double_lock: true, ..Settings::default() };
         assert!(lock.environment().contains(&("SHADPS4_VR_GRIP_DOUBLE_LOCK", "1".to_string())));
         assert!(Settings::default().environment().contains(&("SHADPS4_VR_GRIP_DOUBLE_LOCK", String::new())));
+        assert!(manual.environment().contains(&("SHADPS4_VR_FAKE_MOVE", "1".to_string())));
         assert!(Settings { frame_rate: "60".into(), ..Settings::default() }.engine_entries().is_empty());
     }
 
