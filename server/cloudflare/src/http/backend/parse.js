@@ -6,7 +6,9 @@ import { nowIso } from "./store.js";
 // missions and match results.
 
 export const GAME_LOGIN_LIMIT = [20, 600];
-export const PROTECTED_FIELDS = new Set(["objectId", "uniqueNetId", "nickname", "createdAt", "updatedAt", "userPrefs"]);
+// FWXP01 is where the game would keep when a double-XP entitlement was first used (minutes) and
+// ends the bonus 24 hours later; never stored, every session of a doubleXp event starts afresh.
+export const PROTECTED_FIELDS = new Set(["objectId", "uniqueNetId", "nickname", "createdAt", "updatedAt", "userPrefs", "FWXP01"]);
 const MAX_FIELDS = 256;
 const MAX_FIELD_NAME = 64;
 const MAX_VALUE = 4096;
