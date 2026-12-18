@@ -3,6 +3,7 @@ import { AuthCodeStore } from "./authcodes.js";
 import { dispatcher } from "./commands/index.js";
 import { cleanupMatchingOnDisconnect } from "./commands/matching.js";
 import { Database } from "./database.js";
+import { FlagStore } from "./flags.js";
 import { FramingError, buildReply, buildServerInfo, parsePacket } from "./framing.js";
 import { PayloadReader } from "./payload.js";
 import { onSessionOffline } from "./presence.js";
@@ -48,6 +49,7 @@ export class Hub extends DurableObject {
         this.backend = new BackendStore(ctx.storage);
         this.limiter = new Limiter(ctx.storage);
         this.sessionLog = new SessionLog(ctx.storage);
+        this.flags = new FlagStore(ctx.storage);
         this.requestLog = new RequestLog(ctx.storage, this.backendConfig.requestLogEntries);
         this.relaySource = staticRelaySource(this.backendConfig.relayList);
         this.shaders = new ShaderStore(ctx.storage, env.SHADER_LIST_KEY ?? "");
@@ -143,6 +145,10 @@ export class Hub extends DurableObject {
 
     matchStats(days) {
         return this.matching.log.stats(days);
+    }
+
+    featureFlags() {
+        return { ...this.flags.all() };
     }
 
     // A failure to log never stops a session from ending.

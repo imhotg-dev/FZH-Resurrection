@@ -45,15 +45,16 @@ export const newObjectId = () => randomString(OBJECT_ID_ALPHABET, 10);
 const tokenHex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 // apply_ops. A match host also reports other players' results, so those (incrementsOnly) may
-// only add bounded amounts.
-export function applyOps(player, changes, incrementsOnly = false) {
+// only add bounded amounts. `boosts` multiplies what a stat gains (a double-experience event):
+// never a loss, and never a value that is set.
+export function applyOps(player, changes, incrementsOnly = false, boosts = {}) {
     for (const [k, v] of Object.entries(changes)) {
         if (PROTECTED_FIELDS.has(k) || pyLen(k) > MAX_FIELD_NAME || (!has(player, k) && Object.keys(player).length >= MAX_FIELDS)) continue;
         if (isDict(v) && v.__op === "Increment") {
             const amount = has(v, "amount") ? v.amount : 0;
             if (!isNumber(amount) || (incrementsOnly && !(amount >= 0 && amount <= MAX_INCREMENT))) continue;
             const current = has(player, k) ? player[k] : 0;
-            player[k] = (isNumber(current) ? current : 0) + amount;
+            player[k] = (isNumber(current) ? current : 0) + (amount > 0 && has(boosts, k) ? amount * boosts[k] : amount);
             continue;
         }
         if (incrementsOnly) continue;
@@ -206,7 +207,7 @@ function playerStats(hub, ctx, resource, query, fields) {
     const p = ownPlayer(hub, ctx, pid);
     if (p === null) return INVALID_SESSION;
     if (ctx.method === "PUT") {
-        applyOps(p, fields);
+        applyOps(p, fields, false, hub.flags.boosts());
         touch(hub, p);
         return { status: 200, payload: { updatedAt: p.updatedAt } };
     }
@@ -219,13 +220,14 @@ function gameStats(hub, ctx, body, fields) {
     if (Array.isArray(body)) {
         // [{<playerStatsId>: {<stat>: {"__op": "Increment", "amount": n}}}], one entry per player of
         // the match, sent by the match host.
+        const boosts = hub.flags.boosts();
         hub.backend.transaction(() => {
             for (const entry of body) {
                 if (!isDict(entry)) continue;
                 for (const [pid, stats] of Object.entries(entry)) {
                     const p = hub.backend.playerByObjectId(pid);
                     if (p === null || !isDict(stats) || !hub.backend.session(pid)) continue;
-                    applyOps(p, stats, !hub.backend.session(pid, ctx.ip));
+                    applyOps(p, stats, !hub.backend.session(pid, ctx.ip), boosts);
                     touch(hub, p);
                 }
             }

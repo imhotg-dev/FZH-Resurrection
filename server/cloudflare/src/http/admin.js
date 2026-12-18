@@ -1,6 +1,7 @@
 import { socketsOfUser } from "../session.js";
 import { newObjectId, PROTECTED_FIELDS } from "./backend/parse.js";
 import { nowIso } from "./backend/store.js";
+import { FLAG_NAMES } from "../flags.js";
 import { sameText } from "./import.js";
 
 // /admin/v1/accounts/<onlineId>: an operator's view of one account, under the same gate as
@@ -12,6 +13,9 @@ import { sameText } from "./import.js";
 //           as the game's first login would
 
 export const ADMIN_ACCOUNTS_PATH = "/admin/v1/accounts";
+// /admin/v1/flags, under the same gate: GET the switches, PUT a JSON object of the ones to change
+// ({"doubleXp": true}); both answer with all of them.
+export const ADMIN_FLAGS_PATH = "/admin/v1/flags";
 const PATH = /^\/admin\/v1\/accounts\/([^/]+)(\/player)?$/;
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
@@ -80,10 +84,36 @@ async function setPlayer(hub, name, request) {
     return json(200, p);
 }
 
-export async function adminAccounts(hub, request) {
+// The reply that turns a request away, or null when it carries the operator's key.
+function refused(hub, request) {
     const key = hub.env.IMPORT_KEY;
     if (typeof key !== "string" || key.length < 32) return json(404, { error: "not_found" });
     if (!sameText(request.headers.get("Authorization") ?? "", `Bearer ${key}`)) return json(401, { error: "unauthorized" });
+    return null;
+}
+
+export async function adminFlags(hub, request) {
+    const no = refused(hub, request);
+    if (no) return no;
+    if (request.method === "GET") return json(200, hub.flags.all());
+    if (request.method !== "PUT") return json(405, { error: "method_not_allowed" });
+    let changes;
+    try {
+        changes = await request.json();
+    } catch {
+        changes = null;
+    }
+    const names = isDict(changes) ? Object.keys(changes) : [];
+    if (names.length === 0 || !names.every((n) => FLAG_NAMES.includes(n) && typeof changes[n] === "boolean")) {
+        return json(400, { error: "invalid_request", message: `Send a JSON object of true or false for: ${FLAG_NAMES.join(", ")}.` });
+    }
+    for (const name of names) hub.flags.set(name, changes[name]);
+    return json(200, hub.flags.all());
+}
+
+export async function adminAccounts(hub, request) {
+    const no = refused(hub, request);
+    if (no) return no;
     const match = PATH.exec(new URL(request.url).pathname);
     let name = null;
     try {
