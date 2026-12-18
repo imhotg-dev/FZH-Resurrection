@@ -1710,6 +1710,10 @@ struct OpenXrHost::Impl {
                     g_eat_trigger = true;
                 }
                 trigger_was = trigger_now;
+                if (grenade && Libraries::Move::TakeGrenadeCancel()) {
+                    LOG_INFO(Core_Vr, "Grenade: called off (weapon changed)");
+                    grenade = false;
+                }
                 if (grenade) {
                     g_eat_trigger = true;
                 } else if (main_trigger < 0.2f) {

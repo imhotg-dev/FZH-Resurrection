@@ -927,6 +927,12 @@ static std::atomic<bool> g_grenade_held{false};
 void SetGrenadeHeld(bool held) {
     g_grenade_held.store(held);
 }
+// 18 Dec (G: switching weapons with a grenade taken left it stuck "in play in the hand"): a
+// change of the gun in the hand while one is taken calls it off.
+static std::atomic<bool> g_grenade_cancel{false};
+bool TakeGrenadeCancel() {
+    return g_grenade_cancel.exchange(false);
+}
 // The gun's parts the grenade hid (shown again on letting go), and the one of them that wears the
 // grenade's mesh meanwhile (left showing).
 static std::vector<u64> g_gun_shown;
@@ -1004,6 +1010,11 @@ static void HideGunForGrenade(u64 gun) {
         });
     };
     const bool want = g_grenade_held.load();
+    if (want && hidden_gun != 0 && gun != hidden_gun) {
+        g_grenade_cancel.store(true);
+        LOG_INFO(Lib_Move, "Grenade: the gun changed ({:#x} to {:#x}): grenade called off",
+                 hidden_gun, gun);
+    }
     if (want && hidden_gun == 0 && gun >= 0x1000000000ULL) {
         hidden_gun = gun;
         hidden_mag = Readable(gun + 0x478, 8) ? *reinterpret_cast<const u64*>(gun + 0x478) : 0;

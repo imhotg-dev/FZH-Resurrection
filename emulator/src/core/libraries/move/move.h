@@ -57,6 +57,7 @@ void RequestEjectMagazine();
 bool LeftHandOnFrontGrip();
 /// A grenade is in hand (taken over the shoulder, not yet thrown): the gun is hidden meanwhile.
 void SetGrenadeHeld(bool held);
+bool TakeGrenadeCancel();
 /// The left hand is locked onto the front grip (squeezed on).
 bool FrontGripLocked();
 /// The left hand is nearer the gun's magazine than its front grip.
