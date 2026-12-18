@@ -1,4 +1,4 @@
-﻿//! The REBORN title: the game's two title pictures (the loading-screen logo and the "ZERO HOUR /
+//! The REBORN title: the game's two title pictures (the loading-screen logo and the "ZERO HOUR /
 //! OPERATION" piece) replaced with this build's own, drawn by `tools/title/make_title.ps1`. Like
 //! the controller icons (`icons.rs`) the textures are uncompressed, one mip, 32 bits a pixel, in the
 //! PS4's 8x8 tiles; they go into the mod pak under their names in the game pak.

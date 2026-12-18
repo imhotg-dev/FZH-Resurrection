@@ -951,35 +951,79 @@ static void HideGunForGrenade(u64 gun) {
     // the one found at the gun controller), each with SetVisibility and with
     // USceneComponent::SetHiddenInGame (0x1d2ba80, from its thunk 0x2805150: this, hidden,
     // to the children too).
-    using SetHiddenIn = void(PS4_SYSV_ABI*)(u64, bool, bool);
-    const auto visible = [](u64 actor, bool on) {
+    // Build 4 (18 Dec: the body went but the sights, magazine and muzzle stayed, and a box showed
+    // after the throw): SetVisibility only passes to the children when the component itself
+    // changes, so the game's re-showing of the attachments was never undone. Now every component
+    // under the gun's root and mesh is walked here (AttachChildren +0x110, count +0x118; bVisible
+    // is bit 4 of +0x1bc), each one that shows is hidden on its own (no passing on) and kept in a
+    // list, and only those are shown again. Nothing that was hidden before (the box) is touched.
+    static std::vector<u64> shown_before;
+    const auto is_comp = [](u64 c) {
+        return c >= 0x1000000000ULL && Readable(c, 0x1c0) &&
+               InTitleData(*reinterpret_cast<const u64*>(c));
+    };
+    const auto walk = [&](u64 actor, auto&& each) {
+        std::vector<u64> todo;
         for (const u64 at : {u64{0x158}, u64{0x3c8}}) {
-            if (actor < 0x1000000000ULL || !Readable(actor + at, 8)) {
-                continue;
+            if (actor >= 0x1000000000ULL && Readable(actor + at, 8)) {
+                todo.push_back(*reinterpret_cast<const u64*>(actor + at));
             }
-            const u64 c = *reinterpret_cast<const u64*>(actor + at);
-            if (c < 0x1000000000ULL || !Readable(c, 8) ||
-                !InTitleData(*reinterpret_cast<const u64*>(c))) {
-                continue;
-            }
-            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, on, true);
-            reinterpret_cast<SetHiddenIn>(0x801d2ba80ULL)(c, !on, true);
         }
+        std::vector<u64> seen;
+        while (!todo.empty() && seen.size() < 128) {
+            const u64 c = todo.back();
+            todo.pop_back();
+            if (!is_comp(c) || std::find(seen.begin(), seen.end(), c) != seen.end()) {
+                continue;
+            }
+            seen.push_back(c);
+            each(c);
+            const u64 list = *reinterpret_cast<const u64*>(c + 0x110);
+            const s32 count = *reinterpret_cast<const s32*>(c + 0x118);
+            if (list >= 0x1000000000ULL && count > 0 && count < 64 &&
+                Readable(list, static_cast<u64>(count) * 8)) {
+                for (s32 i = 0; i < count; ++i) {
+                    todo.push_back(reinterpret_cast<const u64*>(list)[i]);
+                }
+            }
+        }
+        return seen.size();
+    };
+    const auto shows = [](u64 c) { return (*reinterpret_cast<const u8*>(c + 0x1bc) & 0x10) != 0; };
+    const auto hide_tree = [&](u64 actor) {
+        return walk(actor, [&](u64 c) {
+            if (shows(c)) {
+                if (std::find(shown_before.begin(), shown_before.end(), c) == shown_before.end()) {
+                    shown_before.push_back(c);
+                }
+                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, false, false);
+            }
+        });
     };
     const bool want = g_grenade_held.load();
     if (want && hidden_gun == 0 && gun >= 0x1000000000ULL) {
         hidden_gun = gun;
         hidden_mag = Readable(gun + 0x478, 8) ? *reinterpret_cast<const u64*>(gun + 0x478) : 0;
+        shown_before.clear();
         set(hidden_gun, true);
         set(hidden_mag, true);
-        LOG_INFO(Lib_Move, "Grenade: gun {:#x} and magazine {:#x} hidden", hidden_gun, hidden_mag);
+        const size_t n_gun = hide_tree(hidden_gun);
+        const size_t n_mag = hide_tree(hidden_mag);
+        LOG_INFO(Lib_Move,
+                 "Grenade: gun {:#x} and magazine {:#x} hidden ({} and {} parts, {} were showing)",
+                 hidden_gun, hidden_mag, n_gun, n_mag, shown_before.size());
     }
     if (want && hidden_gun != 0) {
-        visible(hidden_gun, false);
-        visible(hidden_mag, false);
+        hide_tree(hidden_gun);
+        hide_tree(hidden_mag);
     } else if (!want && hidden_gun != 0) {
-        visible(hidden_gun, true);
-        visible(hidden_mag, true);
+        for (const u64 c : shown_before) {
+            if (is_comp(c)) {
+                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, true, false);
+            }
+        }
+        LOG_INFO(Lib_Move, "Grenade: {} parts shown again", shown_before.size());
+        shown_before.clear();
         set(hidden_gun, false);
         set(hidden_mag, false);
         LOG_INFO(Lib_Move, "Grenade: gun {:#x} shown again", hidden_gun);

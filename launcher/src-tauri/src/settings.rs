@@ -568,7 +568,8 @@ impl Settings {
         }
         match self.effects.as_str() {
             "high" => {
-                v.push("r.EmitterSpawnRateScale=1.5".into());
+                // 18 Dec: 1.5 made the cargo ship darker than Default (thicker haze): 1.2.
+                v.push("r.EmitterSpawnRateScale=1.2".into());
                 v.push("r.ParticleLODBias=-1".into());
             }
             "max" => {
@@ -909,7 +910,7 @@ mod tests {
                 "r.SSR.Quality=0",
                 "r.DetailMode=2",
                 "r.Streaming.PoolSize=2000",
-                "r.EmitterSpawnRateScale=1.5",
+                "r.EmitterSpawnRateScale=1.2",
                 "r.ParticleLODBias=-1",
             ]
         );
