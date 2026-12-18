@@ -1053,6 +1053,20 @@ static void AddRelative(u64 component, float x, float y, float z) {
     std::memset(hit, 0, sizeof(hit));
     reinterpret_cast<AddRel>(0x801d2ed20ULL)(component, V3{x, y, z}, false, hit, true);
 }
+// USceneComponent::K2_AddLocalRotation (0x1d2f040: this, FRotator pitch yaw roll in xmm0/xmm1,
+// sweep, hit result, teleport): one axis at a time, so it can be undone exactly in reverse.
+static void AddLocalTurn(u64 component, float pitch, float yaw, float roll) {
+    struct R3 {
+        float pitch, yaw, roll;
+    };
+    using AddRot = void(PS4_SYSV_ABI*)(u64, R3, bool, void*, bool);
+    alignas(16) static u8 hit[0x200];
+    std::memset(hit, 0, sizeof(hit));
+    reinterpret_cast<AddRot>(0x801d2f040ULL)(component, R3{pitch, yaw, roll}, false, hit, true);
+}
+// How the grenade is turned in the hand (18 Dec, G: "upside down"): pitch yaw roll in degrees from
+// nade_rot.txt in the launcher's folder (read at each grab, so it can be tuned), else roll 180.
+static float g_nade_turn[3]{0.0f, 0.0f, 0.0f};
 static void GrenadeInHand(u64 gun, u64 pawn) {
     using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
     using SetVisible = void(PS4_SYSV_ABI*)(u64, bool, bool);
@@ -1110,6 +1124,10 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
         if (g_nade_part != 0) {
             if (ok_obj(g_nade_part, 0x6a0)) {
                 set_mesh(g_nade_part, own_mesh);
+                AddLocalTurn(g_nade_part, 0.0f, 0.0f, -g_nade_turn[2]);
+                AddLocalTurn(g_nade_part, 0.0f, -g_nade_turn[1], 0.0f);
+                AddLocalTurn(g_nade_part, -g_nade_turn[0], 0.0f, 0.0f);
+                g_nade_turn[0] = g_nade_turn[1] = g_nade_turn[2] = 0.0f;
                 AddRelative(g_nade_part, -g_nade_shift.x, -g_nade_shift.y, -g_nade_shift.z);
             }
             g_nade_shift = {0.0f, 0.0f, 0.0f};
@@ -1179,7 +1197,10 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
     float best_d = 1e30f;
     s32 n_mesh = 0;
     for (const u64 c : tree(gun)) {
-        if (!is_static_mesh(c) || *reinterpret_cast<const u64*>(c + 0x698) == 0) {
+        // Only a part that was showing (18 Dec: on the pistol the nearest was the hidden glowing
+        // rack ball, left lit after the throw).
+        if (!is_static_mesh(c) || *reinterpret_cast<const u64*>(c + 0x698) == 0 ||
+            std::find(g_gun_shown.begin(), g_gun_shown.end(), c) == g_gun_shown.end()) {
             continue;
         }
         ++n_mesh;
@@ -1213,6 +1234,26 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
             g_nade_shift = {d.x / safe(pp.size.x), d.y / safe(pp.size.y), d.z / safe(pp.size.z)};
             AddRelative(best, g_nade_shift.x, g_nade_shift.y, g_nade_shift.z);
         }
+        float t[3]{0.0f, 0.0f, 180.0f};
+        if (const char* base = std::getenv("LOCALAPPDATA")) {
+            const std::string path =
+                std::string{base} + "\\com.fzh-resurrection.launcher\\nade_rot.txt";
+            if (FILE* f = std::fopen(path.c_str(), "r")) {
+                float r[3];
+                if (std::fscanf(f, "%f %f %f", &r[0], &r[1], &r[2]) == 3) {
+                    t[0] = r[0];
+                    t[1] = r[1];
+                    t[2] = r[2];
+                }
+                std::fclose(f);
+            }
+        }
+        g_nade_turn[0] = t[0];
+        g_nade_turn[1] = t[1];
+        g_nade_turn[2] = t[2];
+        AddLocalTurn(best, t[0], 0.0f, 0.0f);
+        AddLocalTurn(best, 0.0f, t[1], 0.0f);
+        AddLocalTurn(best, 0.0f, 0.0f, t[2]);
     }
     reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(best, true, false);
     LOG_INFO(Lib_Move,
