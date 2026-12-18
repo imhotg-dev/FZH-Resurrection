@@ -878,7 +878,9 @@ static void EndLeftArm(u8* anim) {
     }
     std::lock_guard lock{g_left_mutex};
     if (g_left_valid && !g_snapped && !g_on_mag) {
-        anim[0x5a5] = 0; // bLeftHandHoldingObject
+        // bLeftHandHoldingObject: a magazine taken in the hand closes it round it (18 Dec, G:
+        // "the hand closing round it"), else open.
+        anim[0x5a5] = g_hand_mag != 0 ? 1 : 0;
     }
 }
 
@@ -1490,8 +1492,10 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
             };
             // Then, optionally, x y z in centimetres along the hand bone (17 Dec: it sat between
             // thumb and forefinger, not in the palm).
-            Rotator turn{0.0f, 0.0f, 0.0f};
-            float shift[3]{0.0f, 0.0f, 0.0f};
+            // 18 Dec, tuned with G on the pistol: stood up (pitch 90) and slid 8 cm along its
+            // length so it stands out of the palm, not through it. Used when there is no file.
+            Rotator turn{90.0f, 0.0f, 0.0f};
+            float shift[3]{-8.0f, 4.0f, 0.0f};
             if (const char* base = std::getenv("LOCALAPPDATA")) {
                 const std::string path =
                     std::string{base} + "\\com.fzh-resurrection.launcher\\mag_rot.txt";
