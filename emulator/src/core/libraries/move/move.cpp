@@ -1086,6 +1086,18 @@ static void AddLocalTurn(u64 component, float pitch, float yaw, float roll) {
 static float g_nade_turn[3]{0.0f, 0.0f, 0.0f};
 // The borrowed part was hidden before (a gun with no showing static mesh part).
 static bool g_nade_part_hidden = false;
+// The borrowed part is another gun's, held at the hand each frame (g_nade_home: where it was).
+static bool g_nade_follow = false;
+static Core::Vr::Vec3 g_nade_home{};
+static void SetWorld(u64 component, float x, float y, float z) {
+    struct V3 {
+        float x, y, z;
+    };
+    using SetLoc = void(PS4_SYSV_ABI*)(u64, V3, bool, void*, bool);
+    alignas(16) static u8 hit[0x200];
+    std::memset(hit, 0, sizeof(hit));
+    reinterpret_cast<SetLoc>(0x801d2f080ULL)(component, V3{x, y, z}, false, hit, true);
+}
 static void GrenadeInHand(u64 gun, u64 pawn) {
     using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
     using SetVisible = void(PS4_SYSV_ABI*)(u64, bool, bool);
@@ -1140,6 +1152,17 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
     if (!want) {
         waiting = false;
         tried = false;
+        if (g_nade_part != 0 && g_nade_follow) {
+            if (ok_obj(g_nade_part, 0x6a0)) {
+                set_mesh(g_nade_part, own_mesh);
+                SetWorld(g_nade_part, g_nade_home.x, g_nade_home.y, g_nade_home.z);
+                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(g_nade_part, false, false);
+            }
+            LOG_INFO(Lib_Move, "Grenade in hand: borrowed part {:#x} put back", g_nade_part);
+            g_nade_follow = false;
+            g_nade_part_hidden = false;
+            g_nade_part = 0;
+        }
         if (g_nade_part != 0) {
             if (ok_obj(g_nade_part, 0x6a0)) {
                 set_mesh(g_nade_part, own_mesh);
@@ -1169,6 +1192,13 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
     if (g_nade_part != 0) {
         if (ok_obj(g_nade_part, 0x1c0)) {
             reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(g_nade_part, true, false);
+            if (g_nade_follow) {
+                const u64 root = *reinterpret_cast<const u64*>(gun + 0x158);
+                if (ok_obj(root, 0x1b0)) {
+                    const WorldPlace h = ReadWorld(root);
+                    SetWorld(g_nade_part, h.pos.x, h.pos.y, h.pos.z);
+                }
+            }
         }
         return;
     }
@@ -1262,6 +1292,43 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
         }
         if (best != 0) {
             break;
+        }
+    }
+    // Still none (18 Dec: a plain pistol is all skeletal): a part of one of the pawn's other guns
+    // (Weapons TArray +0x1928, count +0x1930). That gun is put away somewhere far off, so the
+    // part is held at the hand each frame with USceneComponent::K2_SetWorldLocation (0x1d2f080)
+    // and put back where it was on letting go.
+    if (best == 0 && ok_obj(pawn, 0x1938)) {
+        const u64 list = *reinterpret_cast<const u64*>(pawn + 0x1928);
+        const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1930);
+        if (list >= 0x1000000000ULL && count > 0 && count < 16 &&
+            Readable(list, static_cast<u64>(count) * 8)) {
+            for (s32 k = 0; k < count && best == 0; ++k) {
+                const u64 other = reinterpret_cast<const u64*>(list)[k];
+                if (other == gun || !ok_obj(other, 0x500)) {
+                    continue;
+                }
+                for (const u64 c : tree(other)) {
+                    if (is_static_mesh(c) && *reinterpret_cast<const u64*>(c + 0x698) != 0) {
+                        best = c;
+                        g_nade_part_hidden = true;
+                        g_nade_follow = true;
+                        g_nade_home = ReadWorld(c).pos;
+                        break;
+                    }
+                }
+            }
+        }
+        if (best != 0) {
+            own_mesh = *reinterpret_cast<const u64*>(best + 0x698);
+            g_nade_part = best;
+            set_mesh(best, nade_mesh);
+            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(best, true, false);
+            SetWorld(best, hand.pos.x, hand.pos.y, hand.pos.z);
+            LOG_INFO(Lib_Move,
+                     "Grenade in hand: borrowed part {:#x} of another gun, held at the hand",
+                     best);
+            return;
         }
     }
     if (best == 0) {
