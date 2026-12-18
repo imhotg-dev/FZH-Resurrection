@@ -926,6 +926,10 @@ bool LeftHandOnFrontGrip() {
 static bool InTitleCode(u64 address);
 static bool InTitleData(u64 address);
 static std::atomic<bool> g_grenade_held{false};
+static std::atomic<bool> g_tactical{false};
+void SetGrenadeTactical(bool tactical) {
+    g_tactical.store(tactical);
+}
 void SetGrenadeHeld(bool held) {
     g_grenade_held.store(held);
 }
@@ -1178,7 +1182,8 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
     if (!ok_obj(pawn, 0x1950) || !ok_obj(gun, 0x500)) {
         return;
     }
-    s32 slot = 0;
+    // 18 Dec: the second slot (flash, smoke) when it was picked (D-pad right), else the first.
+    s32 slot = g_tactical.load() ? 1 : 0;
     if (const char* base = std::getenv("LOCALAPPDATA")) {
         const std::string path =
             std::string{base} + "\\com.fzh-resurrection.launcher\\grenade_slot.txt";

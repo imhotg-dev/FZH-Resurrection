@@ -56,6 +56,8 @@ namespace Core::Vr {
 
 // 18 Dec: the gun hand's trigger throws a held grenade; until it is let go it fires nothing.
 static bool g_eat_trigger = false;
+// The second grenade slot taken over the shoulder: its trigger held (1 L2, 2 R2, 0 none).
+static int g_force_trigger = 0;
 
 namespace {
 
@@ -1685,19 +1687,32 @@ struct OpenXrHost::Impl {
                 // throws a grenade.
                 static bool grip_was = false;
                 static bool grenade = false;
-                const auto grenade_button = other_hand == 0 ? Buttons::L1 : Buttons::R1;
-                bool squeezed = (other_hand == 0 ? left_grip : right_grip) >= 0.5f;
-                if (squeezed && !grip_was && !grenade) {
-                    XrSpaceLocation eyes{XR_TYPE_SPACE_LOCATION};
-                    const auto hand = LocateGrip(other_hand, time);
-                    if (hand && !Libraries::Move::LeftHandOnFrontGrip() &&
-                        XR_SUCCEEDED(xrLocateSpace(view_space, local_space, time, &eyes)) &&
-                        (eyes.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
-                        grenade = hand->y >= eyes.pose.position.y - 0.15f;
-                    }
-                    LOG_INFO(Core_Vr, "Grenade: grip squeezed {} the shoulder",
-                             grenade ? "over" : "away from");
+                // 18 Dec (G: "forget the shoulder"): D-pad up (the right grip with the stick
+                // pushed up) takes the first equipment slot (frag, held on L1), D-pad right the
+                // second (flash or smoke, held on L2). Those two D-pad presses go to the game no
+                // more. The arc then stays on the left hand until the gun hand's trigger throws.
+                static bool tactical = false;
+                static bool up_was = false;
+                static bool right_was = false;
+                const bool up_now =
+                    (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Up)) != 0;
+                const bool right_now =
+                    (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Right)) != 0;
+                buttons &= ~Buttons::Up;
+                buttons &= ~Buttons::Right;
+                if (!grenade && ((up_now && !up_was) || (right_now && !right_was))) {
+                    tactical = right_now && !right_was;
+                    Libraries::Move::SetGrenadeTactical(tactical);
+                    grenade = true;
+                    LOG_INFO(Core_Vr, "Grenade: {} taken with the D-pad",
+                             tactical ? "second slot (flash, smoke)" : "first slot (frag)");
                 }
+                up_was = up_now;
+                right_was = right_now;
+                const auto grenade_button =
+                    other_hand == 0 ? (tactical ? Buttons::L2 : Buttons::L1)
+                                    : (tactical ? Buttons::R2 : Buttons::R1);
+                bool squeezed = grenade;
                 // 18 Dec (G): once taken the arc stays (letting go of the grip no longer throws);
                 // the grenade is thrown with the gun hand's trigger, which then never fires the
                 // gun until it is let go.
@@ -1727,6 +1742,8 @@ struct OpenXrHost::Impl {
                 } else {
                     buttons &= ~grenade_button;
                 }
+                // A trigger button is held through its axis (see the axes below).
+                g_force_trigger = grenade && squeezed && tactical ? (other_hand == 0 ? 1 : 2) : 0;
             }
             {
                 // For tuning: how far the hands are apart, and from the chest, at each squeeze.
@@ -1857,8 +1874,12 @@ struct OpenXrHost::Impl {
             axis(-run_move.y),
             gamepad_layout ? axis(finger.x) : 128,
             gamepad_layout ? axis(-finger.y) : 128,
-            g_eat_trigger && pad_hand == 0 ? 0 : trigger(given(Out::L2)),
-            g_eat_trigger && pad_hand != 0 ? 0 : trigger(given(Out::R2)),
+            g_force_trigger == 1                ? u8{255}
+            : g_eat_trigger && pad_hand == 0    ? u8{0}
+                                                : trigger(given(Out::L2)),
+            g_force_trigger == 2                ? u8{255}
+            : g_eat_trigger && pad_hand != 0    ? u8{0}
+                                                : trigger(given(Out::R2)),
         };
         // (The trigger buttons follow from the axes where they are applied.)
         if (axes[4] > 0) {
