@@ -159,8 +159,9 @@ def changes(inputs):
         ("/Script/OnlineSubsystemUtils.IpNetDriver", "ConnectionTimeout", "300.0"),
         ("/Script/OnlineSubsystemUtils.IpNetDriver", "InitialConnectTimeout", "300.0"),
     ]
-    # (--icons= changes no ini file: the launcher adds the textures, launcher/src-tauri/src/icons.rs.)
-    args = [a for a in inputs if not a.startswith(("--server=", "--icons="))]
+    # (--icons= and --fixes= change no ini file: the launcher adds the textures and the fixed
+    # blueprints, launcher/src-tauri/src/icons.rs and assetfix.rs.)
+    args = [a for a in inputs if not a.startswith(("--server=", "--icons=", "--fixes="))]
     lobby = [a for a in args if "=" not in a]
     if lobby:
         default_engine.append(("SystemSettings", "FCDebug.Session.PVEPlayers", lobby[0]))
