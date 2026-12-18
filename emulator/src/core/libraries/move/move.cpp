@@ -234,6 +234,13 @@ static constexpr u64 GrenadeSiteA = 0x80382050bULL;
 static constexpr u64 GrenadeSiteB = 0x80382f6f2ULL;
 static constexpr u64 GrenadeCaveA = 0x804b7c0c0ULL;
 static constexpr u64 GrenadeCaveB = 0x804b7c100ULL;
+// Grenade throw logging (18 Dec, logging only): ThrowEquipment (0x381f280) ends by calling the
+// pawn's vt+0x1a68 (0x39ea990) with the pawn and xmm0-xmm3 (where from and which way). That
+// table slot is pointed at a cave that hands us the pawn and the four registers, then jumps on
+// to the game's own function unchanged.
+static constexpr s32 ThrowMagic = 0x7FC0DE05;
+static constexpr u64 ThrowCave = 0x804b7c140ULL;
+static constexpr u64 ThrowTarget = 0x8039ea990ULL;
 
 // Unreal's FRotator (pitch, yaw, roll in degrees) to its FQuat.
 static Core::Vr::Quat FromRotator(float pitch, float yaw, float roll) {
@@ -391,6 +398,78 @@ static void InstallArmPatch() {
     }
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
     LOG_INFO(Lib_Move, "Grenade: hooked the game's two throw spot stores");
+}
+
+static bool Readable(u64 address, u64 length);
+// Logging only (see ThrowMagic): points the pawn's vt+0x1a68 at a cave that saves the
+// registers, tells us, puts them back and jumps on to the game's own function.
+static void InstallThrowLog(u64 pawn) {
+    if (!Readable(pawn, 8)) {
+        return;
+    }
+    const u64 vt = *reinterpret_cast<const u64*>(pawn);
+    const u64 slot = vt + 0x1a68;
+    if (!Readable(slot, 8)) {
+        LOG_WARNING(Lib_Move, "Grenade log: the pawn's table is not readable, not hooked");
+        return;
+    }
+    const u64 now = *reinterpret_cast<const u64*>(slot);
+    if (now != ThrowTarget) {
+        LOG_WARNING(Lib_Move, "Grenade log: table slot holds {:#x}, not {:#x}; not hooked", now,
+                    ThrowTarget);
+        return;
+    }
+    for (u64 a = ThrowCave; a < ThrowCave + 0xa0; ++a) {
+        if (*reinterpret_cast<const u8*>(a) != 0) {
+            LOG_WARNING(Lib_Move, "Grenade log: the spare space is in use, not hooked");
+            return;
+        }
+    }
+    std::vector<u8> c;
+    const auto put = [&c](std::initializer_list<u8> b) { c.insert(c.end(), b); };
+    const auto put32 = [&c](s32 v) {
+        const u8* p = reinterpret_cast<const u8*>(&v);
+        c.insert(c.end(), p, p + 4);
+    };
+    put({0x48, 0x83, 0xEC, 0x78});             // sub rsp, 0x78 (keeps the stack aligned)
+    put({0xC5, 0xF8, 0x11, 0x04, 0x24});       // vmovups [rsp], xmm0
+    put({0xC5, 0xF8, 0x11, 0x4C, 0x24, 0x10}); // vmovups [rsp+0x10], xmm1
+    put({0xC5, 0xF8, 0x11, 0x54, 0x24, 0x20}); // vmovups [rsp+0x20], xmm2
+    put({0xC5, 0xF8, 0x11, 0x5C, 0x24, 0x30}); // vmovups [rsp+0x30], xmm3
+    put({0x48, 0x89, 0x7C, 0x24, 0x40});       // mov [rsp+0x40], rdi
+    put({0x48, 0x89, 0x74, 0x24, 0x48});       // mov [rsp+0x48], rsi
+    put({0x48, 0x89, 0x54, 0x24, 0x50});       // mov [rsp+0x50], rdx
+    put({0x48, 0x89, 0x4C, 0x24, 0x58});       // mov [rsp+0x58], rcx
+    put({0x4C, 0x89, 0x44, 0x24, 0x60});       // mov [rsp+0x60], r8
+    put({0x4C, 0x89, 0x4C, 0x24, 0x68});       // mov [rsp+0x68], r9
+    put({0x48, 0x89, 0xE2});                   // mov rdx, rsp (the saved registers)
+    put({0x48, 0x89, 0xFE});                   // mov rsi, rdi (the pawn)
+    put({0xBF});                               // mov edi, ThrowMagic
+    put32(ThrowMagic);
+    put({0xE8}); // call sceMoveGetDeviceInfo
+    put32(static_cast<s32>(DeviceInfoStub - (ThrowCave + c.size() + 4)));
+    put({0xC5, 0xF8, 0x10, 0x04, 0x24});       // vmovups xmm0, [rsp]
+    put({0xC5, 0xF8, 0x10, 0x4C, 0x24, 0x10}); // vmovups xmm1, [rsp+0x10]
+    put({0xC5, 0xF8, 0x10, 0x54, 0x24, 0x20}); // vmovups xmm2, [rsp+0x20]
+    put({0xC5, 0xF8, 0x10, 0x5C, 0x24, 0x30}); // vmovups xmm3, [rsp+0x30]
+    put({0x48, 0x8B, 0x7C, 0x24, 0x40});       // mov rdi, [rsp+0x40]
+    put({0x48, 0x8B, 0x74, 0x24, 0x48});       // mov rsi, [rsp+0x48]
+    put({0x48, 0x8B, 0x54, 0x24, 0x50});       // mov rdx, [rsp+0x50]
+    put({0x48, 0x8B, 0x4C, 0x24, 0x58});       // mov rcx, [rsp+0x58]
+    put({0x4C, 0x8B, 0x44, 0x24, 0x60});       // mov r8, [rsp+0x60]
+    put({0x4C, 0x8B, 0x4C, 0x24, 0x68});       // mov r9, [rsp+0x68]
+    put({0x48, 0x83, 0xC4, 0x78});             // add rsp, 0x78
+    put({0xE9}); // jmp to the game's own function
+    put32(static_cast<s32>(ThrowTarget - (ThrowCave + c.size() + 4)));
+    const u64 cave = ThrowCave;
+    if (!WriteCode(ThrowCave, c.data(), c.size()) ||
+        !WriteCode(slot, reinterpret_cast<const u8*>(&cave), sizeof(cave))) {
+        LOG_WARNING(Lib_Move, "Grenade log: could not write the hook");
+        return;
+    }
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    LOG_INFO(Lib_Move, "Grenade log: hooked the throw hand-off (table {:#x}, {} bytes)", vt,
+             c.size());
 }
 
 static bool HoldBlend() {
@@ -2257,10 +2336,42 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
         EndLeftArm(reinterpret_cast<u8*>(info));
         return ORBIS_OK;
     }
+    if (handle == ThrowMagic) {
+        const u64 pawn = reinterpret_cast<u64>(info);
+        const float* r = reinterpret_cast<const float*>(extra);
+        const bool ours = pawn == g_grenade_pawn.load();
+        LOG_INFO(Lib_Move,
+                 "Grenade THROW ({}): xmm0 ({:.1f} {:.1f} {:.1f} {:.1f}) xmm1 ({:.1f} {:.1f} {:.1f} "
+                 "{:.1f}) xmm2 ({:.1f} {:.1f} {:.1f} {:.1f}) xmm3 ({:.1f} {:.1f} {:.1f} {:.1f})",
+                 ours ? "ours" : "other", r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8],
+                 r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
+        if (ours) {
+            if (Readable(pawn + 0x1880, 0x30)) {
+                const float* s = reinterpret_cast<const float*>(pawn + 0x1880);
+                LOG_INFO(Lib_Move, "Grenade THROW: spot rot ({:.2f} {:.2f} {:.2f} {:.2f}) place "
+                                   "({:.1f} {:.1f} {:.1f})",
+                         s[0], s[1], s[2], s[3], s[4], s[5], s[6]);
+            }
+            LOG_INFO(Lib_Move, "Grenade THROW: game right hand ({:.1f} {:.1f} {:.1f})", g_right[0],
+                     g_right[1], g_right[2]);
+            if (g_have_left_hand) {
+                if (const auto w = ToWorld(g_last_left_hand)) {
+                    LOG_INFO(Lib_Move, "Grenade THROW: left hand in the world ({:.1f} {:.1f} {:.1f})",
+                             w->x, w->y, w->z);
+                }
+            }
+        }
+        return ORBIS_OK;
+    }
     if (handle == GrenadeMagic) {
         // Only our own character (bots run the same code), and only once the hand is known.
         const u64 pawn = reinterpret_cast<u64>(info);
         static u32 seen = 0;
+        static bool throw_log_tried = false;
+        if (pawn == g_grenade_pawn.load() && !throw_log_tried) {
+            throw_log_tried = true;
+            InstallThrowLog(pawn);
+        }
         if (pawn == g_grenade_pawn.load() && g_have_left_hand) {
             PlaceGrenadeSpot(g_last_left_hand);
             if ((seen++ % 120) == 0) {
