@@ -337,6 +337,7 @@
     "reflections": { "label": "Reflections", "note": "Screen-space reflections on floors, glass and water. 0 is off; 3-4 cost the most." },
     "detailMode": { "label": "Detail", "note": "Small props and effects marked as detail: 0 low, 1 medium, 2 high." },
     "texturePool": { "label": "Texture memory", "note": "MB kept for textures. More keeps distant surfaces sharp; needs a graphics card with the memory to spare." },
+    "effects": { "label": "Effects", "note": "The game's own dust, smoke and sparks, fuller than on PS4. High spawns half as many again, Max twice as many; both cost some frame rate." },
     "anisotropicFiltering": { "label": "Anisotropic filtering", "note": "Keeps angled surfaces sharp." },
     "antialiasing": { "label": "Antialiasing", "note": "Default: none, as on a base PS4. TAA smooths the most but softens the image: raise Sharpness to compensate. MSAA stays sharp, with a subtle effect." },
     "fpsCounter": { "label": "FPS counter", "note": "Frames per second, shown in the game window." },
@@ -355,7 +356,7 @@
   "option": {
     "en": "English", "it": "Italiano", "fr": "Français", "de": "Deutsch", "es": "Español",
     "off": "Off", "default": "Default", "none": "None",
-    "taa": "TAA", "msaa": "MSAA",
+    "taa": "TAA", "msaa": "MSAA", "high": "High", "max": "Max",
     "pixelDensityDefault": "1.0 (default)",
     "notVerified": "not verified",
     "experimental": "experimental"

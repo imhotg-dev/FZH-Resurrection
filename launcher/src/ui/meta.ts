@@ -13,6 +13,7 @@ import {
   REFLECTION_QUALITIES,
   DETAIL_MODES,
   TEXTURE_POOLS,
+  EFFECTS,
   type PickKind,
   type Settings,
 } from "../backend";
@@ -67,6 +68,7 @@ export const M: Partial<Record<SettingKey, SettingMeta>> = {
   reflections: { t: "seg", o: REFLECTION_QUALITIES },
   detailMode: { t: "seg", o: DETAIL_MODES },
   texturePool: { t: "seg", o: TEXTURE_POOLS },
+  effects: { t: "seg", o: EFFECTS },
   anisotropicFiltering: { t: "seg", o: ANISOTROPIC_FILTERS, x: "notVerified" },
   antialiasing: { t: "seg", o: ANTIALIASING_MODES, st: true },
   fpsCounter: { t: "tog" },

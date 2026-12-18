@@ -81,7 +81,7 @@ export const SCREENS: Record<ScreenId, () => string> = {
   graphics() {
     return (
       head(th("screen.graphics.title"), th("screen.graphics.subtitle")) +
-      `<div class="b-two" style="margin-top:22px"><div class="b-col">${box(th("screen.graphics.smoothness"), ["frameRate", "asyncShaders"])}${box(th("screen.graphics.image"), ["pixelDensity", "sharpness", "brightness", "fieldOfView"])}${memoryBox()}</div><div class="b-col">${box(th("screen.graphics.quality"), ["shadowQuality", "anisotropicFiltering", "antialiasing"])}${box(th("screen.graphics.lighting"), ["shadowResolution", "shadowDistance", "viewDistance", "ambientOcclusion", "reflections", "detailMode", "texturePool"])}${cacheBox()}${box(th("screen.graphics.diagnostics"), ["fpsCounter", "frameStats"])}</div></div>`
+      `<div class="b-two" style="margin-top:22px"><div class="b-col">${box(th("screen.graphics.smoothness"), ["frameRate", "asyncShaders"])}${box(th("screen.graphics.image"), ["pixelDensity", "sharpness", "brightness", "fieldOfView"])}${memoryBox()}</div><div class="b-col">${box(th("screen.graphics.quality"), ["shadowQuality", "anisotropicFiltering", "antialiasing"])}${box(th("screen.graphics.lighting"), ["shadowResolution", "shadowDistance", "viewDistance", "ambientOcclusion", "reflections", "detailMode", "texturePool", "effects"])}${cacheBox()}${box(th("screen.graphics.diagnostics"), ["fpsCounter", "frameStats"])}</div></div>`
     );
   },
 

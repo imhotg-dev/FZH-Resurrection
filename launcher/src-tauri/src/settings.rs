@@ -70,6 +70,9 @@ const REFLECTION_QUALITIES: &[&str] = &["default", "0", "1", "2", "3", "4"];
 const DETAIL_MODES: &[&str] = &["default", "0", "1", "2"];
 /// `r.Streaming.PoolSize` in MB: room for sharp textures.
 const TEXTURE_POOLS: &[&str] = &["default", "1000", "1500", "2000", "3000"];
+/// The game's own particles (dust motes, smoke, sparks), turned up past the PS4's: more of them
+/// spawned (`r.EmitterSpawnRateScale`) and their finer levels of detail kept (`r.ParticleLODBias`).
+const EFFECTS: &[&str] = &["default", "high", "max"];
 const ANISOTROPIC_FILTERS: &[&str] = &["default", "4", "8", "16"];
 // (No FXAA: measured on 2026-11-21, it leaves the edges as they are without it.)
 const ANTIALIASING_MODES: &[&str] = &["default", "none", "taa", "msaa"];
@@ -126,6 +129,8 @@ pub struct Settings {
     pub reflections: String,
     pub detail_mode: String,
     pub texture_pool: String,
+    /// Particle effects: "default" (the game's), "high" or "max" (see `EFFECTS`).
+    pub effects: String,
     /// `contatore_fps`: `--show-fps` on the emulator command line.
     pub fps_counter: bool,
     /// `diagnostica_fotogrammi`: `SHADPS4_FRAME_STATS=1`.
@@ -195,6 +200,7 @@ impl Default for Settings {
             reflections: "default".into(),
             detail_mode: "default".into(),
             texture_pool: "default".into(),
+            effects: "default".into(),
             fps_counter: false,
             frame_stats: false,
             mod_free_turn: false,
@@ -301,6 +307,7 @@ impl Settings {
             reflections: choice("meta.reflections.label", "Reflections", &self.reflections, REFLECTION_QUALITIES)?,
             detail_mode: choice("meta.detailMode.label", "Detail", &self.detail_mode, DETAIL_MODES)?,
             texture_pool: choice("meta.texturePool.label", "Texture memory", &self.texture_pool, TEXTURE_POOLS)?,
+            effects: choice("meta.effects.label", "Effects", &self.effects, EFFECTS)?,
             fps_counter: self.fps_counter,
             frame_stats: self.frame_stats,
             mod_free_turn: self.mod_free_turn,
@@ -558,6 +565,18 @@ impl Settings {
         }
         if self.texture_pool != "default" {
             v.push(format!("r.Streaming.PoolSize={}", self.texture_pool));
+        }
+        match self.effects.as_str() {
+            "high" => {
+                v.push("r.EmitterSpawnRateScale=1.5".into());
+                v.push("r.ParticleLODBias=-1".into());
+            }
+            "max" => {
+                v.push("r.EmitterSpawnRateScale=2".into());
+                v.push("r.ParticleLODBias=-2".into());
+                v.push("r.ParticleLightQuality=2".into());
+            }
+            _ => {}
         }
         v
     }
@@ -876,6 +895,7 @@ mod tests {
             reflections: "0".into(),
             detail_mode: "2".into(),
             texture_pool: "2000".into(),
+            effects: "high".into(),
             ..Settings::default()
         };
         assert_eq!(
@@ -889,8 +909,11 @@ mod tests {
                 "r.SSR.Quality=0",
                 "r.DetailMode=2",
                 "r.Streaming.PoolSize=2000",
+                "r.EmitterSpawnRateScale=1.5",
+                "r.ParticleLODBias=-1",
             ]
         );
+        assert!(Settings { effects: "ultra".into(), ..Settings::default() }.normalized().is_err());
         let manual = Settings { mod_manual_reload: true, ..Settings::default() };
         assert!(manual.environment().contains(&("SHADPS4_VR_MANUAL_RELOAD", "1".to_string())));
         assert!(Settings::default().environment().contains(&("SHADPS4_VR_MANUAL_RELOAD", String::new())));

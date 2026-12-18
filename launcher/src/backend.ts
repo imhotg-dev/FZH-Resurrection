@@ -23,6 +23,7 @@ export const AMBIENT_OCCLUSION_LEVELS = ["default", "0", "1", "2", "3"] as const
 export const REFLECTION_QUALITIES = ["default", "0", "1", "2", "3", "4"] as const;
 export const DETAIL_MODES = ["default", "0", "1", "2"] as const;
 export const TEXTURE_POOLS = ["default", "1000", "1500", "2000", "3000"] as const;
+export const EFFECTS = ["default", "high", "max"] as const;
 
 export const ANISOTROPIC_FILTERS = ["default", "4", "8", "16"] as const;
 export type AnisotropicFiltering = (typeof ANISOTROPIC_FILTERS)[number];
@@ -85,6 +86,7 @@ export interface Settings {
   reflections: (typeof REFLECTION_QUALITIES)[number];
   detailMode: (typeof DETAIL_MODES)[number];
   texturePool: (typeof TEXTURE_POOLS)[number];
+  effects: (typeof EFFECTS)[number];
   /** Frames per second in the game window (emulator --show-fps). */
   fpsCounter: boolean;
   /** Frame timing in the emulator log (SHADPS4_FRAME_STATS=1). */
@@ -145,6 +147,7 @@ export const DEFAULT_SETTINGS: Settings = {
   reflections: "default",
   detailMode: "default",
   texturePool: "default",
+  effects: "default",
   fpsCounter: false,
   frameStats: false,
   modFreeTurn: false,

@@ -337,6 +337,7 @@
     "reflections": { "label": "Riflessi", "note": "Riflessi su pavimenti, vetri e acqua. 0 è spento; 3-4 sono i più pesanti." },
     "detailMode": { "label": "Dettaglio", "note": "Piccoli oggetti ed effetti di dettaglio: 0 basso, 1 medio, 2 alto." },
     "texturePool": { "label": "Memoria texture", "note": "MB tenuti per le texture. Di più tiene nitide le superfici lontane; serve memoria video libera." },
+    "effects": { "label": "Effetti", "note": "Polvere, fumo e scintille del gioco, più fitti che su PS4. Alto ne crea la metà in più, Max il doppio; entrambi costano un po' di fotogrammi." },
     "anisotropicFiltering": { "label": "Filtro anisotropico", "note": "Mantiene nitide le superfici inclinate." },
     "antialiasing": { "label": "Antialiasing", "note": "Predefinita: nessuno, come sulla PS4 base. TAA smussa di più ma ammorbidisce l'immagine: alza la Nitidezza per compensare. MSAA resta nitido, con un effetto leggero." },
     "fpsCounter": { "label": "Contatore FPS", "note": "Fotogrammi al secondo, mostrato nella finestra di gioco." },
@@ -355,7 +356,7 @@
   "option": {
     "en": "English", "it": "Italiano", "fr": "Français", "de": "Deutsch", "es": "Español",
     "off": "Spento", "default": "Predefinita", "none": "Nessuno",
-    "taa": "TAA", "msaa": "MSAA",
+    "taa": "TAA", "msaa": "MSAA", "high": "Alto", "max": "Max",
     "pixelDensityDefault": "1.0 (predefinita)",
     "notVerified": "non verificato",
     "experimental": "sperimentale"

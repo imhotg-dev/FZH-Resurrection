@@ -1,4 +1,4 @@
-//! The REBORN title: the game's two title pictures (the loading-screen logo and the "ZERO HOUR /
+﻿//! The REBORN title: the game's two title pictures (the loading-screen logo and the "ZERO HOUR /
 //! OPERATION" piece) replaced with this build's own, drawn by `tools/title/make_title.ps1`. Like
 //! the controller icons (`icons.rs`) the textures are uncompressed, one mip, 32 bits a pixel, in the
 //! PS4's 8x8 tiles; they go into the mod pak under their names in the game pak.
@@ -11,7 +11,7 @@ use std::path::Path;
 
 /// The input that asks for the REBORN title. It names the pictures' version: the mod pak is only
 /// rebuilt when its inputs change, so a new picture needs a new name here (18 Dec: 70%, 3D).
-pub const TITLE: &str = "--title=18dec-bolt";
+pub const TITLE: &str = "--title=18dec-bolt2";
 
 const PIXEL_FORMAT: &[u8] = b"PF_B8G8R8A8\0";
 const FOLDER: &str = "Firewall/Content/Main/Art/UI/Textures/ElementImages/";

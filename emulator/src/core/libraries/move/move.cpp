@@ -947,15 +947,24 @@ static void HideGunForGrenade(u64 gun) {
     // its root component is hidden too, with USceneComponent::SetVisibility (0x1d2b8d0, from its
     // native thunk 0x28052e0: this, visible, to the children too), every frame while held.
     using SetVisible = void(PS4_SYSV_ABI*)(u64, bool, bool);
+    // Build 3 (18 Dec: the root alone left the rifle in view): also the gun's own mesh (+0x3c8,
+    // the one found at the gun controller), each with SetVisibility and with
+    // USceneComponent::SetHiddenInGame (0x1d2ba80, from its thunk 0x2805150: this, hidden,
+    // to the children too).
+    using SetHiddenIn = void(PS4_SYSV_ABI*)(u64, bool, bool);
     const auto visible = [](u64 actor, bool on) {
-        if (actor < 0x1000000000ULL || !Readable(actor + 0x158, 8)) {
-            return;
+        for (const u64 at : {u64{0x158}, u64{0x3c8}}) {
+            if (actor < 0x1000000000ULL || !Readable(actor + at, 8)) {
+                continue;
+            }
+            const u64 c = *reinterpret_cast<const u64*>(actor + at);
+            if (c < 0x1000000000ULL || !Readable(c, 8) ||
+                !InTitleData(*reinterpret_cast<const u64*>(c))) {
+                continue;
+            }
+            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, on, true);
+            reinterpret_cast<SetHiddenIn>(0x801d2ba80ULL)(c, !on, true);
         }
-        const u64 root = *reinterpret_cast<const u64*>(actor + 0x158);
-        if (root < 0x1000000000ULL || !Readable(root, 8)) {
-            return;
-        }
-        reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(root, on, true);
     };
     const bool want = g_grenade_held.load();
     if (want && hidden_gun == 0 && gun >= 0x1000000000ULL) {
