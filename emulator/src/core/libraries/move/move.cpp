@@ -1229,8 +1229,19 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
     // A part that was showing first (18 Dec: on the pistol the nearest was the hidden glowing
     // rack ball, left lit after the throw); if the gun has none (18 Dec: a plain gun from a
     // custom loadout), any static mesh part, hidden again on letting go.
+    // The gun's magazine too (18 Dec: a plain pistol's only solid parts are in its magazine).
+    std::vector<u64> parts;
+    for (const u64 c : tree(gun)) {
+        parts.push_back(c);
+    }
+    if (const u64 gun_mag = Readable(gun + 0x478, 8) ? *reinterpret_cast<const u64*>(gun + 0x478) : 0;
+        ok_obj(gun_mag, 0x200)) {
+        for (const u64 c : tree(gun_mag)) {
+            parts.push_back(c);
+        }
+    }
     for (const bool shown_only : {true, false}) {
-        for (const u64 c : tree(gun)) {
+        for (const u64 c : parts) {
             const bool shown =
                 std::find(g_gun_shown.begin(), g_gun_shown.end(), c) != g_gun_shown.end();
             if (!is_static_mesh(c) || *reinterpret_cast<const u64*>(c + 0x698) == 0 ||
@@ -1242,7 +1253,8 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
             const float dx = p.pos.x - hand.pos.x, dy = p.pos.y - hand.pos.y,
                         dz = p.pos.z - hand.pos.z;
             const float d = dx * dx + dy * dy + dz * dz;
-            if (d < best_d) {
+            // Not one parked far away (18 Dec: a part 10^15 cm off was moved there and lost).
+            if (d < best_d && d < 150.0f * 150.0f) {
                 best_d = d;
                 best = c;
                 g_nade_part_hidden = !shown;
@@ -1250,30 +1262,6 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
         }
         if (best != 0) {
             break;
-        }
-    }
-    // Still none (18 Dec: a plain pistol has no static mesh part at all): a part of one of the
-    // pawn's other guns (Weapons TArray +0x1928, count +0x1930), put back as it was afterwards.
-    if (best == 0 && ok_obj(pawn, 0x1938)) {
-        const u64 list = *reinterpret_cast<const u64*>(pawn + 0x1928);
-        const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1930);
-        if (list >= 0x1000000000ULL && count > 0 && count < 16 &&
-            Readable(list, static_cast<u64>(count) * 8)) {
-            for (s32 k = 0; k < count && best == 0; ++k) {
-                const u64 other = reinterpret_cast<const u64*>(list)[k];
-                if (other == gun || !ok_obj(other, 0x500)) {
-                    continue;
-                }
-                for (const u64 c : tree(other)) {
-                    if (is_static_mesh(c) && *reinterpret_cast<const u64*>(c + 0x698) != 0) {
-                        best = c;
-                        g_nade_part_hidden =
-                            (*reinterpret_cast<const u8*>(c + 0x1bc) & 0x10) == 0;
-                        ++n_mesh;
-                        break;
-                    }
-                }
-            }
         }
     }
     if (best == 0) {
