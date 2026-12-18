@@ -3040,10 +3040,17 @@ static void TendXmas(u64 world, const WorldPlace& start) {
                                  t.size,
                                  t.size,
                                  0.0f};
+        // The middle's offset turns and grows with the model (kept at size 1, unturned).
+        const auto offset = [&] {
+            const float c = std::cos(yaw), s = std::sin(yaw);
+            return Core::Vr::Vec3{(t.centre.x * c - t.centre.y * s) * t.size,
+                                  (t.centre.x * s + t.centre.y * c) * t.size, t.centre.z * t.size};
+        };
         if (!t.light) {
-            xf[4] -= t.centre.x;
-            xf[5] -= t.centre.y;
-            xf[6] -= t.centre.z;
+            const Core::Vr::Vec3 o = offset();
+            xf[4] -= o.x;
+            xf[5] -= o.y;
+            xf[6] -= o.z;
         }
         reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(t.actor, xf, 0, 0, 0);
         if (!t.light && !t.measured) {
@@ -3051,7 +3058,12 @@ static void TendXmas(u64 world, const WorldPlace& start) {
             using BoundsFn = void(PS4_SYSV_ABI*)(u64, bool, float*, float*);
             alignas(16) float o[4]{}, e[4]{};
             reinterpret_cast<BoundsFn>(0x801a1f880ULL)(t.actor, false, o, e);
-            t.centre = {o[0] - xf[4], o[1] - xf[5], o[2] - xf[6]};
+            {
+                // Back to size 1, unturned.
+                const float dx = (o[0] - xf[4]) / t.size, dy = (o[1] - xf[5]) / t.size;
+                const float c = std::cos(-yaw), s = std::sin(-yaw);
+                t.centre = {dx * c - dy * s, dx * s + dy * c, (o[2] - xf[6]) / t.size};
+            }
             t.measured = true;
             const float off_pivot = std::sqrt(t.centre.x * t.centre.x + t.centre.y * t.centre.y +
                                         t.centre.z * t.centre.z);
@@ -3063,9 +3075,10 @@ static void TendXmas(u64 world, const WorldPlace& start) {
                      "{:.0f}) from its pivot",
                      t.path.substr(t.path.rfind('/') + 1), e[0] * 2, e[1] * 2, e[2] * 2,
                      t.centre.x, t.centre.y, t.centre.z);
-            xf[4] -= t.centre.x;
-            xf[5] -= t.centre.y;
-            xf[6] -= t.centre.z;
+            const Core::Vr::Vec3 off = offset();
+            xf[4] -= off.x;
+            xf[5] -= off.y;
+            xf[6] -= off.z;
             reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(t.actor, xf, 0, 0, 0);
         }
     }
