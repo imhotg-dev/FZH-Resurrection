@@ -1,3 +1,17 @@
+# Firewall Zero Hour Reborn
+
+A private, personal fork of **[FZH:Resurrection](https://github.com/lilium360/FZH-Resurrection) by lilium360**, the PCVR port of Firewall Zero Hour. All credit for the port goes to lilium360; this copy only adds some extras for a few friends to try, and is not an official release.
+
+Extras in Reborn:
+- Graphics: "Lighting and detail" settings (shadows, view distance, ambient occlusion, reflections, detail, texture memory)
+- Free left arm: take the hand off the gun, reload by hand off the chest ("Manual reload"), grip lock by double-press
+- Grenades thrown from the left hand
+- REBORN title picture (optional)
+
+The settings work is being offered back to FZH:Resurrection. Licensed under GPL-2.0-or-later, as the original.
+
+---
+
 <p align="center">
   <img src="docs/images/fzh-banner.jpg" alt="FZH Resurrection">
 </p>
