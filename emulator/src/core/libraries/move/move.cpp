@@ -1098,6 +1098,91 @@ static void SetWorld(u64 component, float x, float y, float z) {
     std::memset(hit, 0, sizeof(hit));
     reinterpret_cast<SetLoc>(0x801d2f080ULL)(component, V3{x, y, z}, false, hit, true);
 }
+// 18 Dec (G: no grenade shows with the pistol, whose parts are all skeletal): the grenade's own
+// model on an actor of its own (a StaticMeshActor made with SpawnActor, as the Christmas corner),
+// kept on the gun's root (the hand) each frame while held, and sent far away and shrunk after.
+static u64 g_nade_actor = 0;
+static u64 g_nade_actor_world = 0;
+static bool g_nade_actor_shown = false;
+static void PlaceNadeActor(const float* xf) {
+    using SetXfFn = u8(PS4_SYSV_ABI*)(u64, const float*, u32, u64, u32);
+    if (g_nade_actor >= 0x1000000000ULL && Readable(g_nade_actor, 0x160)) {
+        reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(g_nade_actor, xf, 0, 0, 0);
+    }
+}
+static void HideNadeActor() {
+    if (!g_nade_actor_shown) {
+        return;
+    }
+    alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.001f, 0.001f, 0.001f, 0};
+    PlaceNadeActor(xf);
+    g_nade_actor_shown = false;
+    LOG_INFO(Lib_Move, "Grenade in hand: own grenade model put away");
+}
+static void FollowNadeActor(u64 gun) {
+    if (!g_nade_actor_shown || gun < 0x1000000000ULL || !Readable(gun + 0x158, 8)) {
+        return;
+    }
+    const u64 root = *reinterpret_cast<const u64*>(gun + 0x158);
+    if (root < 0x1000000000ULL || !Readable(root, 0x1c0)) {
+        return;
+    }
+    const WorldPlace h = ReadWorld(root);
+    alignas(16) float xf[12]{h.rot.x, h.rot.y, h.rot.z, h.rot.w, h.pos.x, h.pos.y, h.pos.z, 0,
+                             1, 1, 1, 0};
+    PlaceNadeActor(xf);
+}
+static bool ShowNadeActor(u64 gun, u64 nade_mesh) {
+    using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
+    using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
+    using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
+    using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
+    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, s32);
+    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
+    const u64 vt = *reinterpret_cast<const u64*>(gun);
+    if (!InTitleData(vt) || !Readable(vt + 0x140, 8)) {
+        return false;
+    }
+    const u64 world_fn = *reinterpret_cast<const u64*>(vt + 0x140);
+    if (!InTitleCode(world_fn)) {
+        return false;
+    }
+    const u64 world = reinterpret_cast<GetWorldFn>(world_fn)(gun);
+    if (world < 0x1000000000ULL) {
+        return false;
+    }
+    if (world != g_nade_actor_world || g_nade_actor < 0x1000000000ULL ||
+        !Readable(g_nade_actor, 0x160)) {
+        u64 name = 0;
+        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, u"StaticMeshActor", 1);
+        const u64 cls = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
+        if (cls < 0x1000000000ULL) {
+            return false;
+        }
+        alignas(16) u8 params[0x40]{};
+        reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
+        params[0x28] = 1;
+        alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.001f, 0.001f, 0.001f, 0};
+        g_nade_actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
+        g_nade_actor_world = world;
+        LOG_INFO(Lib_Move, "Grenade in hand: made an actor of its own {:#x}", g_nade_actor);
+    }
+    const u64 comp = g_nade_actor >= 0x1000000000ULL && Readable(g_nade_actor, 0x160)
+                         ? *reinterpret_cast<const u64*>(g_nade_actor + 0x158)
+                         : 0;
+    if (comp < 0x1000000000ULL || !Readable(comp, 0x6a0)) {
+        g_nade_actor = 0;
+        return false;
+    }
+    *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
+    const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x868);
+    if (!InTitleCode(fn) || !reinterpret_cast<SetMeshFn>(fn)(comp, nade_mesh)) {
+        LOG_INFO(Lib_Move, "Grenade in hand: the grenade model was refused");
+    }
+    g_nade_actor_shown = true;
+    FollowNadeActor(gun);
+    return true;
+}
 static void GrenadeInHand(u64 gun, u64 pawn) {
     using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
     using SetVisible = void(PS4_SYSV_ABI*)(u64, bool, bool);
@@ -1149,6 +1234,12 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
         reinterpret_cast<SetMeshFn>(fn)(c, mesh);
     };
     const bool want = g_grenade_held.load();
+    if (!want) {
+        HideNadeActor();
+    } else if (g_nade_actor_shown) {
+        FollowNadeActor(gun);
+        return;
+    }
     if (!want) {
         waiting = false;
         tried = false;
@@ -1297,7 +1388,9 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
         }
     }
     if (best == 0) {
-        LOG_INFO(Lib_Move, "Grenade in hand: the gun has no static mesh part to borrow");
+        const bool made = ShowNadeActor(gun, nade_mesh);
+        LOG_INFO(Lib_Move, "Grenade in hand: the gun has no static mesh part to borrow; {}",
+                 made ? "the grenade's own model is shown instead" : "no model could be made");
         return;
     }
     own_mesh = *reinterpret_cast<const u64*>(best + 0x698);

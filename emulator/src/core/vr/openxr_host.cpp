@@ -1716,6 +1716,16 @@ struct OpenXrHost::Impl {
                 }
                 up_was = up_now;
                 right_was = right_now;
+                // 18 Dec (G cancelled with Y, the game's triangle): the game puts the grenade
+                // away, so the mod lets go of it too (the press still reaches the game).
+                static bool triangle_was = false;
+                const bool triangle_now =
+                    (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Triangle)) != 0;
+                if (grenade && triangle_now && !triangle_was) {
+                    LOG_INFO(Core_Vr, "Grenade: put away with triangle (Y)");
+                    grenade = false;
+                }
+                triangle_was = triangle_now;
                 const auto grenade_button =
                     other_hand == 0 ? (tactical ? Buttons::L2 : Buttons::L1)
                                     : (tactical ? Buttons::R2 : Buttons::R1);
