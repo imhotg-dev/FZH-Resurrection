@@ -1032,6 +1032,139 @@ static void HideGunForGrenade(u64 gun) {
     }
 }
 
+// The grenade in the right hand (18 Dec, G: "a grenade to appear in your right hand"): one of the
+// pawn's Equipment actors (TArray +0x1940, data and count; which one from grenade_slot.txt in the
+// launcher's folder, default 0) is pinned with K2_AttachToComponent (0x1a10560) to the parent and
+// socket the hidden gun's root sits on (its AttachParent +0x100, AttachSocketName +0x108), shown
+// (actor and every component), and on letting go put back where it was and hidden again.
+static void GrenadeInHand(u64 gun, u64 pawn) {
+    using Attach = bool(PS4_SYSV_ABI*)(u64, u64, u64, u32, u32, u32, u32);
+    using SetHidden = void(PS4_SYSV_ABI*)(u64, bool);
+    using SetVisible = void(PS4_SYSV_ABI*)(u64, bool, bool);
+    static u64 eq = 0, home_parent = 0, home_socket = 0;
+    static std::vector<u64> shown;
+    const auto ok_obj = [](u64 p, u64 size) {
+        return p >= 0x1000000000ULL && Readable(p, size) &&
+               InTitleData(*reinterpret_cast<const u64*>(p));
+    };
+    const auto actor_hidden = [&](u64 a, bool hide) {
+        const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(a) + 0x2c0);
+        if (InTitleCode(fn)) {
+            reinterpret_cast<SetHidden>(fn)(a, hide);
+        }
+    };
+    const auto tree = [&](u64 a) {
+        std::vector<u64> out, todo{*reinterpret_cast<const u64*>(a + 0x158)};
+        while (!todo.empty() && out.size() < 64) {
+            const u64 c = todo.back();
+            todo.pop_back();
+            if (!ok_obj(c, 0x1c0) || std::find(out.begin(), out.end(), c) != out.end()) {
+                continue;
+            }
+            out.push_back(c);
+            const u64 list = *reinterpret_cast<const u64*>(c + 0x110);
+            const s32 count = *reinterpret_cast<const s32*>(c + 0x118);
+            if (list >= 0x1000000000ULL && count > 0 && count < 64 &&
+                Readable(list, static_cast<u64>(count) * 8)) {
+                for (s32 i = 0; i < count; ++i) {
+                    todo.push_back(reinterpret_cast<const u64*>(list)[i]);
+                }
+            }
+        }
+        return out;
+    };
+    const bool want = g_grenade_held.load();
+    if (want && eq == 0) {
+        if (!ok_obj(pawn, 0x1950) || !ok_obj(gun, 0x160)) {
+            return;
+        }
+        s32 slot = 0;
+        if (const char* base = std::getenv("LOCALAPPDATA")) {
+            const std::string path =
+                std::string{base} + "\\com.fzh-resurrection.launcher\\grenade_slot.txt";
+            if (FILE* f = std::fopen(path.c_str(), "r")) {
+                if (std::fscanf(f, "%d", &slot) != 1) {
+                    slot = 0;
+                }
+                std::fclose(f);
+            }
+        }
+        const u64 data = *reinterpret_cast<const u64*>(pawn + 0x1940);
+        const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1948);
+        if (data < 0x1000000000ULL || slot < 0 || slot >= count || count > 16 ||
+            !Readable(data, static_cast<u64>(count) * 8)) {
+            eq = 1; // nothing to do until let go
+            LOG_INFO(Lib_Move, "Grenade in hand: no equipment slot {} (of {})", slot, count);
+            return;
+        }
+        const u64 a = reinterpret_cast<const u64*>(data)[slot];
+        const u64 gun_root = *reinterpret_cast<const u64*>(gun + 0x158);
+        if (!ok_obj(a, 0x160) || !ok_obj(gun_root, 0x110)) {
+            eq = 1;
+            LOG_INFO(Lib_Move, "Grenade in hand: slot {} actor {:#x} not usable", slot, a);
+            return;
+        }
+        const u64 parent = *reinterpret_cast<const u64*>(gun_root + 0x100);
+        const u64 socket = *reinterpret_cast<const u64*>(gun_root + 0x108);
+        const u64 a_root = *reinterpret_cast<const u64*>(a + 0x158);
+        if (!ok_obj(parent, 0x10) || !ok_obj(a_root, 0x110)) {
+            eq = 1;
+            LOG_INFO(Lib_Move, "Grenade in hand: no hand to pin to ({:#x}) or no root ({:#x})",
+                     parent, a_root);
+            return;
+        }
+        home_parent = *reinterpret_cast<const u64*>(a_root + 0x100);
+        home_socket = *reinterpret_cast<const u64*>(a_root + 0x108);
+        const bool pinned = reinterpret_cast<Attach>(0x801a10560ULL)(a, parent, socket, 2, 2, 1, 0);
+        eq = a;
+        actor_hidden(a, false);
+        shown.clear();
+        const auto parts = tree(a);
+        for (const u64 c : parts) {
+            if ((*reinterpret_cast<const u8*>(c + 0x1bc) & 0x10) == 0) {
+                shown.push_back(c);
+            }
+            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, true, false);
+        }
+        const WorldPlace w = ReadWorld(a_root);
+        LOG_INFO(Lib_Move,
+                 "Grenade in hand: slot {} of {}, actor {:#x} (vtable {:#x}) from {:#x}/{:#x} {} to "
+                 "the gun's place {:#x}/{:#x}; {} parts, {} switched on; now at ({:.0f} {:.0f} "
+                 "{:.0f})",
+                 slot, count, a, *reinterpret_cast<const u64*>(a), home_parent, home_socket,
+                 pinned ? "pinned" : "NOT pinned", parent, socket, parts.size(), shown.size(),
+                 w.pos.x, w.pos.y, w.pos.z);
+        for (const u64 c : parts) {
+            LOG_INFO(Lib_Move, "Grenade in hand:   part {:#x} vtable {:#x}", c,
+                     *reinterpret_cast<const u64*>(c));
+        }
+        return;
+    }
+    if (want && eq > 1 && ok_obj(eq, 0x160)) {
+        for (const u64 c : shown) {
+            if (ok_obj(c, 0x1c0)) {
+                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, true, false);
+            }
+        }
+        return;
+    }
+    if (!want && eq != 0) {
+        if (eq > 1 && ok_obj(eq, 0x160)) {
+            for (const u64 c : shown) {
+                if (ok_obj(c, 0x1c0)) {
+                    reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, false, false);
+                }
+            }
+            if (ok_obj(home_parent, 0x10)) {
+                reinterpret_cast<Attach>(0x801a10560ULL)(eq, home_parent, home_socket, 2, 2, 1, 0);
+            }
+            LOG_INFO(Lib_Move, "Grenade in hand: put back ({} parts off)", shown.size());
+        }
+        eq = 0;
+        shown.clear();
+    }
+}
+
 // What the pawn keeps for its equipment (looking for a grenade model to hold, 18 Dec): the eight
 // pointers after the Weapons array, and what each one is.
 static void LogEquipment(u64 pawn) {
@@ -2123,6 +2256,7 @@ static void TendWeapon(u64 anim) {
         PlaceRackPart();
         TendHandMagazine();
         HideGunForGrenade(g_held_gun_ptr);
+        GrenadeInHand(g_held_gun_ptr, g_grenade_pawn.load());
         {
             static bool logged_equipment = false;
             if (g_grenade_held.load() && !logged_equipment) {

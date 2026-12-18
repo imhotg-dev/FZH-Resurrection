@@ -1804,6 +1804,26 @@ struct OpenXrHost::Impl {
             finger = {0.0f, 0.0f};
         }
 
+        // Smooth running (18 Dec, G: clicking the left stick in runs "stop start"): the game
+        // drops a run whenever the stick is not pushed far enough, and a thumb on a Touch stick
+        // wanders under full. After a click in, while the stick is pushed past a third, it is
+        // sent at full length (same direction); let it come back under that and the run ends.
+        XrVector2f run_move = move;
+        {
+            static bool running = false;
+            static bool click_was = false;
+            const float len = std::sqrt(move.x * move.x + move.y * move.y);
+            if (left_stick_in && !click_was && len > 0.3f) {
+                running = true;
+            }
+            click_was = left_stick_in;
+            if (len < 0.3f) {
+                running = false;
+            }
+            if (running && len > 0.0f) {
+                run_move = {move.x / len, move.y / len};
+            }
+        }
         const auto axis = [](float value) {
             return std::clamp(static_cast<int>(std::lround(128.0f + value * 127.0f)), 0, 255);
         };
@@ -1813,8 +1833,8 @@ struct OpenXrHost::Impl {
         };
         // A stick pushed away from the player says +1 here, and 0 on a gamepad.
         const std::array<int, 6> axes{
-            axis(move.x),
-            axis(-move.y),
+            axis(run_move.x),
+            axis(-run_move.y),
             gamepad_layout ? axis(finger.x) : 128,
             gamepad_layout ? axis(-finger.y) : 128,
             trigger(given(Out::L2)),
