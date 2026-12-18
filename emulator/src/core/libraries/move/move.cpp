@@ -1166,6 +1166,17 @@ static bool ShowNadeActor(u64 gun, u64 nade_mesh) {
         g_nade_actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
         g_nade_actor_world = world;
         LOG_INFO(Lib_Move, "Grenade in hand: made an actor of its own {:#x}", g_nade_actor);
+        // Collision off (AActor::SetActorEnableCollision, vtable +0x2c0, as the chest
+        // magazines): 18 Dec, G: "both my hands are juttering" - the hands and the throw arc
+        // kept hitting it, and the arc's start came out as nan.
+        if (g_nade_actor >= 0x1000000000ULL && Readable(g_nade_actor, 0x160)) {
+            using SetBoolFn = void(PS4_SYSV_ABI*)(u64, u8);
+            const u64 coll_fn = *reinterpret_cast<const u64*>(
+                *reinterpret_cast<const u64*>(g_nade_actor) + 0x2c0);
+            if (InTitleCode(coll_fn)) {
+                reinterpret_cast<SetBoolFn>(coll_fn)(g_nade_actor, 0);
+            }
+        }
     }
     const u64 comp = g_nade_actor >= 0x1000000000ULL && Readable(g_nade_actor, 0x160)
                          ? *reinterpret_cast<const u64*>(g_nade_actor + 0x158)
@@ -3233,10 +3244,43 @@ static void MenuTick() {
     };
     // In the menu: its World object is named after the map (L_MainMenu).
     const u64 world_cls = find(u"World");
-    const u64 menu = find(u"L_MainMenu");
+    u64 menu = find(u"L_MainMenu");
     const u64 wires = find(u"SM_MainMenuWires_01");
-    const bool is_world = menu >= 0x1000000000ULL && Readable(menu, 0x20) &&
-                          *reinterpret_cast<const u64*>(menu + 0x10) == world_cls;
+    bool is_world = menu >= 0x1000000000ULL && Readable(menu, 0x20) &&
+                    *reinterpret_cast<const u64*>(menu + 0x10) == world_cls;
+    // 18 Dec (G: back in the menu after a match, no corner): the name lookup can give an old,
+    // dying object of that name first. With the menu's cables loaded, every object is looked
+    // through for a World named L_MainMenu.
+    if (!is_world && wires >= 0x1000000000ULL && world_cls >= 0x1000000000ULL &&
+        (g_objs.count > 0 || FindObjTable(wires))) {
+        u64 want = 0;
+        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&want, u"L_MainMenu", 1);
+        for (s32 i = 0; i < g_objs.count; ++i) {
+            const u64 o = ObjectAt(i);
+            if (o < 0x1000000000ULL || !Readable(o, 0x28)) {
+                continue;
+            }
+            if (*reinterpret_cast<const u64*>(o + 0x10) == world_cls &&
+                *reinterpret_cast<const u64*>(o + 0x18) == want) {
+                menu = o;
+                is_world = true;
+                break;
+            }
+        }
+    }
+    {
+        static u64 last_menu = 1, last_wires = 1;
+        static bool last_world = false;
+        if (menu != last_menu || wires != last_wires || is_world != last_world) {
+            last_menu = menu;
+            last_wires = wires;
+            last_world = is_world;
+            LOG_INFO(Lib_Move, "Christmas: menu now: L_MainMenu {:#x} (a world: {}, class {:#x}), "
+                     "cables {:#x}", menu, is_world,
+                     menu >= 0x1000000000ULL && Readable(menu, 0x20)
+                         ? *reinterpret_cast<const u64*>(menu + 0x10) : 0, wires);
+        }
+    }
     static u32 logged = 0;
     if ((logged++ % 20) == 0 && logged < 400) {
         LOG_INFO(Lib_Move, "Christmas: menu check: L_MainMenu {:#x} (a world: {}), cables {:#x}",
