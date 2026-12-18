@@ -2373,8 +2373,10 @@ static void TendWeapon(u64 anim) {
         g_needs_rack.store(g_unracked_mag != 0 && g_held_gun == g_unracked_index);
         PlaceRackPart();
         TendHandMagazine();
-        HideGunForGrenade(g_held_gun_ptr);
+        // The borrowed part gets its own mesh back before the gun's parts are shown again (18 Dec:
+        // two crashes came right after "parts shown again", before the part was given back).
         GrenadeInHand(g_held_gun_ptr, g_grenade_pawn.load());
+        HideGunForGrenade(g_held_gun_ptr);
         {
             static bool logged_equipment = false;
             if (g_grenade_held.load() && !logged_equipment) {
