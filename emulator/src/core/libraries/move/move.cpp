@@ -1452,6 +1452,78 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
             LOG_INFO(Lib_Move, "Grenade in hand: own model switched off (nade_model.txt)");
             return;
         }
+        // 19 Dec (G: "use the magazine as the grenade"; the StaticMeshActor never showed with the
+        // pistol): a copy of the gun's own magazine, made the way the chest magazines are (they
+        // show), its parts given the grenade's model.
+        {
+            using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
+            using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
+            using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
+            using AttachFn = u8(PS4_SYSV_ABI*)(u64, u64, u64, u64);
+            using SetBoolFn = void(PS4_SYSV_ABI*)(u64, u8);
+            static u64 mag_world = 0;
+            const u64 vt = *reinterpret_cast<const u64*>(gun);
+            const u64 world_fn = *reinterpret_cast<const u64*>(vt + 0x140);
+            const u64 world = InTitleCode(world_fn) ? reinterpret_cast<GetWorldFn>(world_fn)(gun) : 0;
+            u64 cls = *reinterpret_cast<const u64*>(gun + 0x470);
+            if (cls == 0) {
+                cls = *reinterpret_cast<const u64*>(gun + 0x438);
+            }
+            if (world >= 0x1000000000ULL && cls >= 0x1000000000ULL && Readable(cls, 0x40)) {
+                if (world != mag_world || !ok_obj(g_nade_actor, 0x200)) {
+                    alignas(16) u8 params[0x40]{};
+                    reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
+                    params[0x28] = 1;
+                    alignas(16) float xf[12]{hand.rot.x, hand.rot.y, hand.rot.z, hand.rot.w,
+                                             hand.pos.x, hand.pos.y, hand.pos.z, 0.0f,
+                                             1.0f, 1.0f, 1.0f, 0.0f};
+                    g_nade_actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
+                    mag_world = world;
+                    g_nade_actor_world = world;
+                    LOG_INFO(Lib_Move, "Grenade in hand: a magazine made to carry the grenade: {:#x}",
+                             g_nade_actor);
+                    if (ok_obj(g_nade_actor, 0x200)) {
+                        reinterpret_cast<SetBoolFn>(0x801a0e0f0ULL)(g_nade_actor, 0); // no collision
+                        const u64 hide_fn = *reinterpret_cast<const u64*>(
+                            *reinterpret_cast<const u64*>(g_nade_actor) + 0x2c0);
+                        if (InTitleCode(hide_fn)) {
+                            reinterpret_cast<SetBoolFn>(hide_fn)(g_nade_actor, 0); // not hidden
+                        }
+                    }
+                }
+                if (ok_obj(g_nade_actor, 0x200)) {
+                    s32 swapped = 0;
+                    for (const u64 c : tree(g_nade_actor)) {
+                        if (!is_static_mesh(c)) {
+                            continue;
+                        }
+                        if (swapped == 0) {
+                            *reinterpret_cast<u8*>(c + 0x1be) = 2; // movable
+                            set_mesh(c, nade_mesh);
+                            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, true, false);
+                        } else {
+                            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, false, false);
+                        }
+                        ++swapped;
+                    }
+                    reinterpret_cast<AttachFn>(0x801a105c0ULL)(g_nade_actor, gun_root,
+                                                               0x8058974c8ULL, 0);
+                    // Placed on the hand every frame as well (as the chest magazines are).
+                    g_nade_attached = false;
+                    g_nade_actor_shown = true;
+                    FollowNadeActor(gun);
+                    LOG_INFO(Lib_Move,
+                             "Grenade in hand: magazine {:#x} carries the grenade ({} static mesh "
+                             "part(s), first given the grenade's model)",
+                             g_nade_actor, swapped);
+                    if (swapped > 0) {
+                        return;
+                    }
+                    HideNadeActor();
+                    g_nade_actor = 0;
+                }
+            }
+        }
         const bool made = ShowNadeActor(gun, nade_mesh);
         LOG_INFO(Lib_Move, "Grenade in hand: the gun has no static mesh part to borrow; {}",
                  made ? "the grenade's own model is shown instead" : "no model could be made");
@@ -1968,6 +2040,9 @@ struct RackPart {
     u64 asset{};
     bool found{};
     Core::Vr::Vec3 local{}; // in the gun mesh's own space, cm
+    u64 bone{};             // the moving part's bone name (FName), for the white piece
+    s32 kind{-1};           // which wanted name matched (3 = a pistol's slide)
+    Core::Vr::Vec3 axis{1.0f, 0.0f, 0.0f}; // towards the muzzle, in the mesh's space
 };
 static std::array<RackPart, 16> g_rack_parts{};
 
@@ -2110,7 +2185,7 @@ static const RackPart* FindRackPart(u64 gun_mesh) {
                     // the X-75's handle bone sits by the ejection port; its handle is at the
                     // back). Back along the barrel (from the muzzle bone) to the gun's last bone,
                     // 2 cm short of it, at the same height.
-                    if ((w == 0 || w == 3) && muzzle_name != 0) {
+                    if (muzzle_name != 0) {
                         for (s32 m = 0; m < num; ++m) {
                             if (name_of(m) != muzzle_name) {
                                 continue;
@@ -2122,6 +2197,10 @@ static const RackPart* FindRackPart(u64 gun_mesh) {
                                 break;
                             }
                             a = {a.x / len, a.y / len, a.z / len};
+                            part.axis = a;
+                            if (w != 0 && w != 3) {
+                                break;
+                            }
                             float back = 0.0f; // furthest behind the part, along the barrel
                             for (s32 k = 0; k < num; ++k) {
                                 // (Not the stock: the T handle sits in front of it.)
@@ -2144,6 +2223,8 @@ static const RackPart* FindRackPart(u64 gun_mesh) {
                     if (std::abs(v.x) < 150.0f && std::abs(v.y) < 150.0f && std::abs(v.z) < 150.0f) {
                         part.found = true;
                         part.local = v;
+                        part.bone = wanted[w];
+                        part.kind = static_cast<s32>(w);
                         LOG_INFO(Lib_Move,
                                  "Free arm: the gun's moving part is bone {} of {} (wanted name {}), "
                                  "at {:.1f} {:.1f} {:.1f} cm on the gun",
@@ -2832,6 +2913,7 @@ namespace Core::Vr {
 std::atomic<float> g_map_brightness_points{0.0f};
 }
 namespace Libraries::Move {
+static std::string g_map_name; // the map in play, named by MapBrightness
 static void MapBrightness(u64 world) {
     using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
     using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
@@ -2845,7 +2927,8 @@ static void MapBrightness(u64 world) {
         u"L_Containment", u"L_Data", u"L_Docks", u"L_Embassy", u"L_FakeNews", u"L_Fob",
         u"L_Gauntlet", u"L_Hangar", u"L_Hotel", u"L_Lobby", u"L_OilRig", u"L_Prepper",
         u"L_Social", u"L_Tutorial", u"L_UCT", u"L_Warehouse", u"L_Limbo", u"L_MainMenu"};
-    std::string map = "unknown";
+    std::string& map = g_map_name;
+    map = "unknown";
     for (const char16_t* n : names) {
         u64 name = 0;
         reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, n, 1);
@@ -2876,6 +2959,393 @@ static void MapBrightness(u64 world) {
     Core::Vr::g_map_brightness_points.store(points);
     LOG_INFO(Lib_Move, "Map: {} (world {:#x}), brightness {:+.0f} points from map_brightness.txt",
              map, world, points);
+}
+// Flashing warning lights at spots on a map (19 Dec, G: Oil Rig, the Gigantics sign and the drill
+// point). map_lights.txt in the launcher's folder, read again every 3 s (so spots are added while
+// playing): "L_Map x y z red green blue brightness" per light, in game centimetres; each flashes
+// on and off, every other one out of step.
+static u32 g_flash_frames = 60; // frames on, then as many off (19 Dec: 30 was too quick for G)
+static void MapLights(u64 world) {
+    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
+    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
+    using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
+    using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
+    using SetXfFn = u8(PS4_SYSV_ABI*)(u64, const float*, u32, u64, u32);
+    using SetIntensity = void(PS4_SYSV_ABI*)(u64, float);
+    struct Light {
+        float x, y, z, power;
+        u8 r, g, b;
+        u64 actor;
+    };
+    static u64 done_world = 0;
+    static std::vector<Light> lights;
+    static u32 frame = 0;
+    static auto last_read = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+    if (world == 0) {
+        return;
+    }
+    if (world != done_world) {
+        done_world = world;
+        lights.clear(); // the old map's actors went with it
+        last_read = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_read > std::chrono::seconds(3)) {
+        last_read = now;
+        std::vector<Light> wanted;
+        if (const char* base = std::getenv("LOCALAPPDATA")) {
+            const std::string path =
+                std::string{base} + "\\com.fzh-resurrection.launcher\\map_lights.txt";
+            if (FILE* f = std::fopen(path.c_str(), "r")) {
+                char line[256];
+                while (std::fgets(line, sizeof(line), f) != nullptr) {
+                    char name[64]{};
+                    Light l{};
+                    int r = 0, g = 0, b = 0;
+                    // "flash <seconds>": how long each light stays on, then off (19 Dec, G:
+                    // "can the flash be slowed down").
+                    float secs = 0.0f;
+                    if (std::sscanf(line, "flash %f", &secs) == 1 && secs > 0.05f && secs < 10.0f) {
+                        g_flash_frames = static_cast<u32>(secs * 60.0f);
+                        continue;
+                    }
+                    if (std::sscanf(line, "%63s %f %f %f %d %d %d %f", name, &l.x, &l.y, &l.z, &r,
+                                    &g, &b, &l.power) == 8 &&
+                        g_map_name == name) {
+                        l.r = static_cast<u8>(std::clamp(r, 0, 255));
+                        l.g = static_cast<u8>(std::clamp(g, 0, 255));
+                        l.b = static_cast<u8>(std::clamp(b, 0, 255));
+                        wanted.push_back(l);
+                    }
+                }
+                std::fclose(f);
+            }
+        }
+        // Kept where the same spot is still listed; others sent away.
+        for (auto& w : wanted) {
+            for (auto& l : lights) {
+                if (l.actor != 0 && l.x == w.x && l.y == w.y && l.z == w.z) {
+                    w.actor = l.actor;
+                    l.actor = 0;
+                }
+            }
+        }
+        for (auto& l : lights) {
+            if (l.actor >= 0x1000000000ULL && Readable(l.actor, 0x160)) {
+                alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 1, 1, 1, 0};
+                reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(l.actor, xf, 0, 0, 0);
+            }
+        }
+        lights = std::move(wanted);
+        u64 cls = 0;
+        for (auto& l : lights) {
+            if (l.actor != 0) {
+                continue;
+            }
+            if (cls == 0) {
+                u64 name = 0;
+                reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, u"PointLight", 1);
+                cls = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
+                if (cls < 0x1000000000ULL) {
+                    LOG_INFO(Lib_Move, "Map lights: no PointLight class");
+                    return;
+                }
+            }
+            alignas(16) u8 params[0x40]{};
+            reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
+            params[0x28] = 1;
+            alignas(16) float xf[12]{0, 0, 0, 1, l.x, l.y, l.z, 0, 1, 1, 1, 0};
+            const u64 actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
+            const u64 comp = actor >= 0x1000000000ULL && Readable(actor, 0x160)
+                                 ? *reinterpret_cast<const u64*>(actor + 0x158)
+                                 : 0;
+            if (comp < 0x1000000000ULL || !Readable(comp, 0x2b0)) {
+                LOG_INFO(Lib_Move, "Map lights: light not made at ({:.0f} {:.0f} {:.0f})", l.x,
+                         l.y, l.z);
+                l.actor = 1;
+                continue;
+            }
+            *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
+            u8* c = reinterpret_cast<u8*>(comp + 0x2a8);
+            c[0] = l.b;
+            c[1] = l.g;
+            c[2] = l.r;
+            l.actor = actor;
+            LOG_INFO(Lib_Move, "Map lights: {} light at ({:.0f} {:.0f} {:.0f}), colour {} {} {}",
+                     g_map_name, l.x, l.y, l.z, l.r, l.g, l.b);
+        }
+    }
+    // Flashing: about once a second, on for half of it; every other light out of step.
+    ++frame;
+    for (size_t i = 0; i < lights.size(); ++i) {
+        const u64 a = lights[i].actor;
+        if (a < 0x1000000000ULL || !Readable(a, 0x160)) {
+            continue;
+        }
+        const u64 comp = *reinterpret_cast<const u64*>(a + 0x158);
+        if (comp < 0x1000000000ULL || !Readable(comp, 0x2b0)) {
+            continue;
+        }
+        const bool on = ((frame / std::max<u32>(g_flash_frames, 1)) + i) % 2 == 0;
+        reinterpret_cast<SetIntensity>(0x801ccc3e0ULL)(comp, on ? lights[i].power : 0.0f);
+    }
+}
+// The gun's moving reload part shown white (19 Dec, G: "the moving parts that are part of the
+// firing sequence coloured white, like we've got on our game"). The guns are one model with one
+// skin, so a white box is fixed over the charging handle (or a pistol's slide) on its own bone,
+// and moves with it. white_parts.txt in the launcher's folder, read every 3 s while playing:
+//   material <path>                         the box's look (default a white light material)
+//   handle <long> <wide> <tall> <fwd> <up>  cm, for charging handles, cocking levers, bolts
+//   slide  <long> <wide> <tall> <fwd> <up>  cm, for a pistol's slide
+//   off                                     no white pieces
+struct WhitePiece {
+    u64 gun{};
+    u64 mesh{};
+    u64 actor{};
+    bool attached{};
+};
+static void WhiteParts(u64 world) {
+    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
+    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
+    using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
+    using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
+    using SetXfFn = u8(PS4_SYSV_ABI*)(u64, const float*, u32, u64, u32);
+    using LoadFn = u64(PS4_SYSV_ABI*)(u64, u64, const char16_t*, const char16_t*, u32, u64, bool);
+    using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
+    using SetMatFn = void(PS4_SYSV_ABI*)(u64, s32, u64);
+    using AttachFn = u8(PS4_SYSV_ABI*)(u64, u64, u64, u64);
+    using SetBoolFn = void(PS4_SYSV_ABI*)(u64, u8);
+    struct Size {
+        float len, wide, tall, fwd, up;
+    };
+    static bool enabled = true;
+    static std::string material =
+        "/Game/Main/Art/Environment/Arch/FakeNews/Stage_Walls/Materials/"
+        "MI_WhiteLight_01.MI_WhiteLight_01";
+    static Size handle{2.5f, 4.0f, 1.5f, 0.0f, 0.0f};
+    static Size slide{5.0f, 2.8f, 2.8f, 0.0f, 0.0f};
+    static u64 done_world = 0;
+    static std::vector<WhitePiece> pieces;
+    static u64 cube = 0, mat = 0, cls = 0;
+    static std::string loaded_material;
+    static auto last_read = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+    static u64 last_shown = 0;
+    if (world == 0) {
+        return;
+    }
+    if (world != done_world) {
+        done_world = world;
+        pieces.clear(); // the old map's actors went with it
+        last_shown = 0;
+    }
+    bool replace = false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_read > std::chrono::seconds(3)) {
+        last_read = now;
+        if (const char* base = std::getenv("LOCALAPPDATA")) {
+            const std::string path =
+                std::string{base} + "\\com.fzh-resurrection.launcher\\white_parts.txt";
+            if (FILE* f = std::fopen(path.c_str(), "r")) {
+                bool on = true;
+                Size h = handle, s = slide;
+                std::string m = material;
+                char line[512];
+                while (std::fgets(line, sizeof(line), f) != nullptr) {
+                    char word[400]{};
+                    Size z{};
+                    if (std::sscanf(line, "handle %f %f %f %f %f", &z.len, &z.wide, &z.tall,
+                                    &z.fwd, &z.up) == 5) {
+                        h = z;
+                    } else if (std::sscanf(line, "slide %f %f %f %f %f", &z.len, &z.wide,
+                                           &z.tall, &z.fwd, &z.up) == 5) {
+                        s = z;
+                    } else if (std::sscanf(line, "material %399s", word) == 1) {
+                        m = word;
+                    } else if (std::strncmp(line, "off", 3) == 0) {
+                        on = false;
+                    }
+                }
+                std::fclose(f);
+                replace = on != enabled || m != material ||
+                          std::memcmp(&h, &handle, sizeof(Size)) != 0 ||
+                          std::memcmp(&s, &slide, sizeof(Size)) != 0;
+                enabled = on;
+                handle = h;
+                slide = s;
+                material = m;
+            }
+        }
+    }
+    const auto show = [](u64 actor, bool visible) {
+        if (actor < 0x1000000000ULL || !Readable(actor, 0x160)) {
+            return;
+        }
+        const u64 fn =
+            *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(actor) + 0x2c0);
+        if (InTitleCode(fn)) {
+            reinterpret_cast<SetBoolFn>(fn)(actor, visible ? 0 : 1);
+        }
+    };
+    const u64 gun = g_held_gun_ptr;
+    const bool want = enabled && gun >= 0x1000000000ULL && !g_grenade_held.load() &&
+                      Readable(gun, 0x160);
+    // Only the held gun's piece shows.
+    const u64 shown = want ? gun : 0;
+    if (shown != last_shown || replace) {
+        for (const WhitePiece& p : pieces) {
+            show(p.actor, p.gun == shown);
+        }
+        last_shown = shown;
+    }
+    if (!want) {
+        return;
+    }
+    WhitePiece* piece = nullptr;
+    for (WhitePiece& p : pieces) {
+        if (p.gun == gun) {
+            piece = &p;
+        }
+    }
+    if (piece != nullptr && piece->actor != 0 && !replace) {
+        return; // made and fixed on: it moves with the gun by itself
+    }
+    // The gun's model and its moving part.
+    u64 mesh = *reinterpret_cast<const u64*>(gun + 0x158);
+    const RackPart* part = mesh >= 0x1000000000ULL ? FindRackPart(mesh) : nullptr;
+    if ((part == nullptr || !part->found) && g_mag_home_parent >= 0x1000000000ULL &&
+        g_unracked_gun == gun && Readable(g_mag_home_parent, 0xa00)) {
+        mesh = g_mag_home_parent;
+        part = FindRackPart(mesh);
+    }
+    // 19 Dec test: the gun's root is not its model ("no moving part found" on every gun), so the
+    // gun's own fields are looked through for the component that carries the gun's skeleton.
+    if (part == nullptr || !part->found) {
+        for (u64 off = 0x160; off < 0x800 && (part == nullptr || !part->found); off += 8) {
+            if (!Readable(gun + off, 8)) {
+                break;
+            }
+            const u64 c = *reinterpret_cast<const u64*>(gun + off);
+            if (c < 0x1000000000ULL || (c & 7) != 0 || c == gun || !Readable(c, 0xa00) ||
+                !InTitleData(*reinterpret_cast<const u64*>(c))) {
+                continue;
+            }
+            const RackPart* p = FindRackPart(c);
+            if (p != nullptr && p->found) {
+                mesh = c;
+                part = p;
+                LOG_INFO(Lib_Move, "White parts: gun {:#x} model found at +{:#x} ({:#x})", gun,
+                         off, c);
+            }
+        }
+    }
+    if (piece == nullptr) {
+        pieces.push_back({.gun = gun});
+        piece = &pieces.back();
+    }
+    if (part == nullptr || !part->found || part->bone == 0 || !Readable(mesh, 0x1b0)) {
+        if (piece->actor == 0) {
+            piece->actor = 1; // not tried again for this gun on this map
+            LOG_INFO(Lib_Move, "White parts: gun {:#x} has no moving part found on {:#x}", gun,
+                     mesh);
+        }
+        return;
+    }
+    // Made once per gun.
+    if (piece->actor < 0x1000000000ULL) {
+        if (cls == 0) {
+            u64 name = 0;
+            reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, u"StaticMeshActor", 1);
+            cls = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
+            cube = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, u"/Engine/BasicShapes/Cube.Cube",
+                                                            nullptr, 0, 0, true);
+        }
+        if (loaded_material != material) {
+            loaded_material = material;
+            std::u16string wm(material.begin(), material.end());
+            mat = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, wm.c_str(), nullptr, 0, 0, true);
+            LOG_INFO(Lib_Move, "White parts: material {} ({:#x})", material, mat);
+        }
+        if (cls < 0x1000000000ULL || cube < 0x1000000000ULL) {
+            piece->actor = 1;
+            LOG_INFO(Lib_Move, "White parts: cannot make one (class {:#x}, cube {:#x})", cls,
+                     cube);
+            return;
+        }
+        alignas(16) u8 params[0x40]{};
+        reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
+        params[0x28] = 1;
+        alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.01f, 0.01f, 0.01f, 0};
+        const u64 actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
+        const u64 comp = actor >= 0x1000000000ULL && Readable(actor, 0x160)
+                             ? *reinterpret_cast<const u64*>(actor + 0x158)
+                             : 0;
+        if (comp < 0x1000000000ULL || !Readable(comp, 0x6a0)) {
+            piece->actor = 1;
+            LOG_INFO(Lib_Move, "White parts: piece not made ({:#x})", actor);
+            return;
+        }
+        *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
+        reinterpret_cast<SetBoolFn>(0x801a0e0f0ULL)(actor, 0); // no collision
+        const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x868);
+        const bool ok = InTitleCode(fn) && reinterpret_cast<SetMeshFn>(fn)(comp, cube);
+        piece->actor = actor;
+        piece->attached = false;
+        LOG_INFO(Lib_Move, "White parts: piece {:#x} made for gun {:#x} ({})", actor, gun,
+                 ok ? "cube set" : "cube refused");
+    } else if (loaded_material != material) {
+        loaded_material = material;
+        std::u16string wm(material.begin(), material.end());
+        mat = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, wm.c_str(), nullptr, 0, 0, true);
+        LOG_INFO(Lib_Move, "White parts: material {} ({:#x})", material, mat);
+    }
+    const u64 comp = *reinterpret_cast<const u64*>(piece->actor + 0x158);
+    if (mat >= 0x1000000000ULL && comp >= 0x1000000000ULL && Readable(comp, 0x6a0)) {
+        const u64 mfn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x518);
+        if (InTitleCode(mfn)) {
+            reinterpret_cast<SetMatFn>(mfn)(comp, 0, mat);
+        }
+    }
+    // Where the part is now: the bone's place on the model, turned to lie along the barrel.
+    const Size& z = part->kind == 3 ? slide : handle;
+    const Core::Vr::Vec3 a = part->axis;
+    Core::Vr::Quat along{0.0f, -a.z, a.y, 1.0f + a.x}; // turns the box's X onto the barrel
+    if (along.w < 1e-4f) {
+        along = {0.0f, 0.0f, 1.0f, 0.0f};
+    }
+    along = Core::Vr::Normalize(along);
+    const Core::Vr::Vec3 local{part->local.x + a.x * z.fwd, part->local.y + a.y * z.fwd,
+                               part->local.z + a.z * z.fwd + z.up};
+    const WorldPlace w = ReadWorld(mesh);
+    const Core::Vr::Vec3 r =
+        Core::Vr::Rotate(w.rot, {local.x * w.size.x, local.y * w.size.y, local.z * w.size.z});
+    const Core::Vr::Quat q = Core::Vr::Multiply(w.rot, along);
+    alignas(16) float xf[12]{q.x,
+                             q.y,
+                             q.z,
+                             q.w,
+                             w.pos.x + r.x,
+                             w.pos.y + r.y,
+                             w.pos.z + r.z,
+                             0.0f,
+                             z.len / 100.0f * w.size.x,
+                             z.wide / 100.0f * w.size.y,
+                             z.tall / 100.0f * w.size.z,
+                             0.0f};
+    reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(piece->actor, xf, 0, 0, 0);
+    if (!piece->attached) {
+        // Fixed on the moving part's bone, keeping the place just set (as the grenade).
+        piece->attached =
+            reinterpret_cast<AttachFn>(0x801a105c0ULL)(piece->actor, mesh, 0x8058974c8ULL,
+                                                       part->bone) != 0;
+        reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(piece->actor, xf, 0, 0, 0);
+    }
+    piece->mesh = mesh;
+    show(piece->actor, true);
+    LOG_INFO(Lib_Move,
+             "White parts: on gun {:#x}, part {} ({:.1f} x {:.1f} x {:.1f} cm) at ({:.0f} {:.0f} "
+             "{:.0f}), fixed on its bone: {}",
+             gun, part->kind, z.len, z.wide, z.tall, xf[4], xf[5], xf[6],
+             piece->attached ? "yes" : "no");
 }
 static void TendLights(u64 pawn, u64 world) {
     static const bool on = [] {
@@ -3346,6 +3816,15 @@ static void MenuTick() {
     static u64 world = 0;
     static WorldPlace start{};
     static u32 misses = 0;
+    // SHADPS4_VR_XMAS=0: no Christmas corner, and no looking for the menu either (19 Dec: a
+    // crash at 0x801d2775e twice in the main menu while it looked).
+    static const bool xmas_on = [] {
+        const char* value = std::getenv("SHADPS4_VR_XMAS");
+        return value == nullptr || value[0] != '0';
+    }();
+    if (!xmas_on) {
+        return;
+    }
     if (++calls % 30 != 0) {
         if (world != 0) {
             TendXmas(world, start);
@@ -3575,7 +4054,26 @@ static void TendWeapon(u64 anim) {
             if (InTitleCode(wfn)) {
                 const u64 w = reinterpret_cast<GetWorldFn>(wfn)(p);
                 MapBrightness(w);
+                MapLights(w);
+                WhiteParts(w);
                 TendLights(p, w);
+                // 19 Dec (G wants lights placed at spots on Oil Rig): where the player's head is
+                // in the game, every 2 s, so a spot is taken from the log when they say "here".
+                {
+                    static auto last = std::chrono::steady_clock::now();
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now - last > std::chrono::seconds(2)) {
+                        last = now;
+                        if (const auto h = ToWorld(g_map.head)) {
+                            const auto f = ToWorld({g_map.head.x, g_map.head.y,
+                                                    g_map.head.z - 1.0f});
+                            LOG_INFO(Lib_Move, "Spot: head at ({:.0f} {:.0f} {:.0f}), facing "
+                                     "({:.2f} {:.2f})", h->x, h->y, h->z,
+                                     f ? (f->x - h->x) / 100.0f : 0.0f,
+                                     f ? (f->y - h->y) / 100.0f : 0.0f);
+                        }
+                    }
+                }
             }
         }
     }

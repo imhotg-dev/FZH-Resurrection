@@ -39,6 +39,7 @@
 #include "input/headset_bindings.h"
 #include "input/pad_gestures.h"
 #include "input/pad_source.h"
+#include "input/psvr_aim.h"
 #include "input/scripted_input.h"
 #include "input/stick_finger.h"
 #include "imgui/invite_xr_input.h"
@@ -1125,7 +1126,8 @@ struct OpenXrHost::Impl {
             return;
         }
         auto* const controller = (*Common::Singleton<Input::GameControllers>::Instance())[0];
-        const bool gamepad = controller->m_sdl_gamepad != nullptr;
+        // (A PS VR Aim, which SDL does not know as a gamepad, is one too.)
+        const bool gamepad = controller->m_sdl_gamepad != nullptr || Input::PsvrAimConnected();
         static const bool gamepad_layout = [] {
             const char* value = std::getenv("SHADPS4_XR_GAMEPAD_LAYOUT");
             return value && std::string_view{value} == "1";
@@ -1252,6 +1254,21 @@ struct OpenXrHost::Impl {
         if (!Input::FirstPadSource().Update(seconds, gamepad, used)) {
             ReleaseControllers("the gamepad on the PC was used");
             ApplyRumble(false);
+            // A PS VR Aim plays (19 Dec): the right controller strapped to it still says where
+            // it is, which is where the gun is (see sceVrTrackerGetResult).
+            if (Input::PsvrAimConnected() && grip_spaces[1] != XR_NULL_HANDLE) {
+                XrSpaceLocation right{XR_TYPE_SPACE_LOCATION};
+                if (XR_SUCCEEDED(xrLocateSpace(grip_spaces[1], local_space, time, &right)) &&
+                    (right.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT) != 0) {
+                    DeviceState main;
+                    main.pose.position = {right.pose.position.x, right.pose.position.y,
+                                          right.pose.position.z};
+                    const XrQuaternionf& r = right.pose.orientation;
+                    main.pose.orientation = Normalize(Quat{r.x, r.y, r.z, r.w});
+                    main.tracked = true;
+                    Runtime::Instance().UpdateMainHand(main);
+                }
+            }
             return;
         }
         // (The invitation prompt is answered with the inputs themselves, whatever they are

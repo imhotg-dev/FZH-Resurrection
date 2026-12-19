@@ -28,6 +28,7 @@
 #include "input/input_handler.h"
 #include "input/input_mouse.h"
 #include "input/pad_source.h"
+#include "input/psvr_aim.h"
 #include "core/vr/vr_runtime.h"
 #include "sdl_window.h"
 #include "video_core/renderdoc.h"
@@ -282,6 +283,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
 #ifndef ENABLE_BACHATA_RUNTIME
     controllers.TryOpenSDLControllers();
 #endif
+    Input::StartPsvrAim();
 
     if (EmulatorSettings.IsBackgroundControllerInput()) {
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");

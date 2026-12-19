@@ -584,6 +584,16 @@ impl Settings {
             }
             _ => {}
         }
+        if self.sharpness > 0.0 {
+            // The tonemapper's grain (noise against banding) is sharpened into a fuzz over
+            // plain surfaces, the sky most (19 Dec, G: "a little fuzz over it"): no grain then.
+            v.push("r.Tonemapper.GrainQuantization=0".into());
+            // The maps' own film grain, sharpened the same way (19 Dec, G: textures look "like a
+            // lace curtain"; a picture of the Warehouse showed fine noise over every surface,
+            // still there with the grain quantization off). Tonemapper quality 3 keeps contrast,
+            // vignette and tint, and drops the grain.
+            v.push("r.Tonemapper.Quality=3".into());
+        }
         v
     }
 

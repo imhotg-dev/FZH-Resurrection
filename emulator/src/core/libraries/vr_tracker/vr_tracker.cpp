@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -24,6 +27,7 @@
 #include "core/libraries/vr_tracker/vr_tracker_error.h"
 #include "core/memory.h"
 #include "core/vr/vr_runtime.h"
+#include "input/psvr_aim.h"
 #include "video_core/amdgpu/liverpool.h"
 
 namespace Libraries::VrTracker {
@@ -517,9 +521,92 @@ s32 PS4_SYSV_ABI sceVrTrackerGetResult(const OrbisVrTrackerGetResultParam* param
     }
 
     auto& runtime = Core::Vr::Runtime::Instance();
-    const Core::Vr::DeviceState state = is_hmd   ? runtime.GetHead()
-                                        : is_gun ? runtime.GetTrackedPad()
-                                                 : runtime.GetPad();
+    Core::Vr::DeviceState state = is_hmd   ? runtime.GetHead()
+                                  : is_gun ? runtime.GetTrackedPad()
+                                           : runtime.GetPad();
+    // A real PS VR Aim on the PC (19 Dec): nothing sees it, its motion sensors say how it is
+    // turned, and it is held at the fixed place before the player (as a gamepad would be).
+    if (is_gun && !state.tracked && Input::PsvrAimConnected()) {
+        state = runtime.GetPad();
+        // The title takes the position for the Aim's ball (what the camera saw), and turns the
+        // gun about it: with the hand held still it is the ball that has to swing. (19 Dec, G:
+        // "the ball at front is locked".) SHADPS4_AIM_BALL: the ball from the grip, in metres
+        // (right, up, towards the player).
+        static const Core::Vr::Vec3 ball = [] {
+            Core::Vr::Vec3 v{0.0f, 0.06f, -0.25f};
+            if (const char* value = std::getenv("SHADPS4_AIM_BALL")) {
+                std::sscanf(value, "%f %f %f", &v.x, &v.y, &v.z);
+            }
+            return v;
+        }();
+        // The right controller strapped to the Aim says where the hand is (while the headset
+        // sees it); the Aim's motion sensors still say how it is turned.
+        {
+            static u64 last_sequence = 0;
+            static u64 last_change = 0;
+            const u64 now_us = Libraries::Kernel::sceKernelGetProcessTime();
+            const Core::Vr::DeviceState strapped = runtime.GetMainHand();
+            if (strapped.tracked && strapped.sequence != last_sequence) {
+                last_sequence = strapped.sequence;
+                last_change = now_us;
+            }
+            static bool was_strapped = false;
+            const bool use = strapped.tracked && now_us - last_change < 300'000;
+            if (use != was_strapped) {
+                was_strapped = use;
+                Input::SetPsvrAimStrapped(use);
+                LOG_INFO(Lib_VrTracker, "PS VR Aim: the gun is placed by {}",
+                         use ? "the right controller strapped to it"
+                             : "nothing (held at the fixed place before the player)");
+            }
+            // How the controller sits on the Aim, taken when the PS button is tapped (the Aim's
+            // own sensors say then how the gun is held, its heading just set straight ahead).
+            // From then on the controller, which the headset sees, turns the gun: the Aim's
+            // sensors alone drift (19 Dec, G: "tilting to my left and to my right").
+            static Core::Vr::Quat mount{0.0f, 0.0f, 0.0f, 1.0f};
+            static bool mount_known = false;
+            if (use) {
+                if (Input::PsvrAimTakeRecenter() || !mount_known) {
+                    // The player holds it straight ahead and level when tapping PS: the gun
+                    // then points where the head faces (19 Dec, G: "aiming forward, the gun is
+                    // aiming to the right" when the Aim's own drifting sensors said where ahead
+                    // was).
+                    const Core::Vr::DeviceState head = runtime.GetHead();
+                    const Core::Vr::Vec3 f =
+                        Core::Vr::Rotate(head.pose.orientation, {0.0f, 0.0f, -1.0f});
+                    const float yaw = std::atan2(-f.x, -f.z);
+                    // Tilt (up/down, roll) from the Aim itself: its gravity sensor does not
+                    // drift, so the gun leans as the real one is held (G: "holding the Aim at
+                    // an angle, but the virtual gun is straight"); only its heading drifts,
+                    // and that comes from the head.
+                    const auto yaw_quat = [](float a) {
+                        return Core::Vr::Quat{0.0f, std::sin(a * 0.5f), 0.0f, std::cos(a * 0.5f)};
+                    };
+                    const Core::Vr::Vec3 pf =
+                        Core::Vr::Rotate(state.pose.orientation, {0.0f, 0.0f, -1.0f});
+                    const float pad_yaw = std::atan2(-pf.x, -pf.z);
+                    const Core::Vr::Quat tilt = Core::Vr::Normalize(
+                        Core::Vr::Multiply(yaw_quat(-pad_yaw), state.pose.orientation));
+                    const Core::Vr::Quat ahead =
+                        Core::Vr::Normalize(Core::Vr::Multiply(yaw_quat(yaw), tilt));
+                    mount = Core::Vr::Normalize(Core::Vr::Multiply(
+                        Core::Vr::Conjugate(strapped.pose.orientation), ahead));
+                    LOG_INFO(Lib_VrTracker, "PS VR Aim: {} how the strapped controller sits on it",
+                             mount_known ? "took again" : "took");
+                    mount_known = true;
+                }
+                state.pose.orientation =
+                    Core::Vr::Normalize(Core::Vr::Multiply(strapped.pose.orientation, mount));
+                // (Strapped at the front, the controller is about where the ball is.)
+                state.pose.position = strapped.pose.position;
+            } else {
+                const Core::Vr::Vec3 out = Core::Vr::Rotate(state.pose.orientation, ball);
+                state.pose.position = {state.pose.position.x + out.x,
+                                       state.pose.position.y + out.y,
+                                       state.pose.position.z + out.z};
+            }
+        }
+    }
     if (is_gun && !state.tracked) {
         result->status = OrbisVrTrackerStatus::ORBIS_VR_TRACKER_STATUS_NOT_TRACKING;
         return ORBIS_OK;
