@@ -14,6 +14,7 @@
 #include "core/vr/stereo_layout.h"
 #ifdef ENABLE_OPENXR_HOST
 #include "core/vr/openxr_host.h"
+#include "core/vr/picture_probe.h"
 #endif
 #include "imgui/notifications_layer.h"
 #include "imgui/renderer/imgui_core.h"
@@ -469,6 +470,103 @@ static bool WritePng(const std::filesystem::path& path, const std::span<const u8
     return true;
 }
 
+/// The folder of the user directory DumpGpuImages writes to.
+static std::string g_dump_folder = "rt_dump";
+
+/// SHADPS4_FRAME_STATS without a headset of the machine's own: the PictureProbe points of the
+/// title's eye picture, read back once the GPU is through the frame.
+static void ProbeEyePicture(const Instance& instance, Scheduler& scheduler, VideoCore::Image& image,
+                            vk::CommandBuffer cmdbuf) {
+    namespace Probe = Core::Vr::PictureProbe;
+    static constexpr u32 Slots = 32;
+    static struct {
+        VkBuffer buffer{};
+        VmaAllocation allocation{};
+        const u8* mapped{};
+        bool failed{};
+        std::array<u64, Slots> tick{};
+        std::array<Probe::Clock::time_point, Slots> at{};
+        std::array<bool, Slots> pending{};
+        u32 next{};
+        u32 oldest{};
+        Probe::Series series{"Title"};
+    } probe;
+    if (probe.failed) {
+        return;
+    }
+    if (probe.mapped == nullptr) {
+        const VkBufferCreateInfo buffer_ci{
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .size = Probe::Stride * Slots,
+            .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        };
+        const VmaAllocationCreateInfo alloc_ci{
+            .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT |
+                     VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
+            .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+        };
+        VmaAllocationInfo info{};
+        if (vmaCreateBuffer(instance.GetAllocator(), &buffer_ci, &alloc_ci, &probe.buffer,
+                            &probe.allocation, &info) != VK_SUCCESS ||
+            info.pMappedData == nullptr) {
+            probe.failed = true;
+            return;
+        }
+        probe.mapped = static_cast<const u8*>(info.pMappedData);
+    }
+    const s64 pull_ns = Core::Vr::OpenXrHost::LastTriggerPull();
+    const Probe::Clock::time_point pull =
+        pull_ns == 0 ? Probe::Clock::time_point{}
+                     : Probe::Clock::time_point{std::chrono::duration_cast<Probe::Clock::duration>(
+                           std::chrono::nanoseconds{pull_ns})};
+    const auto mark = std::max(pull, Probe::EventTime());
+    // Every picture is looked at: with all the slots taken, the oldest one is waited for.
+    if (probe.pending[probe.next]) {
+        scheduler.Wait(probe.tick[probe.oldest]);
+    }
+    while (probe.pending[probe.oldest] && scheduler.IsFree(probe.tick[probe.oldest])) {
+        vmaInvalidateAllocation(instance.GetAllocator(), probe.allocation,
+                                probe.oldest * Probe::Stride, Probe::Stride);
+        probe.series.Note(probe.mapped + probe.oldest * Probe::Stride, probe.at[probe.oldest],
+                          mark, true);
+        probe.pending[probe.oldest] = false;
+        probe.oldest = (probe.oldest + 1) % Slots;
+    }
+    if (probe.pending[probe.next]) {
+        return;
+    }
+    const u32 width = image.info.size.width;
+    const u32 height = image.info.size.height;
+    std::array<vk::BufferImageCopy, Probe::Points> points;
+    for (u32 i = 0; i < Probe::Points; ++i) {
+        const auto [x, y] = Probe::Point(i, width, height);
+        points[i] = vk::BufferImageCopy{
+            .bufferOffset = probe.next * Probe::Stride + i * 4,
+            .imageSubresource{.aspectMask = vk::ImageAspectFlagBits::eColor, .layerCount = 1},
+            .imageOffset = {x, y, 0},
+            .imageExtent = {1, 1, 1},
+        };
+    }
+    image.Transit(vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead, {},
+                  cmdbuf);
+    cmdbuf.copyImageToBuffer(image.GetImage(), vk::ImageLayout::eTransferSrcOptimal,
+                             vk::Buffer{probe.buffer}, points);
+    const vk::MemoryBarrier2 to_host{
+        .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+        .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+        .dstAccessMask = vk::AccessFlagBits2::eHostRead,
+    };
+    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+        .memoryBarrierCount = 1,
+        .pMemoryBarriers = &to_host,
+    });
+    probe.tick[probe.next] = scheduler.CurrentTick();
+    probe.at[probe.next] = Probe::Clock::now();
+    probe.pending[probe.next] = true;
+    probe.next = (probe.next + 1) % Slots;
+}
+
 static void SavePendingScreenshots(const std::vector<ScreenshotReadback>& readbacks) {
     for (const auto& readback : readbacks) {
         if (readback.paths.empty()) {
@@ -891,6 +989,29 @@ HmdFrames Presenter::PrepareHmdFrame(std::span<const AmdGpu::Image, 2> eye_textu
     for (u32 eye = 0; eye < 2; ++eye) {
         descs[eye] = VideoCore::TextureCache::ImageDesc{eye_textures[eye], Shader::ImageResource{}};
         image_ids[eye] = texture_cache.FindImage(descs[eye]);
+        if (Core::Vr::PictureProbe::Enabled()) {
+            // What the eye's picture was found as, while the pictures around the first decal
+            // are watched: another image than the last, or one about to be uploaded from memory.
+            static VideoCore::ImageId last_eye{};
+            const auto& image = texture_cache.GetImage(image_ids[eye]);
+            const s64 event = Core::Vr::PictureProbe::g_event_ns.load();
+            const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch())
+                                .count();
+            if (eye == 0 && event != 0 && now - event < 2'000'000'000 &&
+                (image_ids[eye] != last_eye ||
+                 True(image.flags & VideoCore::ImageFlagBits::Dirty))) {
+                LOG_INFO(Render_Vulkan,
+                         "Eye picture {:.0f} ms after the first decal: image {} at {:#x}, flags "
+                         "{:#x}{}",
+                         static_cast<double>(now - event) / 1e6, image_ids[eye].index,
+                         image.info.guest_address, static_cast<u32>(image.flags),
+                         image_ids[eye] != last_eye ? ", another image than the last" : "");
+            }
+            if (eye == 0) {
+                last_eye = image_ids[eye];
+            }
+        }
         texture_cache.UpdateImage(image_ids[eye]);
     }
     // The overlay, one picture an eye drawn with the eye's projection (Firewall Zero Hour's
@@ -957,6 +1078,24 @@ HmdFrames Presenter::PrepareHmdFrame(std::span<const AmdGpu::Image, 2> eye_textu
     const float desktop_aspect = Core::Vr::DesktopViewAspect(
         desktop_view, fov, static_cast<float>(eye_width) / eye_height);
     Frame* const local = exported ? nullptr : vr_exporter->AcquireLocal(eye_width * 2, eye_height);
+    // SHADPS4_DUMP_AFTER_DECAL=<n>: the render targets of each of the n frames from the session's
+    // first decal on (rt_dump_<k>), to see what such frames hold.
+    static const s32 dump_after_decal = [] {
+        const char* value = std::getenv("SHADPS4_DUMP_AFTER_DECAL");
+        return value != nullptr ? std::atoi(value) : 0;
+    }();
+    if (dump_after_decal > 0 && Core::Vr::PictureProbe::g_event_ns.load() != 0) {
+        static s32 frames_since = 0;
+        if (frames_since < dump_after_decal) {
+            g_dump_folder = fmt::format("rt_dump_{}", frames_since++);
+            DumpGpuImages();
+        }
+    }
+    if (!exported && local == nullptr && Core::Vr::PictureProbe::Enabled()) {
+        draw_scheduler.EndRendering();
+        ProbeEyePicture(instance, draw_scheduler, texture_cache.GetImage(image_ids[0]),
+                        draw_scheduler.CommandBuffer());
+    }
     if (!exported) {
         expected_ratio = crop ? std::nullopt : std::optional{desktop_aspect};
         static const double window_fps = [] {
@@ -1177,7 +1316,7 @@ void Presenter::DumpGpuImages() {
         const int width = value != nullptr ? std::atoi(value) : 0;
         return width >= 64 ? static_cast<u32>(width) : 640u;
     }();
-    const auto dump_dir = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "rt_dump";
+    const auto dump_dir = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / g_dump_folder;
     std::error_code ec;
     std::filesystem::remove_all(dump_dir, ec);
     std::filesystem::create_directories(dump_dir, ec);

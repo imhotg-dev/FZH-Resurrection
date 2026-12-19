@@ -242,6 +242,10 @@ public:
         return profile;
     }
 
+    /// The engine's pass and vertex factory a program was compiled for, as "BasePassVS / Local",
+    /// from the title's shader maps; empty when not known.
+    std::string PassOf(u64 hash) const;
+
 private:
     bool RefreshGraphicsKey();
     bool RefreshGraphicsStages();
@@ -291,9 +295,6 @@ private:
     /// in dirs, separated by ';'): each of their permutations is or is not among the program's
     /// predicted ones, and differs from the nearest in some fields (SHADPS4_SCORE_PREBUILT).
     void ScorePrebuild(std::string_view dirs);
-    /// The engine's pass and vertex factory a program was compiled for, as "BasePassVS / Local",
-    /// from the title's shader maps; empty when not known.
-    std::string PassOf(u64 hash) const;
 
     /// A permutation of a stored program (in the prebuilt store or the player's cache) whose
     /// specialization is the draw's own, added to the program, which has those of its info:

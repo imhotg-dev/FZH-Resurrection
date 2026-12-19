@@ -8,6 +8,8 @@
 #include "common/path_util.h"
 #include "core/emulator_settings.h"
 #include "core/memory.h"
+#include "core/vr/openxr_host.h"
+#include "core/vr/picture_probe.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "common/alignment.h"
@@ -22,6 +24,7 @@
 #include <bit>
 #include <set>
 #include <fstream>
+#include <unordered_set>
 
 #include <vk_mem_alloc.h>
 #include "video_core/texture_cache/image_view.h"
@@ -72,6 +75,25 @@ static bool TraceDraw() {
         return false;
     }
     return g_draw_trace_budget.fetch_sub(1) > 0;
+}
+
+/// The latest of the last trigger pull and the session's first decal, in steady-clock ns.
+static s64 LastMark() {
+    return std::max(Core::Vr::OpenXrHost::LastTriggerPull(),
+                    Core::Vr::PictureProbe::g_event_ns.load(std::memory_order_relaxed));
+}
+
+/// Milliseconds since the last mark (LastMark), if it is less than 1.5 s ago.
+static std::optional<double> SinceTriggerPull() {
+    const s64 pull = LastMark();
+    if (pull == 0) {
+        return std::nullopt;
+    }
+    const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+    const double after = static_cast<double>(now - pull) / 1e6;
+    return after <= 1500.0 ? std::optional{after} : std::nullopt;
 }
 
 void Rasterizer::CpSync() {
@@ -859,6 +881,14 @@ bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
     // says nothing; it is made to say what is known before the shader reads it: all its tiles
     // cleared while a clear is pending, else all of them written (expanded), so that a title
     // that decodes it (UE4's RT write mask) reads the target itself, which is kept right.
+    // SHADPS4_DBG_SKIP_CS=<hash>: the dispatches of that compute shader are left out.
+    static const u64 skip_cs = [] {
+        const char* value = std::getenv("SHADPS4_DBG_SKIP_CS");
+        return value != nullptr ? std::strtoull(value, nullptr, 16) : 0ull;
+    }();
+    if (skip_cs != 0 && info.pgm_hash == skip_cs) {
+        return true;
+    }
     bool reads_meta = false;
     for (const auto& desc : info.buffers) {
         const auto sharp = desc.GetSharp(info);
@@ -867,11 +897,23 @@ bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
             continue;
         }
         reads_meta = true;
+        if (FrameStats::Enabled()) {
+            if (const auto after = SinceTriggerPull()) {
+                LOG_INFO(Render_Vulkan,
+                         "Metadata read {:.0f} ms after the trigger: shader {:#x} reads {:#x} "
+                         "({}), which the emulator does not keep up to date",
+                         *after, info.pgm_hash, address,
+                         texture_cache.IsMetaCleared(address, 0) ? "tracked as cleared"
+                                                                 : "tracked as drawn");
+            }
+        }
         const u32 size = static_cast<u32>(sharp.GetSize()) & ~3u;
         if (texture_cache.IsCmask(address) && size != 0) {
             // (A fill of metadata reads as a clear to the cache: what it knew is kept.)
             const u32 clear_mask = texture_cache.MetaClearMask(address);
-            const u32 value = (clear_mask & 1u) != 0 ? 0u : ~0u;
+            static const char* forced = std::getenv("SHADPS4_DBG_CMASK_FILL");
+            const u32 value = forced != nullptr ? (forced[0] == '0' ? 0u : ~0u)
+                                                : ((clear_mask & 1u) != 0 ? 0u : ~0u);
             buffer_cache.FillBuffer(address, size, value, false);
             texture_cache.SetMetaClearMask(address, clear_mask);
         }
@@ -891,6 +933,14 @@ bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
             if (!desc.IsSpecial() && desc.is_written && texture_cache.ClearMeta(address)) {
                 // Assume all slices were updates
                 LOG_TRACE(Render_Vulkan, "Metadata update skipped");
+                if (FrameStats::Enabled()) {
+                    if (const auto after = SinceTriggerPull()) {
+                        LOG_INFO(Render_Vulkan,
+                                 "Metadata clear {:.0f} ms after the trigger: shader {:#x} on "
+                                 "{:#x} left out, the surface noted as cleared",
+                                 *after, info.pgm_hash, address);
+                    }
+                }
                 return true;
             }
         }
@@ -1244,6 +1294,166 @@ void Rasterizer::RetireIsolatedReadConstSnapshots() {
     isolated_readconst_buffers.clear();
 }
 
+/// SHADPS4_FRAME_STATS: the shaders and textures drawn with for the first time in the session
+/// within 1.5 s of a headset controller's trigger pull, with what they are drawn to.
+template <typename Bindings>
+static void NoteFirstUses(const Shader::Info& stage, const Bindings& bindings,
+                          VideoCore::TextureCache& texture_cache,
+                          const PipelineCache& pipeline_cache, const AmdGpu::Regs& regs) {
+    static std::unordered_set<u64> seen_programs;
+    static std::unordered_set<VAddr> seen_textures;
+    static s64 noted_pull = 0;
+    static u32 lines = 0;
+    static std::mutex mutex;
+    std::scoped_lock lock{mutex};
+    // A program with other textures read as integers is a permutation of its own.
+    u64 integer_mask = 0;
+    for (size_t i = 0; i < stage.images.size() && i < 64; ++i) {
+        if (AmdGpu::IsInteger(stage.images[i].GetSharp(stage).GetNumberFmt())) {
+            integer_mask |= u64{1} << i;
+        }
+    }
+    const bool program_new =
+        seen_programs.insert(stage.pgm_hash ^ (integer_mask * 0x9E3779B97F4A7C15ULL)).second;
+    // SHADPS4_DBG_STALL_AT_MASK_MS: the command processor waits that long at the first pixel
+    // shader reading a texture as integers after the first decal, as it does when that
+    // shader's permutation is translated there.
+    static const int mask_stall_ms = [] {
+        const char* value = std::getenv("SHADPS4_DBG_STALL_AT_MASK_MS");
+        return value != nullptr ? std::atoi(value) : 0;
+    }();
+    static bool mask_stalled = false;
+    if (mask_stall_ms > 0 && !mask_stalled && integer_mask != 0 &&
+        stage.stage == Shader::Stage::Fragment &&
+        Core::Vr::PictureProbe::g_event_ns.load() != 0) {
+        mask_stalled = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds{mask_stall_ms});
+    }
+    if (program_new) {
+        // The first decal of the session: what the picture series are kept around.
+        const std::string pass = pipeline_cache.PassOf(stage.pgm_hash);
+        if (pass.find("FRTWriteMaskDecodeCS") != std::string::npos ||
+            pass.find("DeferredDecal") != std::string::npos) {
+            const bool first = Core::Vr::PictureProbe::g_event_ns.load() == 0;
+            Core::Vr::PictureProbe::MarkEvent();
+            // SHADPS4_DBG_STALL_AT_DECAL_MS: the command processor waits that long at the first
+            // decal, as it does when its shaders are translated there.
+            static const int stall_ms = [] {
+                const char* value = std::getenv("SHADPS4_DBG_STALL_AT_DECAL_MS");
+                return value != nullptr ? std::atoi(value) : 0;
+            }();
+            if (first && stall_ms > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds{stall_ms});
+            }
+        }
+    }
+    boost::container::small_vector<bool, Shader::NUM_IMAGES> texture_new;
+    bool any_texture_new = false;
+    static std::unordered_set<u64> seen_pairs;
+    for (const auto& [image_id, desc] : bindings) {
+        bool fresh = false;
+        if (image_id) {
+            const VAddr address = texture_cache.GetImage(image_id).info.guest_address;
+            fresh = seen_textures.insert(address).second;
+            // The same memory found as another image than before: logged like a new texture.
+            fresh |= seen_pairs.insert(address ^ (u64{image_id.index} << 44)).second &&
+                     !seen_pairs.empty() && LastMark() != 0;
+        }
+        texture_new.push_back(fresh);
+        any_texture_new |= fresh;
+    }
+    if (!program_new && !any_texture_new) {
+        return;
+    }
+    const s64 pull = LastMark();
+    if (pull == 0) {
+        return;
+    }
+    const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+    const double after = static_cast<double>(now - pull) / 1e6;
+    if (after > 1500.0) {
+        return;
+    }
+    if (pull != noted_pull) {
+        noted_pull = pull;
+        lines = 0;
+    }
+    if (++lines > 80) {
+        return;
+    }
+    std::string textures;
+    size_t index = 0;
+    for (const auto& image_desc : stage.images) {
+        const auto tsharp = image_desc.GetSharp(stage);
+        fmt::format_to(std::back_inserter(textures), "{} [{}] fmt {}/{} {}x{} at {:#x}",
+                       textures.empty() ? "" : ";", index,
+                       static_cast<u32>(tsharp.GetDataFmt()),
+                       static_cast<u32>(tsharp.GetNumberFmt()), tsharp.width + 1,
+                       tsharp.height + 1, tsharp.Address());
+        if (index < bindings.size() && bindings[index].first) {
+            const auto& image = texture_cache.GetImage(bindings[index].first);
+            fmt::format_to(std::back_inserter(textures),
+                           " -> {}image {} {} {}x{} at {:#x} levels {} flags {:#x}{}",
+                           texture_new[index] ? "new " : "", bindings[index].first.index,
+                           vk::to_string(image.info.pixel_format),
+                           image.info.size.width, image.info.size.height, image.info.guest_address,
+                           image.info.resources.levels, static_cast<u32>(image.flags),
+                           image_desc.is_written ? " written" : "");
+        } else {
+            textures += " -> nothing";
+        }
+        index += image_desc.NumBindings(stage);
+    }
+    LOG_INFO(Render_Vulkan,
+             "First use {:.0f} ms after the trigger: {}shader {:#x} [{}] (stage {}), integer "
+             "textures {:#x}, {} indices, color {:#x} mask {:#x} blend {}, depth {:#x}; "
+             "textures:{}",
+             after, program_new ? "new " : "", stage.pgm_hash, pipeline_cache.PassOf(stage.pgm_hash),
+             static_cast<u32>(stage.stage), integer_mask, regs.num_indices,
+             regs.color_buffers[0].Address(),
+             regs.color_target_mask.raw, static_cast<u32>(regs.blend_control[0].enable),
+             regs.depth_buffer.DepthAddress(), textures.empty() ? " none" : textures);
+}
+
+/// SHADPS4_FRAME_STATS: a pass into a target the title fast-clears (it has a CMASK), the first
+/// time each target is drawn to and every time within 1.5 s of a trigger pull: whether the
+/// emulator knew of a clear to apply, and whether the image had been drawn to before.
+static void NoteFastClearTarget(const VideoCore::Image& image, u32 image_index,
+                                const AmdGpu::ColorBuffer& col_buf, u32 cb, bool is_clear,
+                                bool meta_known) {
+    static std::unordered_set<VAddr> seen;
+    static s64 noted_pull = 0;
+    static u32 lines = 0;
+    const bool first = seen.insert(col_buf.Address()).second;
+    const auto after = SinceTriggerPull();
+    if (!first && !after) {
+        return;
+    }
+    if (after) {
+        const s64 pull = LastMark();
+        if (pull != noted_pull) {
+            noted_pull = pull;
+            lines = 0;
+        }
+        if (!first && ++lines > 60) {
+            return;
+        }
+    }
+    LOG_INFO(Render_Vulkan,
+             "Fast-clear target{} {:.0f} ms after the trigger (-1: not near one): cb{} {:#x} {} "
+             "{}x{}, CMASK {:#x} {}, {} (clear words {:#010x} {:#010x}); drawn to before: {}; "
+             "image {}",
+             first ? " first drawn" : "", after.value_or(-1.0), cb, col_buf.Address(),
+             vk::to_string(image.info.pixel_format), image.info.size.width,
+             image.info.size.height, col_buf.CmaskAddress(),
+             meta_known ? "tracked" : "not tracked",
+             is_clear ? "cleared to the clear colour" : "no clear pending (contents kept)",
+             col_buf.clear_word0, col_buf.clear_word1,
+             True(image.flags & VideoCore::ImageFlagBits::GpuModified), image_index);
+}
+
 void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindings& binding) {
     image_bindings.clear();
     const u32 first_image_idx = image_infos.size();
@@ -1376,6 +1586,10 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
         }
 
         image_descriptor_array_sizes.push_back(num_bindings);
+    }
+
+    if (FrameStats::Enabled()) {
+        NoteFirstUses(stage, image_bindings, texture_cache, pipeline_cache, liverpool->regs);
     }
 
     // While draws are traced: what each shader samples, once a shader, and what the texture
@@ -1676,6 +1890,10 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         attachment.image_layout = image->backing->state.layout;
         attachment.clear_value = clear_value.color.uint32;
         attachment.is_clear = is_clear;
+        if (col_buf.info.fast_clear && FrameStats::Enabled()) {
+            NoteFastClearTarget(*image, image_id.index, col_buf, cb, is_clear,
+                                texture_cache.IsMeta(col_buf.CmaskAddress()));
+        }
 
         image->usage.render_target = 1u;
     }
@@ -1871,6 +2089,17 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
     if (TraceDraw()) {
         LOG_INFO(Render_Vulkan, "TRACE dma-fill dst={:#x} bytes={:#x} value={:#x} gds={} is_meta={}",
                  address, num_bytes, value, is_gds, texture_cache.IsMeta(address));
+    }
+    if (!is_gds && FrameStats::Enabled() && texture_cache.IsMeta(address)) {
+        static std::unordered_set<VAddr> seen;
+        const auto after = SinceTriggerPull();
+        if (seen.insert(address).second || after) {
+            LOG_INFO(Render_Vulkan,
+                     "Metadata fill {:.0f} ms after the trigger (-1: not near one): {:#x}, {:#x} "
+                     "bytes of {:#x}, {}",
+                     after.value_or(-1.0), address, num_bytes, value,
+                     texture_cache.IsHtile(address) ? "HTILE" : "CMASK, written to memory only");
+        }
     }
     if (!is_gds && value != 0 && TryHtileClear(address, std::span{&value, 1})) {
         return;

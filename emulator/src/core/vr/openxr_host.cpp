@@ -49,12 +49,15 @@
 #include <openxr/openxr_platform.h>
 
 #include "core/vr/openxr_view.h"
+#include "core/vr/picture_probe.h"
 
 namespace Core::Vr {
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+std::atomic<s64> g_last_trigger_pull{0};
 
 /// Images the title's frames are drawn into on their way to the headset: one being drawn, one
 /// waiting to be shown, one being copied, and one to spare.
@@ -401,6 +404,18 @@ struct OpenXrHost::Impl {
     std::array<vk::Fence, NumCommandBuffers> fences;
     u32 next_command_buffer{};
 
+    // SHADPS4_FRAME_STATS: a grid of points of every picture handed to the headset, read back
+    // once its copy is done (PictureProbe).
+    static constexpr u32 ProbePoints = PictureProbe::Points;
+    static constexpr vk::DeviceSize ProbeStride = PictureProbe::Stride;
+    bool probe_failed{};
+    vk::Buffer probe_buffer;
+    vk::DeviceMemory probe_memory;
+    const u8* probe_mapped{};
+    std::array<bool, NumCommandBuffers> probe_pending{};
+    std::array<Clock::time_point, NumCommandBuffers> probe_time{};
+    Clock::time_point last_trigger;
+    PictureProbe::Series probe_series{"Headset"};
     // The title's frames on their way here.
     std::mutex slot_mutex;
     LateFrameSignal delivered_cv;
@@ -1432,6 +1447,14 @@ struct OpenXrHost::Impl {
             const u32 now = static_cast<u32>(buttons);
             const u32 fresh = now & ~logged_buttons;
             logged_buttons = now;
+            if ((fresh & static_cast<u32>(Buttons::R2)) != 0) {
+                last_trigger = Clock::now();
+                g_last_trigger_pull.store(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count(),
+                    std::memory_order_relaxed);
+            }
             for (const auto& [button, name] : Names) {
                 if ((fresh & static_cast<u32>(button)) != 0) {
                     LOG_INFO(Core_Vr, "VR input: {}", name);
@@ -2435,6 +2458,77 @@ struct OpenXrHost::Impl {
         return true;
     }
 
+    bool EnsureProbe() {
+        if (!PictureProbe::Enabled() || probe_failed) {
+            return false;
+        }
+        if (probe_mapped != nullptr) {
+            return true;
+        }
+        probe_failed = true;
+        const vk::Device device = graphics.device;
+        const auto [buffer_result, buffer] = device.createBuffer(vk::BufferCreateInfo{
+            .size = ProbeStride * NumCommandBuffers,
+            .usage = vk::BufferUsageFlagBits::eTransferDst,
+            .sharingMode = vk::SharingMode::eExclusive,
+        });
+        if (buffer_result != vk::Result::eSuccess) {
+            return false;
+        }
+        const vk::MemoryRequirements needs = device.getBufferMemoryRequirements(buffer);
+        const vk::PhysicalDeviceMemoryProperties props = graphics.physical_device.getMemoryProperties();
+        constexpr auto Wanted =
+            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+        u32 type = props.memoryTypeCount;
+        for (u32 i = 0; i < props.memoryTypeCount; ++i) {
+            if ((needs.memoryTypeBits & (1u << i)) != 0 &&
+                (props.memoryTypes[i].propertyFlags & Wanted) == Wanted) {
+                type = i;
+                break;
+            }
+        }
+        if (type == props.memoryTypeCount) {
+            device.destroyBuffer(buffer);
+            return false;
+        }
+        const auto [memory_result, memory] = device.allocateMemory(vk::MemoryAllocateInfo{
+            .allocationSize = needs.size,
+            .memoryTypeIndex = type,
+        });
+        if (memory_result != vk::Result::eSuccess) {
+            device.destroyBuffer(buffer);
+            return false;
+        }
+        if (device.bindBufferMemory(buffer, memory, 0) != vk::Result::eSuccess) {
+            device.destroyBuffer(buffer);
+            device.freeMemory(memory);
+            return false;
+        }
+        const auto [map_result, pointer] = device.mapMemory(memory, 0, VK_WHOLE_SIZE);
+        if (map_result != vk::Result::eSuccess) {
+            device.destroyBuffer(buffer);
+            device.freeMemory(memory);
+            return false;
+        }
+        probe_buffer = buffer;
+        probe_memory = memory;
+        probe_mapped = static_cast<const u8*>(pointer);
+        probe_failed = false;
+        return true;
+    }
+
+    /// Looks at the points of the picture the copy in command buffer `buffer` read, once that
+    /// copy is done.
+    void ReadProbe(u32 buffer) {
+        if (!probe_pending[buffer]) {
+            return;
+        }
+        probe_pending[buffer] = false;
+        const auto event = PictureProbe::EventTime();
+        probe_series.Note(probe_mapped + buffer * ProbeStride, probe_time[buffer],
+                          std::max(last_trigger, event), was_focused);
+    }
+
     /// Copies the frame in slot `index` into the image the compositor shows next. `blank` says
     /// that there was nothing to copy.
     bool CopyFrame(u32 index, bool& blank) {
@@ -2487,6 +2581,7 @@ struct OpenXrHost::Impl {
         next_command_buffer = (next_command_buffer + 1) % NumCommandBuffers;
         (void)device.waitForFences(fences[buffer], true, 1'000'000'000);
         (void)device.resetFences(fences[buffer]);
+        ReadProbe(buffer);
         const vk::CommandBuffer cmdbuf = command_buffers[buffer];
         (void)cmdbuf.reset();
         (void)cmdbuf.begin(vk::CommandBufferBeginInfo{
@@ -2560,6 +2655,31 @@ struct OpenXrHost::Impl {
                 },
                 vk::Filter::eLinear);
         }
+        const bool probed = EnsureProbe();
+        if (probed) {
+            std::array<vk::BufferImageCopy, ProbePoints> points;
+            for (u32 i = 0; i < ProbePoints; ++i) {
+                const auto [x, y] = PictureProbe::Point(i, width, height);
+                points[i] = vk::BufferImageCopy{
+                    .bufferOffset = buffer * ProbeStride + i * 4,
+                    .imageSubresource = ColorLayer,
+                    .imageOffset = {x, y, 0},
+                    .imageExtent = {1, 1, 1},
+                };
+            }
+            cmdbuf.copyImageToBuffer(source, vk::ImageLayout::eTransferSrcOptimal, probe_buffer,
+                                     points);
+            const vk::MemoryBarrier2 to_host{
+                .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                .dstAccessMask = vk::AccessFlagBits2::eHostRead,
+            };
+            cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+                .memoryBarrierCount = 1,
+                .pMemoryBarriers = &to_host,
+            });
+        }
         const std::array after{
             vk::ImageMemoryBarrier2{
                 .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
@@ -2619,6 +2739,10 @@ struct OpenXrHost::Impl {
         }
         if (XR_FAILED(result)) {
             NoteFrameFailure("xrReleaseSwapchainImage", result);
+        }
+        if (submitted && probed) {
+            probe_pending[buffer] = true;
+            probe_time[buffer] = Clock::now();
         }
         if (submitted && graphics.queue_index != 0) {
             // RunSession returns the source slot to the renderer immediately afterwards.
@@ -3146,6 +3270,10 @@ void OpenXrHost::DropFrame(u32 index) {
 
 bool OpenXrHost::IsShowing() const {
     return impl->showing.load(std::memory_order_relaxed);
+}
+
+s64 OpenXrHost::LastTriggerPull() {
+    return g_last_trigger_pull.load(std::memory_order_relaxed);
 }
 
 std::string OpenXrHost::AudioOutputName() const {

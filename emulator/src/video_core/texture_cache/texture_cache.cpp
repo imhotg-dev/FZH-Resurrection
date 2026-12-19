@@ -21,6 +21,7 @@
 #include "common/path_util.h"
 #include "core/emulator_settings.h"
 #include "core/memory.h"
+#include "core/vr/picture_probe.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -1088,9 +1089,27 @@ void TextureCache::StashTwin(std::vector<ImageId>& twins, ImageId old_image_id,
     }
 }
 
+/// SHADPS4_FRAME_STATS: whether it is less than 300 ms after the session's first decal.
+static bool NearFirstDecal() {
+    const s64 event = Core::Vr::PictureProbe::g_event_ns.load(std::memory_order_relaxed);
+    if (event == 0) {
+        return false;
+    }
+    const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+    return now - event < 300'000'000;
+}
+
 void TextureCache::NoteFreedImage(ImageId image_id, u32 line) {
     static u64 frees = 0;
     const auto& info = slot_images[image_id].info;
+    if (Vulkan::FrameStats::Enabled() && NearFirstDecal()) {
+        LOG_INFO(Render_Vulkan, "Near the first decal: image freed {:#x} {}x{} {} flags {:#x} by line {}",
+                 info.guest_address, info.size.width, info.size.height,
+                 vk::to_string(info.pixel_format), static_cast<u32>(slot_images[image_id].flags),
+                 line);
+    }
     if (info.size.width * info.size.height >= 1'000'000 && ++frees % 50 == 1 &&
         Vulkan::FrameStats::Enabled()) {
         LOG_INFO(Render_Vulkan, "large image freed #{}: {:#x} {}x{} {} by line {}", frees,
@@ -1260,6 +1279,14 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt, BoundTexture* r
                      "large image #{}: {:#x} {}x{} {} made for binding {}, {} images in its "
                      "range",
                      creations, info.guest_address, info.size.width, info.size.height,
+                     vk::to_string(info.pixel_format), static_cast<u32>(desc.type),
+                     image_ids.size());
+        }
+        if (Vulkan::FrameStats::Enabled() && NearFirstDecal()) {
+            LOG_INFO(Render_Vulkan,
+                     "Near the first decal: image made {:#x} {}x{} {} for binding {}, {} images "
+                     "in its range",
+                     info.guest_address, info.size.width, info.size.height,
                      vk::to_string(info.pixel_format), static_cast<u32>(desc.type),
                      image_ids.size());
         }

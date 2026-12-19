@@ -21,6 +21,7 @@
 #include "common/thread.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
+#include "core/vr/picture_probe.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/backend/spirv/fma_split_diag.h"
 #include "shader_recompiler/info.h"
@@ -1799,11 +1800,45 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
     const bool reuse =
         !is_tessellation(l_stage) && !is_tessellation(info.l_stage) && DrawReuseEnabled();
     auto& last_use = program->last_use;
+    // SHADPS4_FRAME_STATS: for the pixel shaders of the 300 ms after the session's first decal,
+    // which permutation a draw is given and how its specialization differs from the draw's.
+    const auto note_choice = [&](std::string_view path, size_t idx) {
+        const s64 event = Core::Vr::PictureProbe::g_event_ns.load(std::memory_order_relaxed);
+        if (event == 0 || stage != Stage::Fragment || !Vulkan::FrameStats::Enabled()) {
+            return;
+        }
+        const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count();
+        if (now - event > 300'000'000) {
+            return;
+        }
+        static u32 lines = 0;
+        if (++lines > 400) {
+            return;
+        }
+        const Shader::StageSpecialization drawn(info, built_runtime_info, profile, binding);
+        boost::container::small_vector<std::string_view, 8> fields;
+        if (idx < program->modules.size() && program->modules[idx].spec.Valid()) {
+            SpecializationDifferences(program->modules[idx].spec, drawn, fields);
+        }
+        std::string text;
+        for (const auto f : fields) {
+            fmt::format_to(std::back_inserter(text), " {}", f);
+        }
+        LOG_INFO(Render_Vulkan,
+                 "First decal: ps {:#x} [{}] given permutation {} of {} by {}{}; differing from the "
+                 "draw in:{}",
+                 info.pgm_hash, PassOf(info.pgm_hash), idx, program->modules.size(), path,
+                 idx < program->modules.size() && program->modules[idx].pinned ? " (pinned)" : "",
+                 text.empty() ? " nothing" : text);
+    };
     if (reuse) {
         Shader::CollectSpecializationSource(info, built_runtime_info, specialization_source);
         if (last_use.valid && last_use.start == binding &&
             std::ranges::equal(last_use.source, specialization_source) &&
             last_use.runtime_info == built_runtime_info) {
+            note_choice("the last draw's", last_use.perm_idx);
             info.AddBindings(binding);
             const size_t last_idx = last_use.perm_idx;
             if (program->modules[last_idx].backfill) [[unlikely]] {
@@ -1883,6 +1918,7 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
         RegisterShaderMeta(info, spec.fetch_shader_data, spec, variant, false);
         program->AddPermut(module, std::move(spec), variant);
     } else {
+        note_choice("its specialization", std::distance(program->modules.begin(), it));
         info.AddBindings(binding);
         module = it->module;
         perm_idx = std::distance(program->modules.begin(), it);
