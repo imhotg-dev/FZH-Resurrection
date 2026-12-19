@@ -81,7 +81,7 @@ export const SCREENS: Record<ScreenId, () => string> = {
   graphics() {
     return (
       head(th("screen.graphics.title"), th("screen.graphics.subtitle")) +
-      `<div class="b-two" style="margin-top:22px"><div class="b-col">${box(th("screen.graphics.smoothness"), ["frameRate", "asyncShaders"])}${box(th("screen.graphics.image"), ["pixelDensity", "sharpness", "brightness", "fieldOfView"])}${memoryBox()}</div><div class="b-col">${box(th("screen.graphics.quality"), ["shadowQuality", "anisotropicFiltering", "antialiasing"])}${cacheBox()}${box(th("screen.graphics.diagnostics"), ["fpsCounter", "frameStats"])}</div></div>`
+      `<div class="b-two" style="margin-top:22px"><div class="b-col">${box(th("screen.graphics.smoothness"), ["frameRate", "asyncShaders"])}${box(th("screen.graphics.image"), ["pixelDensity", "sharpness", "brightness", "fovSource", "fieldOfView"])}${memoryBox()}</div><div class="b-col">${box(th("screen.graphics.quality"), ["shadowQuality", "anisotropicFiltering", "antialiasing"])}${cacheBox()}${box(th("screen.graphics.diagnostics"), ["fpsCounter", "frameStats"])}</div></div>`
     );
   },
 
@@ -92,7 +92,7 @@ export const SCREENS: Record<ScreenId, () => string> = {
     return (
       head(th("screen.gamepad.title"), th("screen.gamepad.subtitle")) +
       `<div class="b-two" style="margin-top:22px"><div class="b-col"><div class="b-rows"><div class="b-calh"><h6>${th("screen.gamepad.calibration")}</h6>${btn("data-grip", "screen.gamepad.reset", "btn sm")}</div>
-   ${GRIP_KEYS.map((k) => row(k)).join("")}</div></div>
+   ${GRIP_KEYS.map((k) => row(k)).join("")}</div>${box(th("screen.gamepad.movement"), ["walkDirection"])}</div>
    <div class="b-col"><div class="b-rows"><div class="b-calh"><h6>${th("screen.gamepad.bindings")}</h6>${btn("data-binds", "screen.gamepad.bindingsReset", "btn sm")}</div>
    <p class="b-note b-sub">${th("screen.gamepad.bindingsNote")}</p>${BIND_KEYS.map((k) => row(k)).join("")}${row("dpadShift")}
    ${warning(new Set(used).size !== used.length, "screen.gamepad.duplicate")}${warning(used.length !== bound.length, "screen.gamepad.unbound")}<p class="b-note b-sub">${th("screen.gamepad.viewReset")}</p></div></div></div>`

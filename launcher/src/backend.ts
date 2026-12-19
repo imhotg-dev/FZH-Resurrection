@@ -32,6 +32,14 @@ export type ControllerInput = (typeof CONTROLLER_INPUTS)[number];
 export const DPAD_SHIFTS = ["rgrip", "lgrip", "menu", "rstick"] as const;
 export type DpadShift = (typeof DPAD_SHIFTS)[number];
 
+/** Where the left stick walks: where the weapon points (as in the game) or where the head faces. */
+export const WALK_DIRECTIONS = ["weapon", "head"] as const;
+export type WalkDirection = (typeof WALK_DIRECTIONS)[number];
+
+/** Whose field of view the game draws: the headset's own or a PlayStation VR's. */
+export const FOV_SOURCES = ["headset", "psvr"] as const;
+export type FovSource = (typeof FOV_SOURCES)[number];
+
 export interface Settings {
   launcherLanguage: LauncherLanguage;
   /** "off", "default" or an id from listAudioDevices().inputs */
@@ -60,12 +68,16 @@ export interface Settings {
   bindOptions: ControllerInput;
   /** Held while the right stick gives the directional buttons (SHADPS4_XR_DPAD_SHIFT). */
   dpadShift: DpadShift;
+  /** SHADPS4_VR_MOVE_DIRECTION=head for "head". */
+  walkDirection: WalkDirection;
   frameRate: FrameRate;
   asyncShaders: boolean;
   pixelDensity: PixelDensity;
   sharpness: number;
   /** Percent, 100 for the picture as the game draws it (SHADPS4_VR_BRIGHTNESS). */
   brightness: number;
+  /** SHADPS4_VR_FOV_OF=headset for "headset": fieldOfView is then a share of the headset's own. */
+  fovSource: FovSource;
   fieldOfView: number;
   shadowQuality: ShadowQuality;
   anisotropicFiltering: AnisotropicFiltering;
@@ -107,11 +119,13 @@ export const DEFAULT_SETTINGS: Settings = {
   bindR3: "rstick",
   bindOptions: "menu",
   dpadShift: "rgrip",
+  walkDirection: "weapon",
   frameRate: "90",
   asyncShaders: true,
   pixelDensity: "default",
   sharpness: 0,
   brightness: 100,
+  fovSource: "headset",
   fieldOfView: 100,
   shadowQuality: "default",
   anisotropicFiltering: "default",

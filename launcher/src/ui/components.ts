@@ -23,6 +23,8 @@ export function lab(v: string, k?: SettingKey): string {
   if (k === "pixelDensity" && v === "default") return t("option.pixelDensityDefault");
   if (k === "shadowQuality" && v === "0") return t("option.off");
   if (k === "dpadShift") return t(`dpadShift.${v}`);
+  if (k === "fovSource") return t(`fovSource.${v}`);
+  if (k === "walkDirection") return t(`walkDirection.${v}`);
   if (k?.startsWith("bind") && v !== "none") return t(`input.${v}`);
   return has(`option.${v}`) ? t(`option.${v}`) : v;
 }
