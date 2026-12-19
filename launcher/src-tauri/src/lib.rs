@@ -12,7 +12,6 @@ mod files;
 pub mod game;
 mod hardware;
 mod icons;
-mod title;
 pub mod install;
 mod instance;
 pub mod layout;

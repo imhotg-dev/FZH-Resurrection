@@ -477,8 +477,7 @@ export async function save(): Promise<void> {
 
 /** `quiet`: the check at start, which shows nothing when it fails (the back end logs why). */
 export async function checkUpdate(quiet: boolean): Promise<void> {
-  // Our own build (Firewall Zero Hour Reborn): the original launcher's updates would replace
-  // this launcher and its extra options, so they are looked for only with the switch on.
+  // Updates are looked for only with the switch on (Settings), so a test build is not replaced.
   if (!SAVED.checkUpdates) {
     UPD.phase = "idle";
     if (!quiet) toast(t("meta.checkUpdates.note"));

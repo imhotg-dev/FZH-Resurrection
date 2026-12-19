@@ -116,7 +116,7 @@ export const avatar = (o: { id: string; av: AvatarChoice; img: string | null }, 
     ? `<span class="av pic ${cls}" style="background-image:url(${esc(o.img)})"></span>`
     : `<span class="av ${cls} ${AV[typeof o.av === "number" ? o.av : 0] ?? AV[0]}">${esc(ini(o.id))}</span>`;
 
-/** When the banner's intro (sparks along the letters, then REBORN lights up) last started. */
+/** When the banner's intro (sparks run along the outline) last started. */
 let introAt: number | null = null; // starts when the banner is first shown, not when the launcher loads
 const INTRO_SECONDS = 11;
 /** Plays the banner intro again, as when the game is launched. */

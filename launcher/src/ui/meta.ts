@@ -84,7 +84,6 @@ export const M: Partial<Record<SettingKey, SettingMeta>> = {
   modControllerIcons: { t: "tog" },
   modManualReload: { t: "tog" },
   modGripDoubleLock: { t: "tog" },
-  modRebornTitle: { t: "tog" },
   checkUpdates: { t: "tog" },
   usePrivateServer: { t: "tog" },
   privateServer: { t: "txt" },

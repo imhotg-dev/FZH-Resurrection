@@ -158,8 +158,6 @@ pub struct Settings {
     /// Mod: a double-press of the left grip button at the front grip locks the hand on; one
     /// press lets go (`SHADPS4_VR_GRIP_DOUBLE_LOCK=1`). Off: it holds only while the button is.
     pub mod_grip_double_lock: bool,
-    /// Mod: the game's title pictures show this build's REBORN title (`title.rs`).
-    pub mod_reborn_title: bool,
     /// Look for the original project's launcher updates (off: they would replace this build).
     pub check_updates: bool,
     pub use_private_server: bool,
@@ -218,8 +216,7 @@ impl Default for Settings {
             mod_controller_icons: false,
             mod_manual_reload: false,
             mod_grip_double_lock: false,
-            mod_reborn_title: true,
-            check_updates: false,
+            check_updates: true,
             use_private_server: false,
             private_server: String::new(),
         }
@@ -327,7 +324,6 @@ impl Settings {
             mod_controller_icons: self.mod_controller_icons,
             mod_manual_reload: self.mod_manual_reload,
             mod_grip_double_lock: self.mod_grip_double_lock,
-            mod_reborn_title: self.mod_reborn_title,
             check_updates: self.check_updates,
             use_private_server: self.use_private_server,
             private_server,
@@ -487,7 +483,7 @@ impl Settings {
         env.push(("SHADPS4_VR_TWO_HAND", if aim && self.mod_two_hand_aim { "1" } else { "" }.into()));
         env.push(("SHADPS4_VR_MANUAL_RELOAD", if aim && self.mod_manual_reload { "1" } else { "" }.into()));
         env.push(("SHADPS4_VR_GRIP_DOUBLE_LOCK", if aim && self.mod_grip_double_lock { "1" } else { "" }.into()));
-        // Reborn (18 Dec): the free left arm is always on with the controllers, as in the version
+        // 18 Dec: the free left arm is always on with the controllers, as in the version
         // tested in the headset: the hand off the gun, grenades from the left hand, reloads by hand.
         env.push(("SHADPS4_VR_FAKE_MOVE", if aim { "1" } else { "" }.into()));
         env.push(("SHADPS4_XR_BINDINGS", self.bindings()));
@@ -632,9 +628,6 @@ impl Settings {
         let mut v = self.engine_entries();
         if self.mod_controller_icons {
             v.push(format!("{}{}", crate::modpak::ICONS, self.icons_spec()));
-        }
-        if self.mod_reborn_title {
-            v.push(crate::title::TITLE.to_string());
         }
         v.push(format!("{}3", crate::modpak::FIXES));
         let address = self.server();
@@ -919,14 +912,8 @@ mod tests {
             antialiasing: "taa".into(),
             use_private_server: true,
             private_server: LOCAL_SERVER.into(),
-            mod_reborn_title: false,
             ..Settings::default()
         };
-        // The title input is there when asked for (0.7.0's asset fixes come after it).
-        assert!(Settings { mod_reborn_title: true, ..s.clone() }
-            .pak_inputs()
-            .iter()
-            .any(|a| a == crate::title::TITLE));
         assert_eq!(
             s.pak_inputs(),
             vec![

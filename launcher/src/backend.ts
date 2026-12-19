@@ -112,8 +112,6 @@ export interface Settings {
   /** Mod: reloading by hand; off, the game reloads itself (SHADPS4_VR_MANUAL_RELOAD=1). */
   modManualReload: boolean;
   modGripDoubleLock: boolean;
-  /** Mod: the game's title pictures show the REBORN title. */
-  modRebornTitle: boolean;
   /** Look for the original project's launcher updates; off in this build by default. */
   checkUpdates: boolean;
   usePrivateServer: boolean;
@@ -169,8 +167,7 @@ export const DEFAULT_SETTINGS: Settings = {
   modControllerIcons: false,
   modManualReload: false,
   modGripDoubleLock: false,
-  modRebornTitle: false,
-  checkUpdates: false,
+  checkUpdates: true,
   usePrivateServer: false,
   privateServer: "",
 };

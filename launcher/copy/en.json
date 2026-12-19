@@ -349,8 +349,7 @@
     "modControllerIcons": { "label": "Controller button icons", "note": "The game shows your controller buttons, as set in the button map, in place of the PlayStation ones. The tutorial keeps its PlayStation pictures. Applies the next time the game starts." },
     "modGripDoubleLock": { "label": "Grip lock: double-press", "note": "On: double-press the left grip button at the front of the gun and your hand stays on it after you let go; one press takes it off. Off: your hand holds the gun only while you hold the button. Applies the next time the game starts." },
     "modManualReload": { "label": "Manual reload", "note": "On: reload by hand. Pull the magazine with your free hand, take a fresh one from your chest and push it in; B drops the magazine. Off: the game reloads itself, as it always has. Applies the next time the game starts." },
-    "modRebornTitle": { "label": "REBORN title", "note": "The game's title and loading logo show the cyan REBORN title instead of the original. Applies the next time the game starts." },
-    "checkUpdates": { "label": "Check for updates", "note": "Off: this launcher never looks for or downloads the original FZH:Resurrection launcher, which would replace this one and remove its extra options. Turn on only if you want to go back to the original." },
+    "checkUpdates": { "label": "Check for updates", "note": "On: the launcher looks for a new version when it starts. Off: it never looks." },
     "frameStats": { "label": "Frame diagnostics", "note": "Logs frame timing for troubleshooting." },
     "usePrivateServer": { "label": "Use a private server", "note": "Off: you play on the community server." },
     "privateServer": { "label": "Server address", "note": "Paste the address exactly as the owner gave it to you." }
