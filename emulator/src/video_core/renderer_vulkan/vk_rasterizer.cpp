@@ -854,12 +854,30 @@ bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
         }
     }
 
-    // Assume if a shader reads metadata, it is a copy shader.
+    // Assume if a shader reads metadata, it is a copy shader. A CMASK is never written by the
+    // emulator (its clears are left out above, and draws do not update it), so what is in memory
+    // says nothing; it is made to say what is known before the shader reads it: all its tiles
+    // cleared while a clear is pending, else all of them written (expanded), so that a title
+    // that decodes it (UE4's RT write mask) reads the target itself, which is kept right.
+    bool reads_meta = false;
     for (const auto& desc : info.buffers) {
-        const VAddr address = desc.GetSharp(info).base_address;
-        if (!desc.IsSpecial() && !desc.is_written && texture_cache.IsMeta(address)) {
-            return false;
+        const auto sharp = desc.GetSharp(info);
+        const VAddr address = sharp.base_address;
+        if (desc.IsSpecial() || desc.is_written || !texture_cache.IsMeta(address)) {
+            continue;
         }
+        reads_meta = true;
+        const u32 size = static_cast<u32>(sharp.GetSize()) & ~3u;
+        if (texture_cache.IsCmask(address) && size != 0) {
+            // (A fill of metadata reads as a clear to the cache: what it knew is kept.)
+            const u32 clear_mask = texture_cache.MetaClearMask(address);
+            const u32 value = (clear_mask & 1u) != 0 ? 0u : ~0u;
+            buffer_cache.FillBuffer(address, size, value, false);
+            texture_cache.SetMetaClearMask(address, clear_mask);
+        }
+    }
+    if (reads_meta) {
+        return false;
     }
 
     // Metadata surfaces are tiled and thus need address calculation to be written properly.

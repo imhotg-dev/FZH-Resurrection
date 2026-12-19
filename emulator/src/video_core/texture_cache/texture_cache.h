@@ -213,6 +213,12 @@ public:
         return it != surface_metas.end() && it.value().type == MetaDataInfo::Type::HTile;
     }
 
+    /// Returns true if the specified address is the CMASK surface of a color target.
+    bool IsCmask(VAddr address) const {
+        const auto& it = surface_metas.find(address);
+        return it != surface_metas.end() && it.value().type == MetaDataInfo::Type::CMask;
+    }
+
     /// Returns true if a slice of the specified metadata surface has been cleared.
     bool IsMetaCleared(VAddr address, u32 slice) const {
         const auto& it = surface_metas.find(address);
@@ -220,6 +226,17 @@ public:
             return it.value().clear_mask & (1u << slice);
         }
         return false;
+    }
+
+    /// Which slices of the specified metadata surface are cleared, and setting them back.
+    u32 MetaClearMask(VAddr address) const {
+        const auto& it = surface_metas.find(address);
+        return it != surface_metas.end() ? it.value().clear_mask : 0u;
+    }
+    void SetMetaClearMask(VAddr address, u32 mask) {
+        if (auto it = surface_metas.find(address); it != surface_metas.end()) {
+            it.value().clear_mask = mask;
+        }
     }
 
     /// Clears all slices of the specified metadata surface.
