@@ -3360,6 +3360,38 @@ static void MenuTick() {
             g_xmas_left = true;
         }
         world = 0;
+        // 19 Dec: after a match the game shows a lobby that is not L_MainMenu. Which maps have
+        // a live World now is written down (on change), so the lobby can be named.
+        static u32 scans = 0;
+        if (world_cls >= 0x1000000000ULL && (scans++ % 10) == 0) {
+            static const char16_t* const maps[] = {
+                u"L_Apartments", u"L_Blacksite", u"L_Bunker", u"L_Cargo", u"L_Compound",
+                u"L_Containment", u"L_Data", u"L_Docks", u"L_Embassy", u"L_FakeNews", u"L_Fob",
+                u"L_Gauntlet", u"L_Hangar", u"L_Hotel", u"L_Lobby", u"L_OilRig", u"L_Prepper",
+                u"L_Social", u"L_Tutorial", u"L_UCT", u"L_Warehouse", u"L_Limbo",
+                u"L_MainMenu", u"L_MainMenuLoader", u"L_Entry", u"L_Frontend", u"L_Startup"};
+            std::string live;
+            for (const char16_t* m : maps) {
+                const u64 o = find(m);
+                if (o >= 0x1000000000ULL && Readable(o, 0x20) &&
+                    *reinterpret_cast<const u64*>(o + 0x10) == world_cls) {
+                    if (!live.empty()) {
+                        live += ", ";
+                    }
+                    for (const char16_t* c = m; *c != 0; ++c) {
+                        live.push_back(static_cast<char>(*c));
+                    }
+                    char at[24];
+                    std::snprintf(at, sizeof(at), " %#llx", static_cast<unsigned long long>(o));
+                    live += at;
+                }
+            }
+            static std::string last_live = "-";
+            if (live != last_live) {
+                last_live = live;
+                LOG_INFO(Lib_Move, "Worlds now: {}", live.empty() ? "none of the known maps" : live);
+            }
+        }
         return;
     }
     if (world != 0) {
