@@ -3336,7 +3336,9 @@ static void MenuTick() {
                     *reinterpret_cast<const u64*>(menu + 0x10) == world_cls;
     // 19 Dec (log): before and after a match the game is in L_Lobby, not L_MainMenu. The
     // corner goes up there too.
-    if (!is_world) {
+    // 19 Dec: two crashes (0x801c77fbe) right after the corner went up in the lobby while it was
+    // loading, so this is off until it can wait for the lobby to finish loading.
+    if (false && !is_world) {
         const u64 lobby = find(u"L_Lobby");
         if (lobby >= 0x1000000000ULL && Readable(lobby, 0x20) &&
             *reinterpret_cast<const u64*>(lobby + 0x10) == world_cls) {
