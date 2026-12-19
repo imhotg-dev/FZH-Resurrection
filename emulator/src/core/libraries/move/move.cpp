@@ -1104,6 +1104,7 @@ static void SetWorld(u64 component, float x, float y, float z) {
 static u64 g_nade_actor = 0;
 static u64 g_nade_actor_world = 0;
 static bool g_nade_actor_shown = false;
+static bool g_nade_attached = false;
 static void PlaceNadeActor(const float* xf) {
     using SetXfFn = u8(PS4_SYSV_ABI*)(u64, const float*, u32, u64, u32);
     if (g_nade_actor >= 0x1000000000ULL && Readable(g_nade_actor, 0x160)) {
@@ -1192,6 +1193,21 @@ static bool ShowNadeActor(u64 gun, u64 nade_mesh) {
     }
     g_nade_actor_shown = true;
     FollowNadeActor(gun);
+    // 19 Dec (G: hands shake while the pistol holds the grenade; steady with the model off):
+    // the model is fixed on the gun's root once (AttachToComponent, as the chest magazines)
+    // instead of being moved to the hand every frame.
+    g_nade_attached = false;
+    if (Readable(gun + 0x158, 8)) {
+        const u64 root = *reinterpret_cast<const u64*>(gun + 0x158);
+        if (root >= 0x1000000000ULL && Readable(root, 0x1c0)) {
+            using AttachFn = u8(PS4_SYSV_ABI*)(u64, u64, u64, u64);
+            const u8 ok = reinterpret_cast<AttachFn>(0x801a105c0ULL)(g_nade_actor, root,
+                                                                     0x8058974c8ULL, 0);
+            g_nade_attached = ok != 0;
+            LOG_INFO(Lib_Move, "Grenade in hand: own model fixed on the gun {:#x}: {}", root,
+                     g_nade_attached ? "ok" : "refused (follows each frame)");
+        }
+    }
     return true;
 }
 static void GrenadeInHand(u64 gun, u64 pawn) {
@@ -1248,7 +1264,9 @@ static void GrenadeInHand(u64 gun, u64 pawn) {
     if (!want) {
         HideNadeActor();
     } else if (g_nade_actor_shown) {
-        FollowNadeActor(gun);
+        if (!g_nade_attached) {
+            FollowNadeActor(gun);
+        }
         return;
     }
     if (!want) {
