@@ -567,7 +567,7 @@ private:
     /// A depth prepass made ready is held back while a base pass asked for at the same time on
     /// the same depth target is still being built: the object is then missing for those frames
     /// rather than drawn in depth with nothing over it (black where the colour was cleared).
-    /// Off unless SHADPS4_PIPELINE_DEPTH_GATE=1, which also builds the base passes first.
+    /// Off unless SHADPS4_PIPELINE_DEPTH_GATE=1. (Base passes are built first either way.)
     bool HoldDepthPrepass(PendingGraphics& pending);
     /// Whether a depth prepass asked for with `pending` is still left out.
     bool DepthPrepassLeftOut(const PendingGraphics& pending) const;
@@ -584,10 +584,25 @@ private:
     tsl::robin_map<u64, std::chrono::steady_clock::time_point> hole_shapes;
     u64 depth_left_out_for_holes{};
     void LogLeftOut(const PendingGraphics& pending, u64 pipeline_hash) const;
+    /// For the frame statistics: why a draw needs a pipeline not built yet.
+    void DescribeNewPipeline(u64 pipeline_hash) const;
 
-    /// SHADPS4_PIPELINE_WAIT_MS=<ms>: a base pass draw over depth already drawn waits that long
-    /// at most in each frame's worth of time (11 ms) for its pipeline, instead of a hole.
+    /// Issue 20 without a match: SHADPS4_DBG_DROP_BASE_PASS_AT=<s> throws away the built base
+    /// pass pipelines once, that many seconds after start, so that they are built again while
+    /// the scene is in view; SHADPS4_DBG_BASE_PASS_DELAY_MS=<ms> makes each base pass build take
+    /// that much longer, like a driver compiling it for the first time.
+    void DebugDropBasePasses();
+    std::chrono::milliseconds dbg_drop_base_passes{};
+    std::chrono::steady_clock::time_point dbg_drop_time{};
+    std::chrono::milliseconds dbg_base_pass_delay{};
+
+    /// A base pass draw over depth already drawn waits for its pipeline instead of leaving a
+    /// hole: black where the object should be, lit surfaces and all, for as long as the driver
+    /// takes (issue 20). At most SHADPS4_PIPELINE_WAIT_MS (default DefaultHoleWait, 0 turns it
+    /// off) after the pipeline was asked for, and that much in all within each second; past
+    /// that the draw is left out as before.
     bool WaitForHole(PendingGraphics& pending);
+    static constexpr std::chrono::milliseconds DefaultHoleWait{400};
     std::chrono::nanoseconds hole_wait_budget{};
     std::chrono::nanoseconds hole_wait_used{};
     std::chrono::steady_clock::time_point hole_wait_window{};
