@@ -16,6 +16,10 @@
 //! lets live (distance - TracerLength / 2) / TracerSpeed - 0.03 s, spawning none under 0.03 s.
 //! Both speeds become `TRACER_SPEED`, and a TracerLength of -0.06 * `TRACER_SPEED` makes that life
 //! distance / speed: the tracer ends where the shot hit.
+//!
+//! Containment keeps the pixel density of the settings (#21). Its level blueprint runs the console
+//! command `vr.pixelDensity 1.0` when the map starts, which outranks the ini value and stays for
+//! the rest of the session. The command becomes one of the same length that the other maps run.
 
 use crate::pak;
 use std::fs::File;
@@ -50,6 +54,17 @@ const FLOAT_PATCHES: &[FloatPatch] = &[
         &[(382, 8000.0, TRACER_SPEED), (6886, 8000.0, TRACER_SPEED)],
     ),
 ];
+
+/// A `.uexp`, its size, an offset, the game's bytes there and the ones that replace them.
+type BytePatch = (&'static str, usize, usize, &'static [u8], &'static [u8]);
+
+const BYTE_PATCHES: &[BytePatch] = &[(
+    "Firewall/Content/Main/Levels/Containment/L_Containment.uexp",
+    352529,
+    6273,
+    b"vr.pixelDensity 1.0\0",
+    b"r.Streaming.Boost 1\0",
+)];
 
 const EXPORT_ENTRY: usize = 104;
 const EXPORT_SERIAL_OFFSET: usize = 36;
@@ -209,6 +224,21 @@ fn patch_floats(data: &[u8], size: usize, values: &[(usize, f32, f32)]) -> Optio
     Some(out)
 }
 
+/// `data` with `new` in place of `old` at `at`, or `None` when it is not the size or does not hold
+/// the bytes it is expected to.
+fn patch_bytes(data: &[u8], size: usize, at: usize, old: &[u8], new: &[u8]) -> Option<Vec<u8>> {
+    if data.len() != size || old.len() != new.len() {
+        return None;
+    }
+    let mut out = data.to_vec();
+    let slot = out.get_mut(at..at.checked_add(old.len())?)?;
+    if slot != old {
+        return None;
+    }
+    slot.copy_from_slice(new);
+    Some(out)
+}
+
 /// The files the mod pak gets: each fixed blueprint's `.uasset` and each patched `.uexp`. A file
 /// the game pak does not have, or has in another form, is left out: the game then does what it
 /// always did.
@@ -229,6 +259,11 @@ pub fn files(game_pak: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     }
     for (name, size, values) in FLOAT_PATCHES {
         if let Some(patched) = read(name).and_then(|data| patch_floats(&data, *size, values)) {
+            out.push((name.to_string(), patched));
+        }
+    }
+    for (name, size, at, old, new) in BYTE_PATCHES {
+        if let Some(patched) = read(name).and_then(|data| patch_bytes(&data, *size, *at, old, new)) {
             out.push((name.to_string(), patched));
         }
     }
@@ -347,6 +382,21 @@ mod tests {
     }
 
     #[test]
+    fn patches_only_the_expected_bytes() {
+        let data = b"..run a 1.0\0..".to_vec();
+        let patched = patch_bytes(&data, 14, 2, b"run a 1.0\0", b"run b 2.5\0").unwrap();
+        assert_eq!(patched, b"..run b 2.5\0..");
+        assert!(patch_bytes(&data, 15, 2, b"run a 1.0\0", b"run b 2.5\0").is_none());
+        assert!(patch_bytes(&data, 14, 3, b"run a 1.0\0", b"run b 2.5\0").is_none());
+        assert!(patch_bytes(&data, 14, 2, b"run a 1.0\0", b"run b 2\0").is_none());
+        assert!(patch_bytes(&data, 14, 10, b"0\0..more", b"1\0..more").is_none());
+        assert!(patch_bytes(&patched, 14, 2, b"run a 1.0\0", b"run b 2.5\0").is_none());
+        for (_, _, _, old, new) in BYTE_PATCHES {
+            assert_eq!(old.len(), new.len());
+        }
+    }
+
+    #[test]
     fn tracers_end_where_the_shot_hit() {
         // The game's life of a tracer, with the 0.01 s floor.
         let life = |distance: f32| ((distance - TRACER_LENGTH / 2.0) / TRACER_SPEED).max(0.01) - 0.03;
@@ -364,8 +414,15 @@ mod tests {
     fn live_asset_fixes() {
         let game_pak = std::path::PathBuf::from(std::env::var("FZH_MOD_GAME_PAK").expect("set FZH_MOD_GAME_PAK"));
         let fixed = files(&game_pak).unwrap();
-        assert_eq!(fixed.len(), RETARGETS.len() + FLOAT_PATCHES.len());
+        assert_eq!(fixed.len(), RETARGETS.len() + FLOAT_PATCHES.len() + BYTE_PATCHES.len());
         let (retargeted, patched) = fixed.split_at(RETARGETS.len());
+        let (patched, replaced) = patched.split_at(FLOAT_PATCHES.len());
+        for ((name, data), (patch_name, size, at, _, new)) in replaced.iter().zip(BYTE_PATCHES) {
+            assert_eq!(name, patch_name);
+            assert_eq!(data.len(), *size);
+            assert_eq!(data[*at..*at + new.len()], **new);
+            println!("{name}: {} bytes", data.len());
+        }
         // The property each value belongs to: a float's tag is 25 bytes, a vector's 49.
         let tags: [&[(usize, &str)]; 2] = [&[(25, "TracerSpeed"), (25, "TracerLength")], &[(49, "MinOutput")]];
         for (((name, data), (patch_name, _, values)), tags) in patched.iter().zip(FLOAT_PATCHES).zip(tags) {
