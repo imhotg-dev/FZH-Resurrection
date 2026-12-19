@@ -1721,11 +1721,18 @@ struct OpenXrHost::Impl {
                 static bool triangle_was = false;
                 const bool triangle_now =
                     (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Triangle)) != 0;
+                // 19 Dec (G: Y no longer calls the throw off): the grenade button was let go in
+                // the same frame as the triangle press, which the game took as a throw. It is now
+                // held on for 0.4 s after Y, so the game sees its cancel first.
+                static auto cancel_hold_until = std::chrono::steady_clock::time_point{};
                 if (grenade && triangle_now && !triangle_was) {
                     LOG_INFO(Core_Vr, "Grenade: put away with triangle (Y)");
                     grenade = false;
+                    cancel_hold_until =
+                        std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
                 }
                 triangle_was = triangle_now;
+                const bool cancel_holding = std::chrono::steady_clock::now() < cancel_hold_until;
                 const auto grenade_button =
                     other_hand == 0 ? (tactical ? Buttons::L2 : Buttons::L1)
                                     : (tactical ? Buttons::R2 : Buttons::R1);
@@ -1754,13 +1761,15 @@ struct OpenXrHost::Impl {
                 grip_was = squeezed;
                 squeezed = grenade;
                 Libraries::Move::SetGrenadeHeld(grenade && squeezed);
-                if (grenade && squeezed) {
+                if ((grenade && squeezed) || cancel_holding) {
                     buttons |= grenade_button;
                 } else {
                     buttons &= ~grenade_button;
                 }
                 // A trigger button is held through its axis (see the axes below).
-                g_force_trigger = grenade && squeezed && tactical ? (other_hand == 0 ? 1 : 2) : 0;
+                g_force_trigger = ((grenade && squeezed) || cancel_holding) && tactical
+                                      ? (other_hand == 0 ? 1 : 2)
+                                      : 0;
             }
             {
                 // For tuning: how far the hands are apart, and from the chest, at each squeeze.

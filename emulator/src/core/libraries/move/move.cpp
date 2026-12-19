@@ -1177,6 +1177,13 @@ static bool ShowNadeActor(u64 gun, u64 nade_mesh) {
             using SetBoolFn = void(PS4_SYSV_ABI*)(u64, u8);
             reinterpret_cast<SetBoolFn>(0x801a0e0f0ULL)(g_nade_actor, 0);
             LOG_INFO(Lib_Move, "Grenade in hand: own model's collision switched off");
+            // 19 Dec (G: no grenade seen once the +0x2c0 call went): that call is
+            // SetActorHiddenInGame, and with false it is what made the model show on 18 Dec.
+            const u64 hide_fn = *reinterpret_cast<const u64*>(
+                *reinterpret_cast<const u64*>(g_nade_actor) + 0x2c0);
+            if (InTitleCode(hide_fn)) {
+                reinterpret_cast<SetBoolFn>(hide_fn)(g_nade_actor, 0);
+            }
         }
     }
     const u64 comp = g_nade_actor >= 0x1000000000ULL && Readable(g_nade_actor, 0x160)
@@ -1209,6 +1216,17 @@ static bool ShowNadeActor(u64 gun, u64 nade_mesh) {
             FollowNadeActor(gun);
             LOG_INFO(Lib_Move, "Grenade in hand: own model fixed on the gun {:#x}: {}", root,
                      g_nade_attached ? "ok" : "refused (follows each frame)");
+            const u64 own_root = Readable(g_nade_actor + 0x158, 8)
+                                     ? *reinterpret_cast<const u64*>(g_nade_actor + 0x158)
+                                     : 0;
+            if (own_root >= 0x1000000000ULL && Readable(own_root, 0x1c0)) {
+                const WorldPlace a = ReadWorld(own_root), h = ReadWorld(root);
+                LOG_INFO(Lib_Move,
+                         "Grenade in hand: model at ({:.0f} {:.0f} {:.0f}) size {:.3f}, hand at "
+                         "({:.0f} {:.0f} {:.0f}), visible flag {:#x}",
+                         a.pos.x, a.pos.y, a.pos.z, a.size.x, h.pos.x, h.pos.y, h.pos.z,
+                         *reinterpret_cast<const u8*>(g_nade_actor + 0x58));
+            }
         }
     }
     return true;
