@@ -2,14 +2,15 @@ import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { uniqueName } from "./client.js";
 import { closeAll, resetLimits } from "./helpers.js";
-import { api, http, inHub, uniqueIp } from "./http-helpers.js";
+import { FLAGS } from "../src/flags.js";
+import { api, http, inHub, multipart, uniqueIp } from "./http-helpers.js";
 import { player as account } from "./storage-helpers.js";
 
 const KEY = "f".repeat(40);
 const flags = (method, body, key = KEY) => http(method, "/admin/v1/flags", { body, headers: { Authorization: `Bearer ${key}` } });
 const parse = (method, resource, body, ip) => http(method, `/parse/${resource}`, { body, ip });
 const gain = (amount) => ({ __op: "Increment", amount });
-const OFF = { doubleXp: false, doubleCoins: false };
+const OFF = { doubleXp: false, doubleCoins: false, privateRewards: 1 };
 
 // A player signed in to the game from `ip`, as its stats id.
 async function player(ip) {
@@ -29,7 +30,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
     await inHub((hub) => {
-        for (const name of Object.keys(hub.flags.all())) hub.flags.set(name, false);
+        for (const [name, flag] of Object.entries(FLAGS)) hub.flags.set(name, flag.initial);
         delete hub.env.IMPORT_KEY;
         hub.backendConfig.gameLogin = "grant";
     });
@@ -42,13 +43,14 @@ describe("feature flags", () => {
         expect((await flags("PUT", { doubleXp: true }, "x".repeat(40))).status).toBe(401);
         expect((await http("PUT", "/admin/v1/flags", { body: { doubleXp: true } })).status).toBe(401);
         expect((await flags("POST", { doubleXp: true })).status).toBe(405);
-        for (const bad of [{}, { doubleXp: 1 }, { tripleXp: true }, [true]]) {
+        for (const bad of [{}, { doubleXp: 1 }, { tripleXp: true }, [true], { privateRewards: true }, { privateRewards: 1.5 }, { privateRewards: -0.1 }, { privateRewards: "0.5" }]) {
             expect((await flags("PUT", bad)).status, JSON.stringify(bad)).toBe(400);
         }
         expect((await flags("GET")).json).toEqual(OFF);
 
-        expect((await flags("PUT", { doubleXp: true })).json).toEqual({ doubleXp: true, doubleCoins: false });
-        expect(await exports.Status.featureFlags()).toEqual({ doubleXp: true, doubleCoins: false });
+        expect((await flags("PUT", { doubleXp: true })).json).toEqual({ ...OFF, doubleXp: true });
+        expect(await exports.Status.featureFlags()).toEqual({ ...OFF, doubleXp: true });
+        expect((await flags("PUT", { privateRewards: 0.25, doubleXp: false })).json).toEqual({ ...OFF, privateRewards: 0.25 });
         await inHub((hub) => {
             delete hub.env.IMPORT_KEY;
         });
@@ -133,10 +135,93 @@ describe("feature flags", () => {
     });
 
     it("stay on across an eviction of the Hub", async () => {
-        await flags("PUT", { doubleXp: true });
+        await flags("PUT", { doubleXp: true, privateRewards: 0.5 });
         await inHub((hub) => {
             hub.flags.cached = null;
         });
-        expect((await flags("GET")).json).toEqual({ doubleXp: true, doubleCoins: false });
+        expect((await flags("GET")).json).toEqual({ ...OFF, doubleXp: true, privateRewards: 0.5 });
+    });
+});
+
+describe("rewards of private matches", () => {
+    const clients = [];
+    afterEach(() => closeAll(...clients.splice(0)));
+
+    // A shadNet account signed in to the game from its own address.
+    async function gamer() {
+        const client = await account();
+        clients.push(client);
+        client.ip = uniqueIp();
+        const r = await parse("POST", "functions/login", { uniqueNetId: String(client.userId), nickname: client.npid }, client.ip);
+        expect(r.status).toBe(200);
+        client.statsId = r.json.result.playerStatsId;
+        return client;
+    }
+    // The NP sessions the game creates: the match's (index 1) and the squad's (index 2).
+    async function session(client, sessionType, sessionPrivacy, index) {
+        const request = JSON.stringify({ sessionType, sessionPrivacy, index, priority: index, sessionMaxUser: 4, availablePlatforms: ["PS4"] });
+        expect((await api(client, "POST", "/v1/sessions", multipart([["session-request", request]]))).status).toBe(200);
+    }
+    const matchSession = (client, privacy) => session(client, "owner-bind", privacy, 1);
+    const squadSession = (client) => session(client, "owner-migration", "private", 2);
+    // The host reports the match for itself and a guest; what each gained.
+    async function report(host, guest, result = { XP: gain(45), Coins: gain(50), Kills: gain(3) }) {
+        const before = [await stats(host.statsId, host.ip), await stats(guest.statsId, guest.ip)];
+        expect((await parse("POST", "classes/GameStats", [{ [host.statsId]: result, [guest.statsId]: result }], host.ip)).status).toBe(201);
+        const after = [await stats(host.statsId, host.ip), await stats(guest.statsId, guest.ip)];
+        return after.map((a, i) => Object.fromEntries(Object.keys(result).map((k) => [k, (a[k] ?? 0) - (before[i][k] ?? 0)])));
+    }
+    const all = { XP: 45, Coins: 50, Kills: 3 };
+
+    it("are whole by default", async () => {
+        const [host, guest] = [await gamer(), await gamer()];
+        await squadSession(host);
+        await matchSession(host, "private");
+        expect(await report(host, guest)).toEqual([all, all]);
+    });
+
+    it("scale XP and Coins by privateRewards, for every player of the match, and nothing else", async () => {
+        const [host, guest] = [await gamer(), await gamer()];
+        await squadSession(host);
+        await matchSession(host, "private");
+        await flags("PUT", { privateRewards: 0.5 });
+        const half = { XP: 22, Coins: 25, Kills: 3 };
+        expect(await report(host, guest)).toEqual([half, half]);
+        await flags("PUT", { privateRewards: 0 });
+        expect(await report(host, guest)).toEqual([{ XP: 0, Coins: 0, Kills: 3 }, { XP: 0, Coins: 0, Kills: 3 }]);
+        // A loss stays as sent.
+        expect((await report(host, guest, { Coins: gain(-20) }))[0]).toEqual({ Coins: -20 });
+    });
+
+    it("leave public matches, solo training and a squad's own private session alone", async () => {
+        const [host, guest] = [await gamer(), await gamer()];
+        await flags("PUT", { privateRewards: 0 });
+        // Only the squad's session, which is always private: no match session at all.
+        await squadSession(host);
+        expect(await report(host, guest)).toEqual([all, all]);
+        // Solo training is a public match session ("Training Run").
+        await matchSession(host, "public");
+        expect(await report(host, guest)).toEqual([all, all]);
+        // The guest's private session is not the match the host reports.
+        await matchSession(guest, "private");
+        expect(await report(host, guest)).toEqual([all, all]);
+        // A new match session of the host replaces the public one.
+        await matchSession(host, "private");
+        expect(await report(host, guest)).toEqual([{ XP: 0, Coins: 0, Kills: 3 }, { XP: 0, Coins: 0, Kills: 3 }]);
+    });
+
+    it("go with doubleCoins, which doubles what the rate leaves", async () => {
+        const [host, guest] = [await gamer(), await gamer()];
+        await matchSession(host, "private");
+        await flags("PUT", { privateRewards: 0.5, doubleCoins: true });
+        expect(await report(host, guest)).toEqual([
+            { XP: 22, Coins: 50, Kills: 3 },
+            { XP: 22, Coins: 50, Kills: 3 },
+        ]);
+        await flags("PUT", { privateRewards: 1 });
+        expect(await report(host, guest)).toEqual([
+            { XP: 45, Coins: 100, Kills: 3 },
+            { XP: 45, Coins: 100, Kills: 3 },
+        ]);
     });
 });

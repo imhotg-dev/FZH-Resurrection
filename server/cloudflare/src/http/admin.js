@@ -1,7 +1,7 @@
 import { socketsOfUser } from "../session.js";
 import { newObjectId, PROTECTED_FIELDS } from "./backend/parse.js";
 import { nowIso } from "./backend/store.js";
-import { FLAG_NAMES } from "../flags.js";
+import { FLAG_NAMES, validFlagValue } from "../flags.js";
 import { sameText } from "./import.js";
 
 // /admin/v1/accounts/<onlineId>: an operator's view of one account, under the same gate as
@@ -13,8 +13,10 @@ import { sameText } from "./import.js";
 //           as the game's first login would
 
 export const ADMIN_ACCOUNTS_PATH = "/admin/v1/accounts";
-// /admin/v1/flags, under the same gate: GET the switches, PUT a JSON object of the ones to change
-// ({"doubleXp": true}); both answer with all of them.
+// /admin/v1/flags, under the same gate: GET the flags, PUT a JSON object of the ones to change
+// ({"doubleXp": true}, {"privateRewards": 0.5}); both answer with all of them. doubleXp and
+// doubleCoins are switches (true or false, off at first); privateRewards is the share of the XP
+// and Coins of a private match that players keep, from 0 to 1 (1 at first: all of it).
 export const ADMIN_FLAGS_PATH = "/admin/v1/flags";
 const PATH = /^\/admin\/v1\/accounts\/([^/]+)(\/player)?$/;
 
@@ -104,8 +106,8 @@ export async function adminFlags(hub, request) {
         changes = null;
     }
     const names = isDict(changes) ? Object.keys(changes) : [];
-    if (names.length === 0 || !names.every((n) => FLAG_NAMES.includes(n) && typeof changes[n] === "boolean")) {
-        return json(400, { error: "invalid_request", message: `Send a JSON object of true or false for: ${FLAG_NAMES.join(", ")}.` });
+    if (names.length === 0 || !names.every((n) => validFlagValue(n, changes[n]))) {
+        return json(400, { error: "invalid_request", message: `Send a JSON object of values for: ${FLAG_NAMES.join(", ")} (doubleXp and doubleCoins true or false, privateRewards from 0 to 1).` });
     }
     for (const name of names) hub.flags.set(name, changes[name]);
     return json(200, hub.flags.all());

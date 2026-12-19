@@ -61,7 +61,7 @@ export class Status extends WorkerEntrypoint {
         return hubOf(this.env).matchStats(days);
     }
 
-    // The operator's switches: { doubleXp, doubleCoins }.
+    // The operator's flags: { doubleXp, doubleCoins, privateRewards }.
     async featureFlags() {
         return hubOf(this.env).featureFlags();
     }
