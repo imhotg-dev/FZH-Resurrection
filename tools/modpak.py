@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The mod pak: the game's own DefaultEngine.ini and PS4Engine.ini with a few keys changed, packed
-as an Unreal Engine 4 pak (version 4, uncompressed) that overrides the game's pak.
+"""The mod pak: the game's own DefaultEngine.ini, PS4Engine.ini and DefaultGame.ini with a few keys
+changed, packed as an Unreal Engine 4 pak (version 4, uncompressed) that overrides the game's pak.
 
 This is the reference implementation of the launcher's src-tauri/src/modpak.rs and pak.rs: their
 tests compare against tests/fixtures/reference.pak and mod-reference.pak, written by this tool.
@@ -29,6 +29,8 @@ MAGIC = 0x5A6F12E1
 VERSION = 4
 DEFAULT_ENGINE = "firewall/Config/DefaultEngine.ini"
 PS4_ENGINE = "firewall/Config/PS4/PS4Engine.ini"
+DEFAULT_GAME = "firewall/Config/DefaultGame.ini"
+INI_FILES = (DEFAULT_ENGINE, PS4_ENGINE, DEFAULT_GAME)
 BACKEND_PORT = 1338
 WEB_SCHEME = "ws://"
 TITLE_ID = "CUSA11182"
@@ -179,6 +181,12 @@ def changes(inputs):
     return default_engine, ps4_engine
 
 
+def game_changes():
+    # The host posts the players' stats (XP, coins) after private matches too, not only after
+    # public ones and solo training.
+    return [("/Script/Firewall.FWGameInstance", "bEnableStatsInAllModes", "True")]
+
+
 def set_ini(text, section, key, value):
     """key=value in [section] (created at the end if missing); commented lines never match."""
     lines = text.split("\n")
@@ -195,9 +203,10 @@ def set_ini(text, section, key, value):
     return "\n".join(lines)
 
 
-def build_mod(default_engine, ps4_engine, inputs):
+def build_mod(ini, inputs):
+    """ini: the contents of INI_FILES, in that order."""
     out = []
-    for path, raw, edits in zip((DEFAULT_ENGINE, PS4_ENGINE), (default_engine, ps4_engine), changes(inputs)):
+    for path, raw, edits in zip(INI_FILES, ini, changes(inputs) + (game_changes(),)):
         text = raw.decode("utf-8-sig")
         for section, key, value in edits:
             text = set_ini(text, section, key, value)
@@ -256,12 +265,12 @@ def main(argv):
         i += 1
     if ini_dir:
         sources = []
-        for path in (DEFAULT_ENGINE, PS4_ENGINE):
+        for path in INI_FILES:
             with open(os.path.join(ini_dir, *path.split("/")), "rb") as f:
                 sources.append(f.read())
     else:
-        sources = read_files(game_pak or default_game_pak(), [DEFAULT_ENGINE, PS4_ENGINE])
-    pak = build_mod(sources[0], sources[1], inputs)
+        sources = read_files(game_pak or default_game_pak(), INI_FILES)
+    pak = build_mod(sources, inputs)
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "wb") as f:
         f.write(pak)
