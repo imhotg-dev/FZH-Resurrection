@@ -1204,6 +1204,9 @@ static bool ShowNadeActor(u64 gun, u64 nade_mesh) {
             const u8 ok = reinterpret_cast<AttachFn>(0x801a105c0ULL)(g_nade_actor, root,
                                                                      0x8058974c8ULL, 0);
             g_nade_attached = ok != 0;
+            // 19 Dec (G: no grenade in the hand once fixed on): the attach kept the old place as
+            // an offset from the gun, so the place in the hand is set again after it.
+            FollowNadeActor(gun);
             LOG_INFO(Lib_Move, "Grenade in hand: own model fixed on the gun {:#x}: {}", root,
                      g_nade_attached ? "ok" : "refused (follows each frame)");
         }
