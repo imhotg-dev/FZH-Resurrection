@@ -169,7 +169,7 @@ export const DEFAULT_SETTINGS: Settings = {
   modControllerIcons: false,
   modManualReload: false,
   modGripDoubleLock: false,
-  modRebornTitle: true,
+  modRebornTitle: false,
   checkUpdates: false,
   usePrivateServer: false,
   privateServer: "",

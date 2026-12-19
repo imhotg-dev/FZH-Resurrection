@@ -142,6 +142,7 @@ pub fn build(game_pak: &Path, inputs: &[String]) -> Result<Vec<u8>, String> {
     }
     if inputs.iter().any(|a| a.starts_with(FIXES)) {
         files.extend(assetfix::files(game_pak)?);
+    }
     Ok(pak::write(&files))
 }
 

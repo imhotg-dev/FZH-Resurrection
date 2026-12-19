@@ -926,6 +926,7 @@ bool LeftHandOnFrontGrip() {
 static bool InTitleCode(u64 address);
 static bool InTitleData(u64 address);
 static std::atomic<bool> g_grenade_held{false};
+static u64 g_nade_actor = 0; // the grenade's own model (see ShowNadeActor)
 static std::atomic<bool> g_tactical{false};
 void SetGrenadeTactical(bool tactical) {
     g_tactical.store(tactical);
@@ -1007,7 +1008,14 @@ static void HideGunForGrenade(u64 gun) {
     const auto shows = [](u64 c) { return (*reinterpret_cast<const u8*>(c + 0x1bc) & 0x10) != 0; };
     const auto hide_tree = [&](u64 actor) {
         return walk(actor, [&](u64 c) {
-            if (c != g_nade_part && shows(c)) {
+            // 19 Dec (G: "no grenade in the right hand", log: the grenade's own model fixed on
+            // the gun with its visible flag 0): the model is attached to the gun's root, so this
+            // walk hid it along with the gun. Its component is left alone.
+            const u64 nade_root = g_nade_actor >= 0x1000000000ULL &&
+                                          Readable(g_nade_actor + 0x158, 8)
+                                      ? *reinterpret_cast<const u64*>(g_nade_actor + 0x158)
+                                      : 0;
+            if (c != g_nade_part && c != nade_root && shows(c)) {
                 if (std::find(g_gun_shown.begin(), g_gun_shown.end(), c) == g_gun_shown.end()) {
                     g_gun_shown.push_back(c);
                 }
@@ -1101,7 +1109,6 @@ static void SetWorld(u64 component, float x, float y, float z) {
 // 18 Dec (G: no grenade shows with the pistol, whose parts are all skeletal): the grenade's own
 // model on an actor of its own (a StaticMeshActor made with SpawnActor, as the Christmas corner),
 // kept on the gun's root (the hand) each frame while held, and sent far away and shrunk after.
-static u64 g_nade_actor = 0;
 static u64 g_nade_actor_world = 0;
 static bool g_nade_actor_shown = false;
 static bool g_nade_attached = false;
@@ -3103,6 +3110,7 @@ struct WhitePiece {
     u64 mesh{};
     u64 actor{};
     bool attached{};
+    u32 version{}; // the white_parts.txt read it was last placed with
 };
 static void WhiteParts(u64 world) {
     using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
@@ -3118,7 +3126,8 @@ static void WhiteParts(u64 world) {
     struct Size {
         float len, wide, tall, fwd, up;
     };
-    static bool enabled = true;
+    // Off unless white_parts.txt asks for it (19 Dec: not yet reliable; the orb is the cue).
+    static bool enabled = false;
     static std::string material =
         "/Game/Main/Art/Environment/Arch/FakeNews/Stage_Walls/Materials/"
         "MI_WhiteLight_01.MI_WhiteLight_01";
@@ -3130,6 +3139,7 @@ static void WhiteParts(u64 world) {
     static std::string loaded_material;
     static auto last_read = std::chrono::steady_clock::now() - std::chrono::seconds(10);
     static u64 last_shown = 0;
+    static u32 version = 1;
     if (world == 0) {
         return;
     }
@@ -3169,6 +3179,9 @@ static void WhiteParts(u64 world) {
                 replace = on != enabled || m != material ||
                           std::memcmp(&h, &handle, sizeof(Size)) != 0 ||
                           std::memcmp(&s, &slide, sizeof(Size)) != 0;
+                if (replace) {
+                    ++version; // every gun's piece is placed again when next shown
+                }
                 enabled = on;
                 handle = h;
                 slide = s;
@@ -3187,7 +3200,10 @@ static void WhiteParts(u64 world) {
         }
     };
     const u64 gun = g_held_gun_ptr;
-    const bool want = enabled && gun >= 0x1000000000ULL && !g_grenade_held.load() &&
+    // Only while reloading (19 Dec, G: "I thought it appears when you're reloading. It's there
+    // all the time now"): from a magazine on its way to the gun until the handle is pulled.
+    const bool reloading = g_needs_rack.load() || g_mag_to_well_cm.load() >= 0.0f;
+    const bool want = enabled && reloading && gun >= 0x1000000000ULL && !g_grenade_held.load() &&
                       Readable(gun, 0x160);
     // Only the held gun's piece shows.
     const u64 shown = want ? gun : 0;
@@ -3206,8 +3222,17 @@ static void WhiteParts(u64 world) {
             piece = &p;
         }
     }
+    if (piece != nullptr && piece->actor >= 0x1000000000ULL && piece->version != version) {
+        replace = true; // sizes changed since this gun's piece was placed
+    }
     if (piece != nullptr && piece->actor != 0 && !replace) {
         return; // made and fixed on: it moves with the gun by itself
+    }
+    if (!replace) {
+        static u32 tick = 0; // a look for the model every 2 s at most
+        if ((tick++ % 120) != 0) {
+            return;
+        }
     }
     // The gun's model and its moving part.
     u64 mesh = *reinterpret_cast<const u64*>(gun + 0x158);
@@ -3219,8 +3244,26 @@ static void WhiteParts(u64 world) {
     }
     // 19 Dec test: the gun's root is not its model ("no moving part found" on every gun), so the
     // gun's own fields are looked through for the component that carries the gun's skeleton.
+    // 19 Dec test 2: the model first found (+0x3c8) put the piece 1.5 m in front of the player:
+    // the gun has more than one model. The one used is the one at the gun controller (as
+    // PlaceRackPart checks), else none.
+    const auto at_hand = [](u64 c) {
+        if (!Readable(c, 0x1b0)) {
+            return 99.0f;
+        }
+        const auto t = ToTracker(ReadWorld(c).pos);
+        if (!t) {
+            return 99.0f;
+        }
+        const float dx = t->x - g_map.gun.x, dy = t->y - g_map.gun.y, dz = t->z - g_map.gun.z;
+        return std::sqrt(dx * dx + dy * dy + dz * dz);
+    };
+    if (part != nullptr && part->found && at_hand(mesh) > 0.35f) {
+        part = nullptr;
+    }
     if (part == nullptr || !part->found) {
-        for (u64 off = 0x160; off < 0x800 && (part == nullptr || !part->found); off += 8) {
+        part = nullptr;
+        for (u64 off = 0x160; off < 0x800; off += 8) {
             if (!Readable(gun + off, 8)) {
                 break;
             }
@@ -3231,10 +3274,16 @@ static void WhiteParts(u64 world) {
             }
             const RackPart* p = FindRackPart(c);
             if (p != nullptr && p->found) {
-                mesh = c;
-                part = p;
-                LOG_INFO(Lib_Move, "White parts: gun {:#x} model found at +{:#x} ({:#x})", gun,
-                         off, c);
+                const float d = at_hand(c);
+                LOG_INFO(Lib_Move,
+                         "White parts: gun {:#x} has a model at +{:#x} ({:#x}), {:.2f} m from the "
+                         "gun controller",
+                         gun, off, c, d);
+                if (d <= 0.35f) {
+                    mesh = c;
+                    part = p;
+                    break;
+                }
             }
         }
     }
@@ -3243,10 +3292,11 @@ static void WhiteParts(u64 world) {
         piece = &pieces.back();
     }
     if (part == nullptr || !part->found || part->bone == 0 || !Readable(mesh, 0x1b0)) {
-        if (piece->actor == 0) {
-            piece->actor = 1; // not tried again for this gun on this map
-            LOG_INFO(Lib_Move, "White parts: gun {:#x} has no moving part found on {:#x}", gun,
-                     mesh);
+        // Looked for again in 2 s (the gun may not be at the hand yet).
+        static u32 misses = 0;
+        if ((misses++ % 20) == 0) {
+            LOG_INFO(Lib_Move, "White parts: gun {:#x}: no model with a moving part at the hand",
+                     gun);
         }
         return;
     }
@@ -3332,6 +3382,9 @@ static void WhiteParts(u64 world) {
                              z.tall / 100.0f * w.size.z,
                              0.0f};
     reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(piece->actor, xf, 0, 0, 0);
+    if (piece->mesh != mesh) {
+        piece->attached = false; // on another of the gun's models before
+    }
     if (!piece->attached) {
         // Fixed on the moving part's bone, keeping the place just set (as the grenade).
         piece->attached =
@@ -3340,6 +3393,7 @@ static void WhiteParts(u64 world) {
         reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(piece->actor, xf, 0, 0, 0);
     }
     piece->mesh = mesh;
+    piece->version = version;
     show(piece->actor, true);
     LOG_INFO(Lib_Move,
              "White parts: on gun {:#x}, part {} ({:.1f} x {:.1f} x {:.1f} cm) at ({:.0f} {:.0f} "
@@ -3512,7 +3566,7 @@ static void TendXmas(u64 world, const WorldPlace& start) {
     using SetIntensity = void(PS4_SYSV_ABI*)(u64, float);
     static const bool on = [] {
         const char* value = std::getenv("SHADPS4_VR_XMAS");
-        return value == nullptr || value[0] != '0';
+        return value != nullptr && value[0] == '1'; // off unless asked for (19 Dec: menu crashes)
     }();
     static u64 done_world = 0;
     static bool in_menu = false;
@@ -3820,7 +3874,7 @@ static void MenuTick() {
     // crash at 0x801d2775e twice in the main menu while it looked).
     static const bool xmas_on = [] {
         const char* value = std::getenv("SHADPS4_VR_XMAS");
-        return value == nullptr || value[0] != '0';
+        return value != nullptr && value[0] == '1'; // off unless asked for (19 Dec: menu crashes)
     }();
     if (!xmas_on) {
         return;

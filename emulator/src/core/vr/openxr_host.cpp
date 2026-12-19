@@ -1648,6 +1648,37 @@ struct OpenXrHost::Impl {
                             LOG_INFO(Core_Vr, "Manual reload: charging handle glow off");
                         }
                     }
+                    // 19 Dec (G: "still got the white orb instead of the part being painted"):
+                    // the orb is left out while the white parts are on (white_parts.txt without
+                    // "off"); the white piece on the part shows what to pull instead.
+                    {
+                        static bool white_parts = true;
+                        static auto checked = std::chrono::steady_clock::time_point{};
+                        const auto now = std::chrono::steady_clock::now();
+                        if (now - checked > std::chrono::seconds(3)) {
+                            checked = now;
+                            white_parts = true;
+                            if (const char* base = std::getenv("LOCALAPPDATA")) {
+                                const std::string path =
+                                    std::string{base} +
+                                    "\\com.fzh-resurrection.launcher\\white_parts.txt";
+                                if (FILE* f = std::fopen(path.c_str(), "r")) {
+                                    char line[512];
+                                    while (std::fgets(line, sizeof(line), f) != nullptr) {
+                                        if (std::strncmp(line, "off", 3) == 0) {
+                                            white_parts = false;
+                                        }
+                                    }
+                                    std::fclose(f);
+                                } else {
+                                    white_parts = false;
+                                }
+                            }
+                        }
+                        if (white_parts) {
+                            glow.reset();
+                        }
+                    }
                     rack_glow.Set(glow);
                 }
                 {
@@ -1836,9 +1867,15 @@ struct OpenXrHost::Impl {
                     LOG_INFO(Core_Vr, "Grenade: called off (weapon changed)");
                     grenade = false;
                 }
+                // 19 Dec (G: "as I threw the grenade, I shot the pistol as well"): the gun's
+                // trigger stays eaten for 0.6 s after a throw as well as until it is let go, so
+                // the press that throws never reaches the gun shown again.
+                static auto eat_until = std::chrono::steady_clock::time_point{};
                 if (grenade) {
                     g_eat_trigger = true;
-                } else if (main_trigger < 0.2f) {
+                    eat_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+                } else if (main_trigger < 0.1f &&
+                           std::chrono::steady_clock::now() >= eat_until) {
                     g_eat_trigger = false;
                 }
                 grip_was = squeezed;

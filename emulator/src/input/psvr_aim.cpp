@@ -279,7 +279,7 @@ void Run() {
 
 void StartPsvrAim() {
     const char* value = std::getenv("SHADPS4_AIM");
-    if (value != nullptr && value[0] == '0') {
+    if (value == nullptr || value[0] != '1') { // off unless SHADPS4_AIM=1 (PS VR Aim owners)
         return;
     }
     static std::once_flag once;

@@ -608,6 +608,16 @@ impl Settings {
             // still there with the grain quantization off). Tonemapper quality 3 keeps contrast,
             // vignette and tint, and drops the grain.
             v.push("r.Tonemapper.Quality=3".into());
+            // The other camera effects that soften a headset's picture (19 Dec, G after the
+            // grain went: "any other bits we can do?"): colour fringing, depth of field and
+            // motion blur off.
+            v.push("r.SceneColorFringeQuality=0".into());
+            v.push("r.DepthOfFieldQuality=0".into());
+            v.push("r.MotionBlurQuality=0".into());
+            // 19 Dec (G: players far off look darker and rougher until they come close): the
+            // characters keep their full model at every distance (a negative bias clamps to the
+            // first, most detailed one).
+            v.push("r.SkeletalMeshLODBias=-10".into());
         }
         v
     }
@@ -912,10 +922,11 @@ mod tests {
             mod_reborn_title: false,
             ..Settings::default()
         };
-        assert_eq!(
-            Settings { mod_reborn_title: true, ..s.clone() }.pak_inputs().last().map(String::as_str),
-            Some(crate::title::TITLE)
-        );
+        // The title input is there when asked for (0.7.0's asset fixes come after it).
+        assert!(Settings { mod_reborn_title: true, ..s.clone() }
+            .pak_inputs()
+            .iter()
+            .any(|a| a == crate::title::TITLE));
         assert_eq!(
             s.pak_inputs(),
             vec![
