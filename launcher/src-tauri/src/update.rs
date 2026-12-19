@@ -17,7 +17,13 @@ pub struct UpdateInfo {
     available: bool,
     current: String,
     latest: Option<String>,
-    notes: Vec<String>,
+    notes: Vec<NoteGroup>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct NoteGroup {
+    heading: Option<String>,
+    items: Vec<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -46,14 +52,30 @@ pub fn configured(app: &AppHandle) -> bool {
     key.is_some_and(|k| !k.trim().is_empty() && k != PUBKEY_PLACEHOLDER)
 }
 
-/// The release notes as list items: one per non-empty line, without a leading "-" or "*".
-pub fn notes(body: Option<&str>) -> Vec<String> {
-    body.unwrap_or_default()
-        .lines()
-        .map(|l| l.trim().trim_start_matches(['-', '*']).trim())
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect()
+/// The release notes as groups of list items (docs/releasing.md). When some lines start with "-"
+/// or "*", the other non-empty lines are headings of the marked lines after them; otherwise every
+/// line is an item of one group without a heading. Headings without items are dropped.
+pub fn notes(body: Option<&str>) -> Vec<NoteGroup> {
+    let lines: Vec<&str> = body.unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let marked = |l: &str| l.starts_with(['-', '*']);
+    let sectioned = lines.iter().any(|l| marked(l));
+    let mut groups: Vec<NoteGroup> = Vec::new();
+    for line in lines {
+        if sectioned && !marked(line) {
+            groups.push(NoteGroup { heading: Some(line.to_string()), items: Vec::new() });
+            continue;
+        }
+        let item = line.trim_start_matches(['-', '*']).trim();
+        if item.is_empty() {
+            continue;
+        }
+        match groups.last_mut() {
+            Some(group) => group.items.push(item.to_string()),
+            None => groups.push(NoteGroup { heading: None, items: vec![item.to_string()] }),
+        }
+    }
+    groups.retain(|g| !g.items.is_empty());
+    groups
 }
 
 fn info(app: &AppHandle, update: Option<&Update>) -> UpdateInfo {
@@ -222,10 +244,62 @@ pub fn install(app: &AppHandle) -> Res<()> {
 mod tests {
     use super::*;
 
+    fn group(heading: Option<&str>, items: &[&str]) -> NoteGroup {
+        NoteGroup { heading: heading.map(str::to_string), items: items.iter().map(|i| i.to_string()).collect() }
+    }
+
     #[test]
-    fn release_notes_become_list_items() {
-        assert_eq!(notes(Some("- Faster start\n\n* Fixed the relay\r\nPlain line \n")), ["Faster start", "Fixed the relay", "Plain line"]);
+    fn notes_without_markers_are_one_group_of_lines() {
+        assert_eq!(notes(Some("Faster start\n\nFixed the relay\r\nPlain line \n")), [group(None, &["Faster start", "Fixed the relay", "Plain line"])]);
         assert!(notes(None).is_empty());
+        assert!(notes(Some(" \n\n")).is_empty());
+    }
+
+    #[test]
+    fn marked_lines_go_under_the_heading_before_them() {
+        let body = "- Before any heading\n\nNew  \n- Faster start \r\n\n* Fixed the relay\n\t\nFixes\n-  Spaced  \n";
+        assert_eq!(
+            notes(Some(body)),
+            [group(None, &["Before any heading"]), group(Some("New"), &["Faster start", "Fixed the relay"]), group(Some("Fixes"), &["Spaced"])]
+        );
+    }
+
+    #[test]
+    fn headings_without_items_are_dropped() {
+        assert_eq!(notes(Some("New\n\nFixes\n- One fix\n\nKnown issues\n")), [group(Some("Fixes"), &["One fix"])]);
+        assert_eq!(notes(Some("New\n-\nFixes\n- One fix")), [group(Some("Fixes"), &["One fix"])]);
+    }
+
+    #[test]
+    fn the_0_7_0_notes_have_three_sections() {
+        let body = "New\n\
+            - Field of view: play with your own headset's field of view (now the default) or the original PlayStationVR one. Graphics > Image.\n\
+            - Walk direction: walk where you look or where your weapon points. Controllers > Movement.\n\
+            - Private matches now give XP and coins. The host needs this version.\n\
+            - Players online are shown above PLAY button.\n\
+            \n\
+            Improvements\n\
+            - Aim calibration down to the millimetre for more precision\n\
+            - 120 Hz headsets now run the game at 120 fps.\n\
+            - Tracers fly faster and end where the shot lands.\n\
+            \n\
+            Fixes\n\
+            - The screen no longer flashes black on the first bullet impact of a map.\n\
+            - Surfaces no longer turn black for a moment during a match.\n\
+            - The nerve gas mine shows its own picture in the loadout.\n\
+            - The emulator no longer crashes during long recording sessions (Dev testing only).\n";
+        let groups = notes(Some(body));
+        let shape: Vec<(Option<&str>, usize)> = groups.iter().map(|g| (g.heading.as_deref(), g.items.len())).collect();
+        assert_eq!(shape, [(Some("New"), 4), (Some("Improvements"), 3), (Some("Fixes"), 4)]);
+        assert_eq!(groups[0].items[2], "Private matches now give XP and coins. The host needs this version.");
+        assert_eq!(groups[1].items[0], "Aim calibration down to the millimetre for more precision");
+        assert_eq!(groups[2].items[3], "The emulator no longer crashes during long recording sessions (Dev testing only).");
+    }
+
+    #[test]
+    fn note_groups_serialize_for_the_ui() {
+        let json = serde_json::to_value(notes(Some("Plain line"))).unwrap();
+        assert_eq!(json, serde_json::json!([{ "heading": null, "items": ["Plain line"] }]));
     }
 
     #[test]

@@ -233,7 +233,10 @@ async function onClick(e: MouseEvent): Promise<void> {
           { label: th("dialog.updateNotes.later") },
           { label: th("dialog.updateNotes.confirm"), cls: "fill", fn: () => void setTimeout(() => void downloadUpdate()) },
         ],
-        `<ul>${UPD.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`,
+        `<div class="b-notes">${UPD.notes
+          .map((g) => `${g.heading ? `<h6>${esc(g.heading)}</h6>` : ""}<ul>${g.items.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`)
+          .join("")}</div>`,
+        true,
       );
       return;
     } else if (a === "download") {

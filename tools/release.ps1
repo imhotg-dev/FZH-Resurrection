@@ -4,7 +4,7 @@
 # and the GitHub CLI (gh) signed in for -Publish.
 #
 #   powershell -ExecutionPolicy Bypass -File tools\release.ps1 -Server <public server address>
-#              -Notes "First public release" [-FormerServers <former address>] [-Publish]
+#              -NotesFile <notes.txt> [-FormerServers <former address>] [-Publish]
 #
 # The private key is TAURI_SIGNING_PRIVATE_KEY (a path or the key itself), else
 # %USERPROFILE%\.tauri\fzh-resurrection.key.
@@ -14,7 +14,10 @@
 #           first 8 in the order of the list
 # -FormerServers  optional, compiled in as FZH_FORMER_SERVERS: the addresses the community server
 #           had before it moved, separated by commas, so that players stay signed in
-# -Notes    one change per line; shown by the launcher under About > What's new
+# -NotesFile  the release notes (UTF-8): heading lines such as "New" or "Fixes", each followed by
+#           its changes on lines that start with "- " (docs\releasing.md). The launcher shows them
+#           under About > What's new and they are the body of the GitHub release
+# -Notes    the same text given directly instead of -NotesFile
 # -Publish  tag v<version>, push it and create the release with the installer, its .sig and latest.json
 #
 # The key's password comes from TAURI_SIGNING_PRIVATE_KEY_PASSWORD, else from Windows Credential
@@ -25,7 +28,8 @@
 #   powershell -ExecutionPolicy Bypass -File tools\release.ps1 -ForgetPassword
 param([Parameter(Mandatory = $true, ParameterSetName = 'Release')][string]$Server,
       [Parameter(ParameterSetName = 'Release')][string]$FormerServers,
-      [Parameter(Mandatory = $true, ParameterSetName = 'Release')][string]$Notes,
+      [Parameter(ParameterSetName = 'Release')][string]$Notes,
+      [Parameter(ParameterSetName = 'Release')][string]$NotesFile,
       [Parameter(ParameterSetName = 'Release')][switch]$Publish,
       [Parameter(Mandatory = $true, ParameterSetName = 'Store')][switch]$StorePassword,
       [Parameter(Mandatory = $true, ParameterSetName = 'Forget')][switch]$ForgetPassword)
@@ -95,6 +99,9 @@ if ($ForgetPassword) {
     exit 0
 }
 
+. (Join-Path $PSScriptRoot 'release-notes.ps1')
+$Notes = Get-ReleaseNotes $Notes $NotesFile
+
 $repo = Split-Path -Parent $PSScriptRoot
 $launcher = Join-Path $repo 'launcher'
 $conf = Get-Content (Join-Path $launcher 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
@@ -153,13 +160,10 @@ if (-not (Test-Path $signature)) { throw "No signature next to the installer: $s
 # GitHub replaces the spaces of an uploaded file name with dots.
 $url = "https://github.com/lilium360/FZH-Resurrection/releases/download/$tag/FZH.Resurrection_${version}_x64-setup.exe"
 $latest = Join-Path $out 'latest.json'
-$json = [ordered]@{
-    version   = $version
-    notes     = $Notes
-    pub_date  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    platforms = [ordered]@{ 'windows-x86_64' = [ordered]@{ signature = (Get-Content $signature -Raw).Trim(); url = $url } }
-} | ConvertTo-Json -Depth 5
-[IO.File]::WriteAllText($latest, $json)
+[IO.File]::WriteAllText($latest, (New-LatestJson $version $Notes ([IO.File]::ReadAllText($signature).Trim()) $url))
+# gh gets the notes from a file: a command-line argument would lose their double quotes.
+$notesOut = Join-Path $out 'release-notes.txt'
+[IO.File]::WriteAllText($notesOut, $Notes)
 Write-Host "Built $installer"
 
 if (-not $Publish) {
@@ -169,6 +173,6 @@ if (-not $Publish) {
 git -C $repo tag $tag
 git -C $repo push origin $tag
 if ($LASTEXITCODE) { throw 'Pushing the tag failed' }
-gh release create $tag $installer $signature $latest --repo lilium360/FZH-Resurrection --title "FZH Resurrection $version" --notes $Notes
+gh release create $tag $installer $signature $latest --repo lilium360/FZH-Resurrection --title "FZH Resurrection $version" --notes-file $notesOut
 if ($LASTEXITCODE) { throw 'Creating the release failed' }
 Write-Host "Published $tag. Check https://github.com/lilium360/FZH-Resurrection/releases/latest/download/latest.json"

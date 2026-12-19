@@ -384,7 +384,13 @@ export interface UpdateInfo {
   available: boolean;
   current: string;
   latest: string | null;
-  notes: string[];
+  notes: NoteGroup[];
+}
+
+/** A section of the release notes: a heading such as "Fixes" (null before any heading) and its items. */
+export interface NoteGroup {
+  heading: string | null;
+  items: string[];
 }
 
 export interface UpdateProgress {
