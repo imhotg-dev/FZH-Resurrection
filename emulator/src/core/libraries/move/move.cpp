@@ -1170,13 +1170,13 @@ static bool ShowNadeActor(u64 gun, u64 nade_mesh) {
         // Collision off (AActor::SetActorEnableCollision, vtable +0x2c0, as the chest
         // magazines): 18 Dec, G: "both my hands are juttering" - the hands and the throw arc
         // kept hitting it, and the arc's start came out as nan.
+        // 19 Dec: vtable +0x2c0 is SetActorHiddenInGame, not collision, so the model still
+        // blocked (hands kept shaking). The real AActor::SetActorEnableCollision is 0x1a0e0f0,
+        // called by its native thunk 0x25dbe40.
         if (g_nade_actor >= 0x1000000000ULL && Readable(g_nade_actor, 0x160)) {
             using SetBoolFn = void(PS4_SYSV_ABI*)(u64, u8);
-            const u64 coll_fn = *reinterpret_cast<const u64*>(
-                *reinterpret_cast<const u64*>(g_nade_actor) + 0x2c0);
-            if (InTitleCode(coll_fn)) {
-                reinterpret_cast<SetBoolFn>(coll_fn)(g_nade_actor, 0);
-            }
+            reinterpret_cast<SetBoolFn>(0x801a0e0f0ULL)(g_nade_actor, 0);
+            LOG_INFO(Lib_Move, "Grenade in hand: own model's collision switched off");
         }
     }
     const u64 comp = g_nade_actor >= 0x1000000000ULL && Readable(g_nade_actor, 0x160)
@@ -1595,8 +1595,16 @@ static s32 GunRounds(u64 gun) {
     return InTitleCode(fn) ? reinterpret_cast<CallInt>(fn)(gun) : 0;
 }
 
+// 19 Dec (G: the white glow stayed in front of the face after a match): only while the gun is
+// still being looked after (TendWeapon stops when the match ends, leaving the flag set).
+static std::atomic<s64> g_rack_stamp_ms{0};
+static s64 RackNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 bool NeedsRack() {
-    return g_needs_rack.load();
+    return g_needs_rack.load() && RackNowMs() - g_rack_stamp_ms.load() < 500;
 }
 
 bool TakePouchEmpty() {
@@ -3517,6 +3525,7 @@ static void TendWeapon(u64 anim) {
         // A rack is wanted while the gun waiting for it is the one in the hands (17 Dec: the
         // rifle's glow followed onto the pistol).
         g_needs_rack.store(g_unracked_mag != 0 && g_held_gun == g_unracked_index);
+        g_rack_stamp_ms.store(RackNowMs());
         PlaceRackPart();
         TendHandMagazine();
         // The borrowed part gets its own mesh back before the gun's parts are shown again (18 Dec:
