@@ -80,6 +80,10 @@ public:
     /// Whether somebody is looking: the session is running and the runtime shows its frames.
     bool IsShowing() const;
 
+    /// When a headset controller's trigger (R2) was last pulled, in steady-clock nanoseconds;
+    /// 0 if never.
+    static s64 LastTriggerPull();
+
     /// The name of the sound output and input of the headset as the system lists them, empty
     /// if the runtime does not say.
     std::string AudioOutputName() const;

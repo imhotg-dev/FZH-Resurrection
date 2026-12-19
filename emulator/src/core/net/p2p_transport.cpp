@@ -362,10 +362,14 @@ std::optional<Clock::time_point> Transport::EarliestDeadline() const {
     if (!traffic_.empty() && (!earliest || traffic_report_ < *earliest)) {
         earliest = traffic_report_;
     }
+    if (!delayed_.empty() && (!earliest || delayed_.front().due < *earliest)) {
+        earliest = delayed_.front().due;
+    }
     return earliest;
 }
 
 void Transport::RunTimers(Clock::time_point now) {
+    SendDelayed(Clock::now());
     RelayTimer(now);
     if (!traffic_.empty() && now >= traffic_report_) {
         ReportTraffic(now);
@@ -517,7 +521,41 @@ Error Transport::SendPacket(std::span<const u8> packet, const Endpoint& to) {
     return error;
 }
 
+void Transport::SetOutgoingDelayForTesting(Clock::duration delay, Clock::duration jitter) {
+    std::scoped_lock lock{mutex_};
+    delay_for_testing_ = delay;
+    jitter_for_testing_ = jitter;
+}
+
 Error Transport::SendDirect(std::span<const u8> packet, const Endpoint& to) {
+    if (delay_for_testing_ <= Clock::duration{} && jitter_for_testing_ <= Clock::duration{}) {
+        return SendNow(packet, to);
+    }
+    auto due = Clock::now() + delay_for_testing_;
+    if (jitter_for_testing_ > Clock::duration{}) {
+        loss_rng_ ^= loss_rng_ << 13;
+        loss_rng_ ^= loss_rng_ >> 7;
+        loss_rng_ ^= loss_rng_ << 17;
+        due += Clock::duration{static_cast<Clock::rep>(
+            loss_rng_ % static_cast<u64>(jitter_for_testing_.count() + 1))};
+    }
+    const auto after = std::ranges::upper_bound(delayed_, due, {}, &DelayedPacket::due);
+    delayed_.insert(after, {due, {packet.begin(), packet.end()}, to});
+    if (due < sleeping_until_) {
+        sleeping_until_ = due;
+        kick_.Signal();
+    }
+    return Error::Ok;
+}
+
+void Transport::SendDelayed(Clock::time_point now) {
+    while (!delayed_.empty() && delayed_.front().due <= now) {
+        SendNow(delayed_.front().packet, delayed_.front().to);
+        delayed_.pop_front();
+    }
+}
+
+Error Transport::SendNow(std::span<const u8> packet, const Endpoint& to) {
     const auto r =
         Host::SendTo(socket_, packet.data(), packet.size(), 0, to.Sockaddr(), to.Length());
     return r.error;

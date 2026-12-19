@@ -45,7 +45,9 @@ RESERVED_NAMES = {"root", "server", "sony", "psn", "mod", "mods", "null", "undef
 OAUTH_CLIENT = "fzh-backend"
 OAUTH_REDIRECT = "orbis://games"
 
-PROTECTED_FIELDS = {"objectId", "uniqueNetId", "nickname", "createdAt", "updatedAt", "userPrefs"}
+# FWXP01 is where the game would keep when a double-XP entitlement was first used (minutes) and
+# ends the bonus 24 hours later; never stored, every session of a double-XP event starts afresh.
+PROTECTED_FIELDS = {"objectId", "uniqueNetId", "nickname", "createdAt", "updatedAt", "userPrefs", "FWXP01"}
 MAX_FIELDS = 256
 MAX_FIELD_NAME = 64
 MAX_VALUE = 4096

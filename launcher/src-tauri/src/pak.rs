@@ -213,16 +213,11 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
         let golden = std::fs::read(root.join("reference.pak")).unwrap();
         let src = root.join("pak-src");
-        let files = vec![
-            (
-                "firewall/Config/DefaultEngine.ini".to_string(),
-                std::fs::read(src.join("firewall").join("Config").join("DefaultEngine.ini")).unwrap(),
-            ),
-            (
-                "firewall/Config/PS4/PS4Engine.ini".to_string(),
-                std::fs::read(src.join("firewall").join("Config").join("PS4").join("PS4Engine.ini")).unwrap(),
-            ),
-        ];
+        let names = ["firewall/Config/DefaultEngine.ini", "firewall/Config/DefaultGame.ini", "firewall/Config/PS4/PS4Engine.ini"];
+        let files: Vec<(String, Vec<u8>)> = names
+            .iter()
+            .map(|name| (name.to_string(), std::fs::read(src.join(name)).unwrap()))
+            .collect();
         assert_eq!(write(&files), golden);
     }
 }

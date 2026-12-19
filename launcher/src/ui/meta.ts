@@ -3,11 +3,13 @@ import {
   ANTIALIASING_MODES,
   CONTROLLER_INPUTS,
   DPAD_SHIFTS,
+  FOV_SOURCES,
   FRAME_RATES,
   GAME_LANGUAGES,
   LAUNCHER_LANGUAGES,
   PIXEL_DENSITIES,
   SHADOW_QUALITIES,
+  WALK_DIRECTIONS,
   type PickKind,
   type Settings,
 } from "../backend";
@@ -21,6 +23,8 @@ export interface SettingMeta {
   o?: readonly string[];
   a?: readonly [number, number, number];
   u?: string;
+  /** A slider with a field to type the value in: [field units per setting unit, unit shown, decimals]. */
+  n?: readonly [number, string, number];
   x?: "notVerified";
   st?: boolean;
 }
@@ -30,12 +34,12 @@ export const M: Partial<Record<SettingKey, SettingMeta>> = {
   microphone: { t: "sel" },
   audioOutput: { t: "sel" },
   gameLanguage: { t: "sel", o: GAME_LANGUAGES },
-  gripRight: { t: "sld", a: [-0.5, 0.5, 0.01], u: " m" },
-  gripUp: { t: "sld", a: [-0.5, 0.5, 0.01], u: " m" },
-  gripForward: { t: "sld", a: [-0.2, 0.8, 0.01], u: " m" },
-  gripPitch: { t: "sld", a: [-90, 90, 0.5], u: "°" },
-  gripYaw: { t: "sld", a: [-90, 90, 0.5], u: "°" },
-  gripRoll: { t: "sld", a: [-90, 90, 0.5], u: "°" },
+  gripRight: { t: "sld", a: [-0.5, 0.5, 0.001], n: [1000, "mm", 0] },
+  gripUp: { t: "sld", a: [-0.5, 0.5, 0.001], n: [1000, "mm", 0] },
+  gripForward: { t: "sld", a: [-0.2, 0.8, 0.001], n: [1000, "mm", 0] },
+  gripPitch: { t: "sld", a: [-90, 90, 0.1], n: [1, "°", 1] },
+  gripYaw: { t: "sld", a: [-90, 90, 0.1], n: [1, "°", 1] },
+  gripRoll: { t: "sld", a: [-90, 90, 0.1], n: [1, "°", 1] },
   bindCross: { t: "sel", o: CONTROLLER_INPUTS },
   bindCircle: { t: "sel", o: CONTROLLER_INPUTS },
   bindSquare: { t: "sel", o: CONTROLLER_INPUTS },
@@ -48,11 +52,13 @@ export const M: Partial<Record<SettingKey, SettingMeta>> = {
   bindR3: { t: "sel", o: CONTROLLER_INPUTS },
   bindOptions: { t: "sel", o: CONTROLLER_INPUTS },
   dpadShift: { t: "sel", o: DPAD_SHIFTS },
+  walkDirection: { t: "seg", o: WALK_DIRECTIONS },
   frameRate: { t: "seg", o: FRAME_RATES },
   asyncShaders: { t: "tog" },
   pixelDensity: { t: "sel", o: PIXEL_DENSITIES },
   sharpness: { t: "sld", a: [0, 1, 0.05] },
   brightness: { t: "sld", a: [50, 120, 5], u: "%" },
+  fovSource: { t: "seg", o: FOV_SOURCES },
   fieldOfView: { t: "sld", a: [50, 100, 1], u: "%" },
   shadowQuality: { t: "seg", o: SHADOW_QUALITIES },
   anisotropicFiltering: { t: "seg", o: ANISOTROPIC_FILTERS, x: "notVerified" },

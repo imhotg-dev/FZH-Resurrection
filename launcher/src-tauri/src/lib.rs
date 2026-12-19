@@ -1,5 +1,6 @@
 pub mod account;
 mod accounts;
+mod assetfix;
 mod audio;
 pub mod avatar;
 mod backend_api;

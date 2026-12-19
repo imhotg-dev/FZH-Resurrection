@@ -25,7 +25,7 @@ import {
   stopGame,
 } from "./actions";
 import { picturePng } from "./avatar";
-import { esc, fmt, gb } from "./components";
+import { esc, fmt, fromTyped, gb, typed } from "./components";
 import { I } from "./icons";
 import { BINDS, GRIP, M, MENU, type ScreenId, type SettingKey } from "./meta";
 import { MODAL, ask, closeModal, confirmIt, modalEl, refresh, render, root, toast } from "./overlay";
@@ -233,7 +233,10 @@ async function onClick(e: MouseEvent): Promise<void> {
           { label: th("dialog.updateNotes.later") },
           { label: th("dialog.updateNotes.confirm"), cls: "fill", fn: () => void setTimeout(() => void downloadUpdate()) },
         ],
-        `<ul>${UPD.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`,
+        `<div class="b-notes">${UPD.notes
+          .map((g) => `${g.heading ? `<h6>${esc(g.heading)}</h6>` : ""}<ul>${g.items.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`)
+          .join("")}</div>`,
+        true,
       );
       return;
     } else if (a === "download") {
@@ -441,15 +444,42 @@ function onInput(e: Event): void {
     }
     return;
   }
+  const n = t.dataset.n;
+  if (isKey(n)) {
+    // A value typed next to a slider: taken while it is in range, marked while it is not.
+    const v = fromTyped(n, t.value);
+    t.parentElement?.classList.toggle("bad", v === null);
+    if (v === null) return;
+    setSetting(n, v);
+    moveSlider(n);
+    return;
+  }
   const k = t.dataset.k;
   if (!isKey(k)) return;
   if (t.type === "range") {
     setSetting(k, +t.value);
-    const a = M[k]?.a;
-    if (a) t.style.setProperty("--v", (((+t.value - a[0]) / (a[1] - a[0])) * 100).toFixed(1) + "%");
+    fill(t, k);
     const o = root.querySelector(`[data-out="${k}"]`);
     if (o) o.textContent = fmt(k);
+    const field = root.querySelector<HTMLInputElement>(`[data-n="${k}"]`);
+    if (field) {
+      field.value = typed(k);
+      field.parentElement?.classList.remove("bad");
+    }
   } else setSetting(k, t.value);
+}
+
+function fill(slider: HTMLInputElement, k: SettingKey): void {
+  const a = M[k]?.a;
+  if (a) slider.style.setProperty("--v", (((+S[k] - a[0]) / (a[1] - a[0])) * 100).toFixed(1) + "%");
+}
+
+/** Brings a setting's slider to the value just typed in its field. */
+function moveSlider(k: SettingKey): void {
+  const slider = root.querySelector<HTMLInputElement>(`input[type=range][data-k="${k}"]`);
+  if (!slider) return;
+  slider.value = String(S[k]);
+  fill(slider, k);
 }
 
 function onChange(e: Event): void {
@@ -472,6 +502,19 @@ function onChange(e: Event): void {
       },
       () => toast(t("toast.imageUnreadable"), true),
     );
+    return;
+  }
+  const n = el.dataset.n;
+  if (isKey(n)) {
+    // Leaving the field: an entry out of range goes to the nearest end, an unreadable one back.
+    const a = M[n]?.a;
+    const scale = M[n]?.n?.[0] ?? 1;
+    const v = el.value.trim() === "" || !a ? null : fromTyped(n, String(Math.min(a[1], Math.max(a[0], +el.value / scale)) * scale));
+    if (v !== null) setSetting(n, v);
+    // In place: drawing the screen again would take the focus away between two arrow presses.
+    el.value = typed(n);
+    el.parentElement?.classList.remove("bad");
+    moveSlider(n);
     return;
   }
   const k = el.dataset.k;

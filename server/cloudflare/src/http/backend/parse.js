@@ -6,7 +6,9 @@ import { nowIso } from "./store.js";
 // missions and match results.
 
 export const GAME_LOGIN_LIMIT = [20, 600];
-export const PROTECTED_FIELDS = new Set(["objectId", "uniqueNetId", "nickname", "createdAt", "updatedAt", "userPrefs"]);
+// FWXP01 is where the game would keep when a double-XP entitlement was first used (minutes) and
+// ends the bonus 24 hours later; never stored, every session of a doubleXp event starts afresh.
+export const PROTECTED_FIELDS = new Set(["objectId", "uniqueNetId", "nickname", "createdAt", "updatedAt", "userPrefs", "FWXP01"]);
 const MAX_FIELDS = 256;
 const MAX_FIELD_NAME = 64;
 const MAX_VALUE = 4096;
@@ -45,15 +47,16 @@ export const newObjectId = () => randomString(OBJECT_ID_ALPHABET, 10);
 const tokenHex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 // apply_ops. A match host also reports other players' results, so those (incrementsOnly) may
-// only add bounded amounts.
-export function applyOps(player, changes, incrementsOnly = false) {
+// only add bounded amounts. `boosts` multiplies what a stat gains (doubleCoins, privateRewards),
+// rounded down: never a loss, and never a value that is set.
+export function applyOps(player, changes, incrementsOnly = false, boosts = {}) {
     for (const [k, v] of Object.entries(changes)) {
         if (PROTECTED_FIELDS.has(k) || pyLen(k) > MAX_FIELD_NAME || (!has(player, k) && Object.keys(player).length >= MAX_FIELDS)) continue;
         if (isDict(v) && v.__op === "Increment") {
             const amount = has(v, "amount") ? v.amount : 0;
             if (!isNumber(amount) || (incrementsOnly && !(amount >= 0 && amount <= MAX_INCREMENT))) continue;
             const current = has(player, k) ? player[k] : 0;
-            player[k] = (isNumber(current) ? current : 0) + amount;
+            player[k] = (isNumber(current) ? current : 0) + (amount > 0 && has(boosts, k) ? Math.floor(amount * boosts[k]) : amount);
             continue;
         }
         if (incrementsOnly) continue;
@@ -204,13 +207,36 @@ function playerStats(hub, ctx, resource, query, fields) {
         pid = truthy(fromWhere) ? fromWhere : (query.get("objectId") ?? [null])[0];
     }
     const p = ownPlayer(hub, ctx, pid);
-    if (p === null) return INVALID_SESSION;
+    if (p === null) {
+        // A host reads the stats of the players that join it. Anyone playing may read another
+        // player's record, without the preferences; only its owner changes it.
+        const other = ctx.method === "GET" && typeof pid === "string" && hub.backend.anySessionFrom(ctx.ip) ? hub.backend.playerByObjectId(pid) : null;
+        if (other === null) return INVALID_SESSION;
+        const { userPrefs, ...shown } = other;
+        return { status: 200, payload: { results: [shown], count: 1 } };
+    }
     if (ctx.method === "PUT") {
-        applyOps(p, fields);
+        applyOps(p, fields, false, hub.flags.boosts());
         touch(hub, p);
         return { status: 200, payload: { updatedAt: p.updatedAt } };
     }
     return { status: 200, payload: { results: [p], count: 1 } };
+}
+
+// Whether the match a host reports from `ip` was private: one of the reported players who posts
+// from that address is in a private game session. The game keeps two NP sessions: the match's
+// (owner-bind, index 1; "Training Run" and public in solo training) and the squad's
+// (owner-migration, index 2), which is always private and says nothing about the match.
+function privateMatch(hub, ip, pids) {
+    const hosts = new Set();
+    for (const pid of pids) {
+        const p = hub.backend.session(pid, ip) ? hub.backend.playerByObjectId(pid) : null;
+        if (p !== null && typeof p.uniqueNetId === "string") hosts.add(p.uniqueNetId);
+    }
+    if (hosts.size === 0) return false;
+    return hub.sessions
+        .all()
+        .some((s) => s.sessionType === "owner-bind" && s.sessionPrivacy === "private" && s.members.some((m) => hosts.has(String(m.userId))));
 }
 
 function gameStats(hub, ctx, body, fields) {
@@ -219,13 +245,15 @@ function gameStats(hub, ctx, body, fields) {
     if (Array.isArray(body)) {
         // [{<playerStatsId>: {<stat>: {"__op": "Increment", "amount": n}}}], one entry per player of
         // the match, sent by the match host.
+        const pids = body.filter(isDict).flatMap((entry) => Object.keys(entry));
+        const boosts = hub.flags.boosts(hub.flags.all().privateRewards !== 1 && privateMatch(hub, ctx.ip, pids));
         hub.backend.transaction(() => {
             for (const entry of body) {
                 if (!isDict(entry)) continue;
                 for (const [pid, stats] of Object.entries(entry)) {
                     const p = hub.backend.playerByObjectId(pid);
                     if (p === null || !isDict(stats) || !hub.backend.session(pid)) continue;
-                    applyOps(p, stats, !hub.backend.session(pid, ctx.ip));
+                    applyOps(p, stats, !hub.backend.session(pid, ctx.ip), boosts);
                     touch(hub, p);
                 }
             }

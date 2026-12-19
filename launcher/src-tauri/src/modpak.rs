@@ -3,11 +3,15 @@
 
 use crate::icons;
 use crate::instance::Server;
+use crate::assetfix;
 use crate::pak;
 use std::path::Path;
 
 pub const DEFAULT_ENGINE: &str = "firewall/Config/DefaultEngine.ini";
 pub const PS4_ENGINE: &str = "firewall/Config/PS4/PS4Engine.ini";
+pub const DEFAULT_GAME: &str = "firewall/Config/DefaultGame.ini";
+/// The game's ini files the mod pak overrides, in the order `build_from_ini` takes them.
+pub const INI_FILES: [&str; 3] = [DEFAULT_ENGINE, PS4_ENGINE, DEFAULT_GAME];
 
 pub fn backend_url(server: &str) -> String {
     let at = Server::of(server);
@@ -17,6 +21,9 @@ pub fn backend_url(server: &str) -> String {
 
 /// The input that asks for the controller icons, followed by `Settings::icons_spec`.
 pub const ICONS: &str = "--icons=";
+/// `--fixes=<n>`: the fixes of the game's own data (`assetfix`) and ini files (`game_changes`),
+/// numbered so that a pak built before a fix existed is built again.
+pub const FIXES: &str = "--fixes=";
 
 type Change = (String, String, String);
 
@@ -40,7 +47,8 @@ pub fn changes(inputs: &[String]) -> (Vec<Change>, Vec<Change>) {
         change("/Script/OnlineSubsystemUtils.IpNetDriver", "ConnectionTimeout", "300.0"),
         change("/Script/OnlineSubsystemUtils.IpNetDriver", "InitialConnectTimeout", "300.0"),
     ];
-    let args: Vec<&String> = inputs.iter().filter(|a| !a.starts_with("--server=") && !a.starts_with(ICONS)).collect();
+    let args: Vec<&String> =
+        inputs.iter().filter(|a| !a.starts_with("--server=") && !a.starts_with(ICONS) && !a.starts_with(FIXES)).collect();
     let lobby: Vec<&String> = args.iter().copied().filter(|a| !a.contains('=')).collect();
     if let Some(players) = lobby.first() {
         default_engine.push(change("SystemSettings", "FCDebug.Session.PVEPlayers", players));
@@ -59,6 +67,12 @@ pub fn changes(inputs: &[String]) -> (Vec<Change>, Vec<Change>) {
         }
     }
     (default_engine, ps4_engine)
+}
+
+/// The changes to DefaultGame.ini: the host posts the players' stats (XP, coins) after private
+/// matches too, not only after public ones and solo training.
+pub fn game_changes() -> Vec<Change> {
+    vec![change("/Script/Firewall.FWGameInstance", "bEnableStatsInAllModes", "True")]
 }
 
 fn key_matches(line: &str, key: &str) -> bool {
@@ -92,30 +106,37 @@ fn decode(bytes: &[u8]) -> Result<String, String> {
     String::from_utf8(bytes.to_vec()).map_err(|_| "the game's ini file is not UTF-8".to_string())
 }
 
-/// The two ini files with the changes applied.
-fn ini_files(default_engine: &[u8], ps4_engine: &[u8], inputs: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let (de_changes, ps_changes) = changes(inputs);
-    let mut de = decode(default_engine)?;
-    for (s, k, v) in &de_changes {
-        de = set_ini(&de, s, k, v);
+fn apply(raw: &[u8], edits: &[Change]) -> Result<Vec<u8>, String> {
+    let mut text = decode(raw)?;
+    for (s, k, v) in edits {
+        text = set_ini(&text, s, k, v);
     }
-    let mut ps = decode(ps4_engine)?;
-    for (s, k, v) in &ps_changes {
-        ps = set_ini(&ps, s, k, v);
-    }
-    Ok(vec![(DEFAULT_ENGINE.to_string(), de.into_bytes()), (PS4_ENGINE.to_string(), ps.into_bytes())])
+    Ok(text.into_bytes())
 }
 
-/// Applies the changes to the two ini files and packs them.
-pub fn build_from_ini(default_engine: &[u8], ps4_engine: &[u8], inputs: &[String]) -> Result<Vec<u8>, String> {
-    Ok(pak::write(&ini_files(default_engine, ps4_engine, inputs)?))
+/// The ini files of `INI_FILES` with the changes applied.
+fn ini_files(ini: &[Vec<u8>], inputs: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let (de_changes, ps_changes) = changes(inputs);
+    Ok(vec![
+        (DEFAULT_ENGINE.to_string(), apply(&ini[0], &de_changes)?),
+        (PS4_ENGINE.to_string(), apply(&ini[1], &ps_changes)?),
+        (DEFAULT_GAME.to_string(), apply(&ini[2], &game_changes())?),
+    ])
+}
+
+/// Applies the changes to the ini files of `INI_FILES` and packs them.
+pub fn build_from_ini(ini: &[Vec<u8>], inputs: &[String]) -> Result<Vec<u8>, String> {
+    Ok(pak::write(&ini_files(ini, inputs)?))
 }
 
 pub fn build(game_pak: &Path, inputs: &[String]) -> Result<Vec<u8>, String> {
-    let ini = pak::read_files(game_pak, &[DEFAULT_ENGINE, PS4_ENGINE])?;
-    let mut files = ini_files(&ini[0], &ini[1], inputs)?;
+    let ini = pak::read_files(game_pak, &INI_FILES)?;
+    let mut files = ini_files(&ini, inputs)?;
     if let Some(spec) = inputs.iter().filter_map(|a| a.strip_prefix(ICONS)).last() {
         files.extend(icons::files(game_pak, spec)?);
+    }
+    if inputs.iter().any(|a| a.starts_with(FIXES)) {
+        files.extend(assetfix::files(game_pak)?);
     }
     Ok(pak::write(&files))
 }
@@ -147,6 +168,29 @@ mod tests {
     fn commented_and_prefixed_keys_do_not_match() {
         let t = "[A]\r\n;foo=1\r\nfoobar=2\r\n  foo  = 3\r\n";
         assert_eq!(set_ini(t, "A", "foo", "4"), "[A]\r\n;foo=1\r\nfoobar=2\r\nfoo=4\r\n");
+    }
+
+    #[test]
+    fn stats_in_all_modes_whatever_the_game_wrote() {
+        let set = |t: &str| {
+            let out = apply(t.as_bytes(), &game_changes()).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let section = "[/Script/Firewall.FWGameInstance]";
+        assert_eq!(
+            set(&format!("{section}\nbEnableAutoPlayPVE = False\nbEnableStatsInAllModes = False\n[Next]\n")),
+            format!("{section}\nbEnableAutoPlayPVE = False\nbEnableStatsInAllModes=True\n[Next]\n")
+        );
+        assert_eq!(
+            set(&format!("{section}\r\nbenablestatsinallmodes=false\r\n")),
+            format!("{section}\r\nbEnableStatsInAllModes=True\r\n")
+        );
+        assert_eq!(
+            set(&format!("{section}\nbEnableAutoPlayPVE = False\n")),
+            format!("{section}\nbEnableStatsInAllModes=True\nbEnableAutoPlayPVE = False\n")
+        );
+        assert_eq!(set("[A]\nx=1\n"), format!("[A]\nx=1\r\n\r\n{section}\r\nbEnableStatsInAllModes=True\r\n"));
+        assert_eq!(set("\u{feff}[A]\n"), format!("[A]\r\n\r\n{section}\r\nbEnableStatsInAllModes=True\r\n"));
     }
 
     #[test]
@@ -194,13 +238,33 @@ mod tests {
         }
     }
 
+    /// DefaultGame.ini of a real dump: one line changes, the switch that lets private matches award stats.
+    ///
+    ///   set FZH_MOD_GAME_PAK=<...\firewall\content\paks\firewall-ps4.pak>
+    ///   cargo test --lib live_stats_in_all_modes -- --ignored
+    #[test]
+    #[ignore]
+    fn live_stats_in_all_modes() {
+        let game_pak = std::path::PathBuf::from(std::env::var("FZH_MOD_GAME_PAK").expect("set FZH_MOD_GAME_PAK"));
+        let original = String::from_utf8(pak::read_files(&game_pak, &[DEFAULT_GAME]).unwrap().remove(0)).unwrap();
+        let ini = pak::read_files(&game_pak, &INI_FILES).unwrap();
+        let (_, changed) = ini_files(&ini, &[]).unwrap().remove(2);
+        let changed = String::from_utf8(changed).unwrap();
+        let (before, after) = ("bEnableStatsInAllModes = False", "bEnableStatsInAllModes=True");
+        let differ: Vec<(&str, &str)> = original.lines().zip(changed.lines()).filter(|(a, b)| a != b).collect();
+        assert_eq!(differ, vec![(before, after)]);
+        assert_eq!(original.len() - changed.len(), before.len() - after.len(), "same line endings");
+    }
+
     /// Golden pak written by `tools/modpak.py mod --ini-dir tests/fixtures/pak-src` with the lines of mod-inputs.txt.
     #[test]
     fn byte_identical_to_the_reference() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
         let src = root.join("pak-src").join("firewall").join("Config");
-        let de = std::fs::read(src.join("DefaultEngine.ini")).unwrap();
-        let ps = std::fs::read(src.join("PS4").join("PS4Engine.ini")).unwrap();
+        let ini: Vec<Vec<u8>> = INI_FILES
+            .iter()
+            .map(|name| std::fs::read(src.join(name.strip_prefix("firewall/Config/").unwrap())).unwrap())
+            .collect();
         let inputs: Vec<String> = std::fs::read_to_string(root.join("mod-inputs.txt"))
             .unwrap()
             .lines()
@@ -208,6 +272,6 @@ mod tests {
             .map(str::to_string)
             .collect();
         let golden = std::fs::read(root.join("mod-reference.pak")).unwrap();
-        assert_eq!(build_from_ini(&de, &ps, &inputs).unwrap(), golden);
+        assert_eq!(build_from_ini(&ini, &inputs).unwrap(), golden);
     }
 }

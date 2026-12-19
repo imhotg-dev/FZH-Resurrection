@@ -20,6 +20,7 @@ import {
   type Settings,
   type ShaderCacheState,
   type ShaderPackState,
+  type NoteGroup,
   type UpdateProgress,
 } from "../backend";
 import { t } from "../i18n";
@@ -119,7 +120,7 @@ export type UpdatePhase = "idle" | "checking" | "latest" | "available" | "downlo
 export const UPD = {
   cur: "",
   next: "",
-  notes: [] as string[],
+  notes: [] as NoteGroup[],
   phase: "idle" as UpdatePhase,
   hidden: false,
   prog: null as UpdateProgress | null,

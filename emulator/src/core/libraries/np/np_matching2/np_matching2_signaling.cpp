@@ -116,6 +116,10 @@ void QueueMatching2DeadForRoomPeers(ContextObject& ctx, OrbisNpMatching2RoomId r
             const auto peer_it = room->peers.find(member_id);
             if (peer_it != room->peers.end()) {
                 peer_it->second.status = kMatching2ConnInactive;
+                if (peer_it->second.sent_dead) {
+                    continue;
+                }
+                peer_it->second.sent_dead = true;
             }
             dead_members.push_back(member_id);
         }

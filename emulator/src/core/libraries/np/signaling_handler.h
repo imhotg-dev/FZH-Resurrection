@@ -33,5 +33,8 @@ void StartMatching2(NpMatching2::ContextObject& ctx);
 void StopMatching2(NpMatching2::ContextObject& ctx, s32 error_code);
 void StopMatching2(NpMatching2::ContextObject& ctx, NpMatching2::OrbisNpMatching2RoomId room_id,
                    s32 error_code);
+// Forgets the connection to a peer that left, unless another room or the title still uses it, so
+// that both ends start from the handshake if the peer comes back. No event is raised.
+void ReleaseUnusedTransport(s32 transport_id);
 
 } // namespace Libraries::Np::SignalingHandler

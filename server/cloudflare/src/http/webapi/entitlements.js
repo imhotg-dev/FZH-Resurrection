@@ -59,12 +59,18 @@ export function listVisible(hub, userId, titleId, serviceLabel) {
         const seen = byLabel.get(e.label);
         if (!seen || (seen.title_id === "" && e.title_id !== "")) byLabel.set(e.label, e);
     }
+    for (const e of granted(hub, serviceLabel)) byLabel.set(e.label, e);
     return [...byLabel.values()].sort((a, b) =>
         a.active_date !== b.active_date ? a.active_date - b.active_date : a.label < b.label ? -1 : a.label > b.label ? 1 : 0,
     );
 }
 
+// What the operator's switches (flags.js) hand every player, on the game's service label only.
+const granted = (hub, serviceLabel) => (serviceLabel === 0 ? hub.flags.grantedEntitlements(unixSeconds()) : []);
+
 function getVisible(hub, userId, titleId, serviceLabel, label) {
+    const flagged = granted(hub, serviceLabel).find((e) => e.label === label);
+    if (flagged) return flagged;
     const rows = hub.ctx.storage.sql
         .exec(
             `SELECT ${COLUMNS} FROM entitlement WHERE user_id=? AND service_label=? AND label=? AND title_id IN (?, '') ORDER BY title_id`,

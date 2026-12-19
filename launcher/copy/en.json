@@ -143,6 +143,7 @@
       "subtitle": "Set up your controllers here: where the rifle sits in your hand and which button does what.",
       "calibration": "Grip calibration",
       "reset": "Reset",
+      "movement": "Movement",
       "bindings": "Button map",
       "bindingsNote": "Which button on your controllers presses each PlayStation button of the game. Applies on the next launch.",
       "bindingsReset": "Restore defaults",
@@ -320,11 +321,13 @@
     "bindR3": { "label": "R3", "note": "Melee." },
     "bindOptions": { "label": "OPTIONS", "note": "Pause menu." },
     "dpadShift": { "label": "Directional buttons", "note": "Hold this and push the right stick to toggle weapon attachments; when you are down, to switch spectator cameras. A short press alone still does what that button is mapped to." },
+    "walkDirection": { "label": "Walk direction", "note": "Weapon walks where your weapon points, as in the original game; Head walks where you look. Applies the next time the game starts." },
     "frameRate": { "label": "Frame rate", "note": "Match your headset refresh rate. 90 recommended." },
     "asyncShaders": { "label": "Background shader compilation", "note": "Prevents stutter. Some objects may pop in a few frames late." },
     "pixelDensity": { "label": "Pixel density", "note": "1.0 = 2688×1512 (PS4 native) · 1.4 = 3764×2117 · 2.0 = 5376×3024." },
     "sharpness": { "label": "Sharpness", "note": "Counteracts the softness from TAA and upscaling." },
     "brightness": { "label": "Brightness", "note": "Adjusts the overall brightness; lower it if your headset shows grey blacks. Applies the next time the game starts." },
+    "fovSource": { "label": "Field of view of", "note": "Native PCVR draws your headset's own field of view. PlayStationVR draws the field of view of the original headset, as on PS4." },
     "fieldOfView": { "label": "Field of view", "note": "Narrower means sharper, with a black border." },
     "shadowQuality": { "label": "Dynamic shadows", "note": "Off removes the shadows of moving objects. The maps use precomputed lighting, so the difference is small." },
     "anisotropicFiltering": { "label": "Anisotropic filtering", "note": "Keeps angled surfaces sharp." },
@@ -436,6 +439,8 @@
 
   "input": { "a": "Right A", "b": "Right B", "x": "Left X", "y": "Left Y", "lgrip": "Left grip", "rgrip": "Right grip", "ltrigger": "Left trigger", "rtrigger": "Right trigger", "lstick": "Left stick click", "rstick": "Right stick click", "menu": "Left menu" },
   "dpadShift": { "rgrip": "Right grip + right stick", "lgrip": "Left grip + right stick", "menu": "Left menu + right stick", "rstick": "Right stick click + direction" },
+  "walkDirection": { "weapon": "Weapon", "head": "Head" },
+  "fovSource": { "headset": "Native PCVR", "psvr": "PlayStationVR" },
   "cache": {
     "title": "Shader cache",
     "pack": {

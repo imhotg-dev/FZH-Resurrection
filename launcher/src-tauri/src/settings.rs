@@ -57,6 +57,10 @@ const CONTROLLER_INPUTS: &[&str] =
     &["a", "b", "x", "y", "lgrip", "rgrip", "ltrigger", "rtrigger", "lstick", "rstick", "menu", "none"];
 /// The input held while the right stick gives the directional buttons.
 const DPAD_SHIFTS: &[&str] = &["rgrip", "lgrip", "menu", "rstick"];
+/// Where the left stick walks: where the weapon points, as the game has it, or where the head faces.
+const WALK_DIRECTIONS: &[&str] = &["weapon", "head"];
+/// Whose field of view the game draws: the host headset's own or a PlayStation VR's.
+const FOV_SOURCES: &[&str] = &["headset", "psvr"];
 const FRAME_RATES: &[&str] = &["60", "90", "120"];
 const PIXEL_DENSITIES: &[&str] = &["default", "0.5", "0.7", "0.85", "1.2", "1.4", "1.6", "1.8", "2.0"];
 const SHADOW_QUALITIES: &[&str] = &["default", "0"];
@@ -97,12 +101,16 @@ pub struct Settings {
     /// The input held while the right stick gives the directional buttons
     /// (`SHADPS4_XR_DPAD_SHIFT`).
     pub dpad_shift: String,
+    /// `SHADPS4_VR_MOVE_DIRECTION=head` for "head".
+    pub walk_direction: String,
     pub frame_rate: String,
     pub async_shaders: bool,
     pub pixel_density: String,
     pub sharpness: f64,
     /// Percent, 100 for the picture as the game draws it (`SHADPS4_VR_BRIGHTNESS`).
     pub brightness: f64,
+    /// `SHADPS4_VR_FOV_OF=headset` for "headset": `field_of_view` is then a share of it.
+    pub fov_source: String,
     pub field_of_view: f64,
     pub shadow_quality: String,
     pub anisotropic_filtering: String,
@@ -149,11 +157,13 @@ impl Default for Settings {
             bind_r3: "rstick".into(),
             bind_options: "menu".into(),
             dpad_shift: "rgrip".into(),
+            walk_direction: "weapon".into(),
             frame_rate: "90".into(),
             async_shaders: true,
             pixel_density: "default".into(),
             sharpness: 0.0,
             brightness: 100.0,
+            fov_source: "headset".into(),
             field_of_view: 100.0,
             shadow_quality: "default".into(),
             anisotropic_filtering: "default".into(),
@@ -244,11 +254,13 @@ impl Settings {
             bind_r3: choice("meta.bindR3.label", "R3", &self.bind_r3, CONTROLLER_INPUTS)?,
             bind_options: choice("meta.bindOptions.label", "OPTIONS", &self.bind_options, CONTROLLER_INPUTS)?,
             dpad_shift: choice("meta.dpadShift.label", "Directional buttons", &self.dpad_shift, DPAD_SHIFTS)?,
+            walk_direction: choice("meta.walkDirection.label", "Walk direction", &self.walk_direction, WALK_DIRECTIONS)?,
             frame_rate: choice("meta.frameRate.label", "Frame rate", &self.frame_rate, FRAME_RATES)?,
             async_shaders: self.async_shaders,
             pixel_density: choice("meta.pixelDensity.label", "Pixel density", &self.pixel_density, PIXEL_DENSITIES)?,
             sharpness: range("meta.sharpness.label", "Sharpness", self.sharpness, 0.0, 1.0)?,
             brightness: range("meta.brightness.label", "Brightness", self.brightness, 50.0, 120.0)?,
+            fov_source: choice("meta.fovSource.label", "Field of view of", &self.fov_source, FOV_SOURCES)?,
             field_of_view: fov,
             shadow_quality: choice("meta.shadowQuality.label", "Shadow quality", &self.shadow_quality, SHADOW_QUALITIES)?,
             anisotropic_filtering: choice("meta.anisotropicFiltering.label", "Anisotropic filtering", &self.anisotropic_filtering, ANISOTROPIC_FILTERS)?,
@@ -313,14 +325,14 @@ impl Settings {
     }
 
     /// The emulator environment of a warm-up round: no headset (`SHADPS4_OPENXR=0`, the game shows
-    /// in its window) and the input script that plays it.
+    /// in its window), the input script that plays it and the PlayStation VR's field of view.
     pub fn warmup_environment(&self, script: &str) -> Vec<(&'static str, String)> {
         let mut env = self.for_warmup().environment();
         for (k, v) in env.iter_mut() {
             match *k {
                 "SHADPS4_OPENXR" => *v = "0".into(),
                 "SHADPS4_INPUT_SCRIPT" => *v = script.into(),
-                "SHADPS4_VR_DESKTOP_VIEW" | "SHADPS4_VR_DESKTOP_CROP" => v.clear(),
+                "SHADPS4_VR_DESKTOP_VIEW" | "SHADPS4_VR_DESKTOP_CROP" | "SHADPS4_VR_FOV_OF" => v.clear(),
                 _ => {}
             }
         }
@@ -328,13 +340,14 @@ impl Settings {
     }
 
     /// The environment of a launch that only prepares the shaders and exits before the game runs:
-    /// the normal one without the headset.
+    /// the normal one without the headset, and so with the PlayStation VR's field of view.
     pub fn prepare_environment(&self) -> Vec<(&'static str, String)> {
         let mut env = self.environment();
         for (k, v) in env.iter_mut() {
             match *k {
                 "SHADPS4_OPENXR" => *v = "0".into(),
                 "SHADPS4_PREPARE_SHADERS" => *v = "1".into(),
+                "SHADPS4_VR_FOV_OF" => v.clear(),
                 _ => {}
             }
         }
@@ -415,6 +428,7 @@ impl Settings {
         env.push(("SHADPS4_VR_TWO_HAND", if aim && self.mod_two_hand_aim { "1" } else { "" }.into()));
         env.push(("SHADPS4_XR_BINDINGS", self.bindings()));
         env.push(("SHADPS4_XR_DPAD_SHIFT", self.dpad_shift.clone()));
+        env.push(("SHADPS4_VR_MOVE_DIRECTION", if self.walk_direction == "head" { "head" } else { "" }.into()));
         env.push(("SHADPS4_ASYNC_PIPELINES", if self.async_shaders { "1" } else { "0" }.into()));
         env.push((
             "SHADPS4_CONSOLE_LANGUAGE",
@@ -427,6 +441,7 @@ impl Settings {
         env.push(("SHADPS4_P2P_RELAY", at.relay_override().unwrap_or_default()));
         env.push(("SHADPS4_VR_SHARPEN", fmt_g(self.sharpness)));
         env.push(("SHADPS4_VR_BRIGHTNESS", fmt_g(self.brightness)));
+        env.push(("SHADPS4_VR_FOV_OF", if self.fov_source == "headset" { "headset" } else { "" }.into()));
         env.push((
             "SHADPS4_VR_FOV",
             if self.field_of_view == 100.0 { String::new() } else { format!("{}", self.field_of_view as i64) },
@@ -494,6 +509,7 @@ impl Settings {
         if self.mod_controller_icons {
             v.push(format!("{}{}", crate::modpak::ICONS, self.icons_spec()));
         }
+        v.push(format!("{}3", crate::modpak::FIXES));
         let address = self.server();
         let server = Server::services(&address);
         if server != LOCAL_SERVER {
@@ -576,7 +592,27 @@ mod tests {
         assert_eq!(e["SHADPS4_VR_REFRESH_RATE"], "90");
         assert_eq!(e["SHADPS4_OPENXR"], "1");
         assert_eq!(e["SHADPS4_FRAME_STATS"], "");
+        assert_eq!(e["SHADPS4_VR_FOV_OF"], "headset");
+        assert_eq!(e["SHADPS4_VR_MOVE_DIRECTION"], "");
         assert!(Settings::default().extra_args().is_empty());
+    }
+
+    #[test]
+    fn field_of_view_source_and_walk_direction() {
+        let psvr = Settings { fov_source: "psvr".into(), walk_direction: "head".into(), ..Settings::default() };
+        let e = env_map(&psvr.normalized().unwrap());
+        assert_eq!((e["SHADPS4_VR_FOV_OF"].as_str(), e["SHADPS4_VR_MOVE_DIRECTION"].as_str()), ("", "head"));
+        assert!(Settings { fov_source: "quest".into(), ..Settings::default() }.normalized().is_err());
+        assert!(Settings { walk_direction: "hand".into(), ..Settings::default() }.normalized().is_err());
+        // A settings file from before these settings gets the defaults.
+        let older = Settings::from_stored(&json!({"fieldOfView": 80}));
+        assert_eq!((older.fov_source.as_str(), older.walk_direction.as_str(), older.field_of_view), ("headset", "weapon", 80.0));
+        let stored = Settings::from_stored(&json!({"fovSource": "psvr", "walkDirection": "sideways"}));
+        assert_eq!((stored.fov_source.as_str(), stored.walk_direction.as_str()), ("psvr", "weapon"));
+        // No headset in a warm-up round or a shader preparation: the PlayStation VR's view, as before.
+        let warm: std::collections::HashMap<_, _> = Settings::default().warmup_environment("w.txt").into_iter().collect();
+        let prep: std::collections::HashMap<_, _> = Settings::default().prepare_environment().into_iter().collect();
+        assert_eq!((warm["SHADPS4_VR_FOV_OF"].as_str(), prep["SHADPS4_VR_FOV_OF"].as_str()), ("", ""));
     }
 
     #[test]
@@ -769,6 +805,7 @@ mod tests {
                 "r.MaxAnisotropy=16",
                 "r.DefaultFeature.AntiAliasing=2",
                 "r.PostProcessAAQuality=3",
+                "--fixes=3",
             ]
         );
         let s = Settings { frame_rate: "120".into(), antialiasing: "none".into(), ..Settings::default() };

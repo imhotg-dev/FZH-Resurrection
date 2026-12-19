@@ -266,8 +266,6 @@ describe("game authentication", () => {
         const attempts = [
             ["POST", "functions/getUserPrefs", { playerStatsId: a }],
             ["POST", "functions/setUserPrefs", { playerStatsId: a, data: "Qg==" }],
-            ["GET", `classes/PlayerStats/${a}`, undefined],
-            ["GET", `classes/PlayerStats?where={"objectId":"${a}"}&limit=1`, undefined],
             ["PUT", `classes/PlayerStats/${a}`, { Rank: { __op: "Increment", amount: 5 } }],
             ["GET", "classes/PlayerStats", undefined],
             ["POST", "functions/getUserPrefs", { playerStatsId: "0123456789" }],
@@ -278,6 +276,16 @@ describe("game authentication", () => {
                 expect([r.status, r.json], `${method} ${resource} ${ip}`).toEqual([403, { code: 209, error: "invalid session" }]);
             }
         }
+        // A host reads the stats of whoever joins it: another player's record is served to
+        // someone who is playing, without the preferences, and to nobody else.
+        for (const resource of [`classes/PlayerStats/${a}`, `classes/PlayerStats?where={"objectId":"${a}"}&limit=1`]) {
+            const seen = await parse("GET", resource, undefined, homeB);
+            expect([seen.status, seen.json.count], resource).toEqual([200, 1]);
+            expect(seen.json.results[0]).toMatchObject({ objectId: a });
+            expect(seen.json.results[0].userPrefs).toBeUndefined();
+            expect((await parse("GET", resource, undefined, elsewhere)).status, resource).toBe(403);
+        }
+        expect((await parse("GET", "classes/PlayerStats/0123456789", undefined, homeB)).status).toBe(403);
         expect((await parse("POST", "functions/getUserPrefs", { playerStatsId: a }, homeA)).json).toEqual({ result: "QQ==" });
         expect((await parse("GET", `classes/PlayerStats/${a}`, undefined, homeA)).json.results[0].Rank).toBeUndefined();
         expect((await parse("POST", "functions/getUserPrefs", { playerStatsId: b }, homeB)).status).toBe(200);

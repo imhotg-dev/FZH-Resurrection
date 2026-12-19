@@ -29,6 +29,7 @@
 #include "common/thread.h"
 #include "common/time_of_day.h"
 #include "core/vr/late_frame_wait.h"
+#include "core/vr/move_direction.h"
 #include "core/vr/openxr_banner_quad.h"
 #include "core/vr/openxr_host.h"
 #include "core/vr/two_hand_aim.h"
@@ -48,12 +49,15 @@
 #include <openxr/openxr_platform.h>
 
 #include "core/vr/openxr_view.h"
+#include "core/vr/picture_probe.h"
 
 namespace Core::Vr {
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+std::atomic<s64> g_last_trigger_pull{0};
 
 /// Images the title's frames are drawn into on their way to the headset: one being drawn, one
 /// waiting to be shown, one being copied, and one to spare.
@@ -400,6 +404,18 @@ struct OpenXrHost::Impl {
     std::array<vk::Fence, NumCommandBuffers> fences;
     u32 next_command_buffer{};
 
+    // SHADPS4_FRAME_STATS: a grid of points of every picture handed to the headset, read back
+    // once its copy is done (PictureProbe).
+    static constexpr u32 ProbePoints = PictureProbe::Points;
+    static constexpr vk::DeviceSize ProbeStride = PictureProbe::Stride;
+    bool probe_failed{};
+    vk::Buffer probe_buffer;
+    vk::DeviceMemory probe_memory;
+    const u8* probe_mapped{};
+    std::array<bool, NumCommandBuffers> probe_pending{};
+    std::array<Clock::time_point, NumCommandBuffers> probe_time{};
+    Clock::time_point last_trigger;
+    PictureProbe::Series probe_series{"Headset"};
     // The title's frames on their way here.
     std::mutex slot_mutex;
     LateFrameSignal delivered_cv;
@@ -882,6 +898,7 @@ struct OpenXrHost::Impl {
         if (has_refresh_rate) {
             get_refresh_rate = GetFunction<PFN_xrGetDisplayRefreshRateFB>(
                 instance, "xrGetDisplayRefreshRateFB");
+            RequestRefreshRate();
         }
         if (!command_pool && !CreateCopyResources()) {
             DestroySession();
@@ -900,6 +917,55 @@ struct OpenXrHost::Impl {
         StartReport(state_since);
         LOG_INFO(Core_Vr, "Session with the headset made");
         return true;
+    }
+
+    // Asks the headset for the refresh rate chosen for the title (SHADPS4_VR_REFRESH_RATE), when
+    // it offers that rate; a runtime that fixes the rate elsewhere keeps its own.
+    void RequestRefreshRate() {
+        const char* wanted_text = std::getenv("SHADPS4_VR_REFRESH_RATE");
+        const float wanted = wanted_text != nullptr ? static_cast<float>(std::atof(wanted_text)) : 0.0f;
+        if (wanted < 60.0f) {
+            return;
+        }
+        const auto enumerate = GetFunction<PFN_xrEnumerateDisplayRefreshRatesFB>(
+            instance, "xrEnumerateDisplayRefreshRatesFB");
+        const auto request = GetFunction<PFN_xrRequestDisplayRefreshRateFB>(
+            instance, "xrRequestDisplayRefreshRateFB");
+        if (enumerate == nullptr || request == nullptr) {
+            return;
+        }
+        u32 count = 0;
+        if (XR_FAILED(enumerate(session, 0, &count, nullptr)) || count == 0) {
+            return;
+        }
+        std::vector<float> rates(count);
+        if (XR_FAILED(enumerate(session, count, &count, rates.data()))) {
+            return;
+        }
+        rates.resize(count);
+        std::string offered;
+        for (const float rate : rates) {
+            fmt::format_to(std::back_inserter(offered), "{}{:.0f}", offered.empty() ? "" : ", ",
+                           rate);
+        }
+        const auto match = std::ranges::find_if(
+            rates, [wanted](float rate) { return std::abs(rate - wanted) < 0.5f; });
+        if (match == rates.end()) {
+            LOG_WARNING(Core_Vr,
+                        "The headset does not offer {:.0f} refreshes a second (it offers {}): it "
+                        "keeps its own rate",
+                        wanted, offered);
+            return;
+        }
+        const XrResult result = request(session, *match);
+        if (XR_FAILED(result)) {
+            LOG_WARNING(Core_Vr,
+                        "The headset refused {:.0f} refreshes a second (it offers {}), error {}",
+                        wanted, offered, static_cast<int>(result));
+        } else {
+            LOG_INFO(Core_Vr, "The headset was asked for {:.0f} refreshes a second (it offers {})",
+                     wanted, offered);
+        }
     }
 
     void CreateHandTrackers() {
@@ -1324,10 +1390,35 @@ struct OpenXrHost::Impl {
         const auto trigger = [](float value) {
             return value < 0.12f ? 0 : static_cast<int>(std::lround(value * 255.0f));
         };
+        // SHADPS4_VR_MOVE_DIRECTION=head: the left stick walks where the head faces, not where
+        // the weapon points as the title has it (see MoveDirection).
+        MoveDirection::Stick walk{move.x, move.y};
+        {
+            static const auto follow = [](const char* name) {
+                const char* value = std::getenv(name);
+                return MoveDirection::Parse(value != nullptr ? value : "",
+                                            MoveDirection::Follow::Weapon);
+            };
+            static const MoveDirection::Follow reference = follow("SHADPS4_VR_MOVE_REFERENCE");
+            static const MoveDirection::Follow wanted = [] {
+                const auto chosen = follow("SHADPS4_VR_MOVE_DIRECTION");
+                LOG_INFO(Core_Vr, "The left stick walks where the {} points",
+                         chosen == MoveDirection::Follow::Head ? "head" : "weapon");
+                return chosen;
+            }();
+            if (wanted != reference && controller_tracked) {
+                const XrQuaternionf& h = head_pose.orientation;
+                const XrQuaternionf& w = controller_pose.orientation;
+                if (const auto left = MoveDirection::Correction(
+                        wanted, reference, Quat{h.x, h.y, h.z, h.w}, Quat{w.x, w.y, w.z, w.w})) {
+                    walk = MoveDirection::Turn(walk, *left);
+                }
+            }
+        }
         // A stick pushed away from the player says +1 here, and 0 on a gamepad.
         const std::array<int, 6> axes{
-            axis(move.x),
-            axis(-move.y),
+            axis(walk.x),
+            axis(-walk.y),
             gamepad_layout ? axis(finger.x) : 128,
             gamepad_layout ? axis(-finger.y) : 128,
             trigger(given(Out::L2)),
@@ -1356,6 +1447,14 @@ struct OpenXrHost::Impl {
             const u32 now = static_cast<u32>(buttons);
             const u32 fresh = now & ~logged_buttons;
             logged_buttons = now;
+            if ((fresh & static_cast<u32>(Buttons::R2)) != 0) {
+                last_trigger = Clock::now();
+                g_last_trigger_pull.store(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count(),
+                    std::memory_order_relaxed);
+            }
             for (const auto& [button, name] : Names) {
                 if ((fresh & static_cast<u32>(button)) != 0) {
                     LOG_INFO(Core_Vr, "VR input: {}", name);
@@ -2359,6 +2458,77 @@ struct OpenXrHost::Impl {
         return true;
     }
 
+    bool EnsureProbe() {
+        if (!PictureProbe::Enabled() || probe_failed) {
+            return false;
+        }
+        if (probe_mapped != nullptr) {
+            return true;
+        }
+        probe_failed = true;
+        const vk::Device device = graphics.device;
+        const auto [buffer_result, buffer] = device.createBuffer(vk::BufferCreateInfo{
+            .size = ProbeStride * NumCommandBuffers,
+            .usage = vk::BufferUsageFlagBits::eTransferDst,
+            .sharingMode = vk::SharingMode::eExclusive,
+        });
+        if (buffer_result != vk::Result::eSuccess) {
+            return false;
+        }
+        const vk::MemoryRequirements needs = device.getBufferMemoryRequirements(buffer);
+        const vk::PhysicalDeviceMemoryProperties props = graphics.physical_device.getMemoryProperties();
+        constexpr auto Wanted =
+            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+        u32 type = props.memoryTypeCount;
+        for (u32 i = 0; i < props.memoryTypeCount; ++i) {
+            if ((needs.memoryTypeBits & (1u << i)) != 0 &&
+                (props.memoryTypes[i].propertyFlags & Wanted) == Wanted) {
+                type = i;
+                break;
+            }
+        }
+        if (type == props.memoryTypeCount) {
+            device.destroyBuffer(buffer);
+            return false;
+        }
+        const auto [memory_result, memory] = device.allocateMemory(vk::MemoryAllocateInfo{
+            .allocationSize = needs.size,
+            .memoryTypeIndex = type,
+        });
+        if (memory_result != vk::Result::eSuccess) {
+            device.destroyBuffer(buffer);
+            return false;
+        }
+        if (device.bindBufferMemory(buffer, memory, 0) != vk::Result::eSuccess) {
+            device.destroyBuffer(buffer);
+            device.freeMemory(memory);
+            return false;
+        }
+        const auto [map_result, pointer] = device.mapMemory(memory, 0, VK_WHOLE_SIZE);
+        if (map_result != vk::Result::eSuccess) {
+            device.destroyBuffer(buffer);
+            device.freeMemory(memory);
+            return false;
+        }
+        probe_buffer = buffer;
+        probe_memory = memory;
+        probe_mapped = static_cast<const u8*>(pointer);
+        probe_failed = false;
+        return true;
+    }
+
+    /// Looks at the points of the picture the copy in command buffer `buffer` read, once that
+    /// copy is done.
+    void ReadProbe(u32 buffer) {
+        if (!probe_pending[buffer]) {
+            return;
+        }
+        probe_pending[buffer] = false;
+        const auto event = PictureProbe::EventTime();
+        probe_series.Note(probe_mapped + buffer * ProbeStride, probe_time[buffer],
+                          std::max(last_trigger, event), was_focused);
+    }
+
     /// Copies the frame in slot `index` into the image the compositor shows next. `blank` says
     /// that there was nothing to copy.
     bool CopyFrame(u32 index, bool& blank) {
@@ -2411,6 +2581,7 @@ struct OpenXrHost::Impl {
         next_command_buffer = (next_command_buffer + 1) % NumCommandBuffers;
         (void)device.waitForFences(fences[buffer], true, 1'000'000'000);
         (void)device.resetFences(fences[buffer]);
+        ReadProbe(buffer);
         const vk::CommandBuffer cmdbuf = command_buffers[buffer];
         (void)cmdbuf.reset();
         (void)cmdbuf.begin(vk::CommandBufferBeginInfo{
@@ -2484,6 +2655,31 @@ struct OpenXrHost::Impl {
                 },
                 vk::Filter::eLinear);
         }
+        const bool probed = EnsureProbe();
+        if (probed) {
+            std::array<vk::BufferImageCopy, ProbePoints> points;
+            for (u32 i = 0; i < ProbePoints; ++i) {
+                const auto [x, y] = PictureProbe::Point(i, width, height);
+                points[i] = vk::BufferImageCopy{
+                    .bufferOffset = buffer * ProbeStride + i * 4,
+                    .imageSubresource = ColorLayer,
+                    .imageOffset = {x, y, 0},
+                    .imageExtent = {1, 1, 1},
+                };
+            }
+            cmdbuf.copyImageToBuffer(source, vk::ImageLayout::eTransferSrcOptimal, probe_buffer,
+                                     points);
+            const vk::MemoryBarrier2 to_host{
+                .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                .dstAccessMask = vk::AccessFlagBits2::eHostRead,
+            };
+            cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+                .memoryBarrierCount = 1,
+                .pMemoryBarriers = &to_host,
+            });
+        }
         const std::array after{
             vk::ImageMemoryBarrier2{
                 .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
@@ -2543,6 +2739,10 @@ struct OpenXrHost::Impl {
         }
         if (XR_FAILED(result)) {
             NoteFrameFailure("xrReleaseSwapchainImage", result);
+        }
+        if (submitted && probed) {
+            probe_pending[buffer] = true;
+            probe_time[buffer] = Clock::now();
         }
         if (submitted && graphics.queue_index != 0) {
             // RunSession returns the source slot to the renderer immediately afterwards.
@@ -3070,6 +3270,10 @@ void OpenXrHost::DropFrame(u32 index) {
 
 bool OpenXrHost::IsShowing() const {
     return impl->showing.load(std::memory_order_relaxed);
+}
+
+s64 OpenXrHost::LastTriggerPull() {
+    return g_last_trigger_pull.load(std::memory_order_relaxed);
 }
 
 std::string OpenXrHost::AudioOutputName() const {
