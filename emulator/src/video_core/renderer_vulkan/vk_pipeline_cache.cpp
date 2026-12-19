@@ -1851,14 +1851,15 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
         if (std::ranges::any_of(m->refused, same)) {
             continue;
         }
+        // Not yet checked for this draw's data: the draw takes it while the check runs. (Left
+        // out, the draws of every base pass went missing for frames at a map's first decal.)
         const size_t idx = static_cast<size_t>(std::distance(program->modules.begin(), m));
         if (!std::ranges::any_of(m->pending, same)) {
             m->pending.push_back(pinned_source);
             Verify(*program, idx, pinned_source);
         }
-        program_pending = true;
-        return std::make_tuple(&program->info, vk::ShaderModule{}, nullptr,
-                               program->PermHash(idx));
+        it = m;
+        break;
     }
     if (it == program->modules.end() &&
         TakeStored(*program, spec, params, built_runtime_info)) {
