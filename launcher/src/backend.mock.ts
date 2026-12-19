@@ -10,6 +10,7 @@ import {
   type HostingState,
   type InstallPlan,
   type Msg,
+  type NoteGroup,
   type PickKind,
   type Session,
   type Settings,
@@ -48,7 +49,36 @@ const oldUpdate = msg("dump.wrongUpdateVersion", "Update 1.40 found: version 1.8
 const busyInstalling = () => err("busy", "backend.busy_installing", "The game is being installed: wait until it ends or cancel it on the Game screen.");
 const notReady = () => err("game_not_ready", "backend.not_ready_choose", "Choose the game folder first.");
 
-const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const plainNotes: NoteGroup[] = [
+  { heading: null, items: ["One step for the game folder: the launcher recognises the dump by itself.", "Fixed the pixel density values."] },
+];
+/** `?notes=sections` in the mock's address: the notes of 0.7.0, in sections. */
+const sectionedNotes: NoteGroup[] = [
+  {
+    heading: "New",
+    items: [
+      "Field of view: play with your own headset's field of view (now the default) or the original PlayStationVR one. Graphics > Image.",
+      "Walk direction: walk where you look or where your weapon points. Controllers > Movement.",
+      "Private matches now give XP and coins. The host needs this version.",
+      "Players online are shown above PLAY button.",
+    ],
+  },
+  {
+    heading: "Improvements",
+    items: ["Aim calibration down to the millimetre for more precision", "120 Hz headsets now run the game at 120 fps.", "Tracers fly faster and end where the shot lands."],
+  },
+  {
+    heading: "Fixes",
+    items: [
+      "The screen no longer flashes black on the first bullet impact of a map.",
+      "Surfaces no longer turn black for a moment during a match.",
+      "The nerve gas mine shows its own picture in the loadout.",
+      "The emulator no longer crashes during long recording sessions (Dev testing only).",
+    ],
+  },
+];
+
+const CODE_ALPHABET ="0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /** As the Rust side: upper case, spaces and dashes dropped, O read as 0, I and L as 1. */
 const canonicalCode = (text: string): string | null => {
   const c = text.toUpperCase().replace(/[\s-]/g, "").replace(/O/g, "0").replace(/[IL]/g, "1");
@@ -309,10 +339,7 @@ export function createMockBackend(hooks: MockHooks): Backend {
             available: true,
             current: update.current,
             latest: update.latest,
-            notes: [
-              "One step for the game folder: the launcher recognises the dump by itself.",
-              "Fixed the pixel density values.",
-            ],
+            notes: new URLSearchParams(location.search).get("notes") === "sections" ? sectionedNotes : plainNotes,
           };
     },
     async downloadUpdate() {

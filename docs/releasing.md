@@ -66,8 +66,15 @@ uncommitted changes, with different versions in the three files, or when the tag
 
 ```
 $env:TAURI_SIGNING_PRIVATE_KEY = "$env:USERPROFILE\.tauri\fzh-resurrection.key"
-powershell -ExecutionPolicy Bypass -File tools\release.ps1 -Server <public server address> -Notes "First public release" -Publish
+powershell -ExecutionPolicy Bypass -File tools\release.ps1 -Server <public server address> -NotesFile <notes.txt> -Publish
 ```
+
+`-NotesFile` is a UTF-8 text file in the format of "Release notes" below; `-Notes "<text>"` gives
+the same text on the command line instead. The script writes them, line breaks included, into
+`latest.json` and into `release-notes.txt` next to it, which `gh` reads as the body of the GitHub
+release (`--notes-file`: notes passed as an argument lose their double quotes).
+`tools\release-notes.ps1` holds the reading of the notes and the writing of `latest.json`, so they
+can be tried without a build.
 
 The key is `TAURI_SIGNING_PRIVATE_KEY`, else `%USERPROFILE%\.tauri\fzh-resurrection.key`. The
 password is `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, else the one kept in Windows Credential Manager,
@@ -76,8 +83,27 @@ for the password once and keeps it in Credential Manager as `FZH Resurrection/up
 readable only by this Windows user; `-ForgetPassword` removes it. Whoever can run programs as
 that user can then sign an update: store it only on a PC you trust.
 
-Without `-Publish` the script stops after writing the installer, its `.sig` and `latest.json` in
-`launcher/src-tauri/target/release/bundle/nsis/`.
+Without `-Publish` the script stops after writing the installer, its `.sig`, `latest.json` and
+`release-notes.txt` in `launcher/src-tauri/target/release/bundle/nsis/`.
+
+## Release notes
+
+Sections with a heading line (`New`, `Improvements`, `Fixes`; leave out a section with nothing in
+it), each followed by its changes on lines that start with `- `, and a blank line between sections:
+
+```
+New
+- Players online are shown above the PLAY button.
+
+Fixes
+- The nerve gas mine shows its own picture in the loadout.
+```
+
+The launcher (About > What's new, and What's new on the update banner) shows each heading as a
+small section title over its list. When no line starts with `-` or `*`, every line is one change
+of a single list without headings: the format of the releases up to 0.6.1. Launchers up to 0.6.1
+show every non-empty line as a list item, headings included. On GitHub the release body shows the
+headings as plain lines over their lists.
 
 ## Building a release
 
@@ -138,7 +164,7 @@ Write it by hand next to the installer:
 ```json
 {
   "version": "0.2.0",
-  "notes": "- First change\n- Second change",
+  "notes": "New\n- First change\n\nFixes\n- Second change",
   "pub_date": "2026-12-01T12:00:00Z",
   "platforms": {
     "windows-x86_64": {
@@ -150,8 +176,7 @@ Write it by hand next to the installer:
 ```
 
 - `version` must equal the version built in; `pub_date` is RFC 3339.
-- `notes`: one change per line; About shows each line as a list item (a leading `-` or `*` is
-  dropped).
+- `notes`: the release notes (above), with `\n` between lines.
 - `url` is the download link of the uploaded installer. GitHub replaces the spaces of an uploaded
   file name with dots: copy the link from the published release rather than typing it.
 - Every platform listed must be valid; list only `windows-x86_64`.

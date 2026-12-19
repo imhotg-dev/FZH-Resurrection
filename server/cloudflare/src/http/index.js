@@ -1,4 +1,4 @@
-import { ADMIN_ACCOUNTS_PATH, adminAccounts } from "./admin.js";
+import { ADMIN_ACCOUNTS_PATH, ADMIN_FLAGS_PATH, adminAccounts, adminFlags } from "./admin.js";
 import { handleBackend, statelessBackend } from "./backend/index.js";
 import { importData } from "./import.js";
 import { qtJson } from "./qjson.js";
@@ -16,7 +16,7 @@ const isShaders = (path) => path.startsWith(SHADERS_PATH);
 
 // In the Worker: what it answers without the Hub, or null.
 export async function answerWithoutHub(request, url) {
-    if (url.pathname === IMPORT_PATH || isAdminAccounts(url.pathname) || isAdminShaders(url.pathname) || isShaders(url.pathname)) return null;
+    if (url.pathname === IMPORT_PATH || url.pathname === ADMIN_FLAGS_PATH || isAdminAccounts(url.pathname) || isAdminShaders(url.pathname) || isShaders(url.pathname)) return null;
     if (isWebApiPath(request.method, url.pathname)) {
         return url.pathname === "/status" ? qtJson(200, { ok: true, service: "shadnet-webapi" }) : null;
     }
@@ -28,6 +28,7 @@ export function handleHttp(hub, request) {
     const url = new URL(request.url);
     if (url.pathname === IMPORT_PATH) return importData(hub, request);
     if (isAdminAccounts(url.pathname)) return adminAccounts(hub, request);
+    if (url.pathname === ADMIN_FLAGS_PATH) return adminFlags(hub, request);
     if (isAdminShaders(url.pathname)) return adminShaders(hub, request);
     if (isShaders(url.pathname)) return handleShaders(hub, request, url);
     if (isWebApiPath(request.method, url.pathname)) return handleWebApi(hub, request, url);

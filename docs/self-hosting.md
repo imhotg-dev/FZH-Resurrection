@@ -244,6 +244,25 @@ per game and cache format; `DELETE /admin/v1/shaders/<game>/<format>/<file>` rem
 keeps it out; `PUT` and `DELETE /admin/v1/shaders/bans/<Online ID>` ban and unban an account's
 files.
 
+## Operator flags
+
+A Cloudflare server keeps a few settings that its operator changes without a deploy, with the
+`IMPORT_KEY` as bearer: `GET /admin/v1/flags` answers all of them, `PUT /admin/v1/flags` with a JSON
+object of the ones to change answers all of them again, and the change applies from the next
+request on.
+
+| Flag | Value | What it does |
+| --- | --- | --- |
+| `doubleXp` | `true` or `false` (`false`) | Every player owns the game's double-XP entitlement `FWXP01`; the game doubles XP and shows it. |
+| `doubleCoins` | `true` or `false` (`false`) | The server doubles the Coins players gain; the game shows the normal amount. |
+| `privateRewards` | `0` to `1` (`1`) | Share of the XP and Coins of a private match that players keep: `0.5` halves them, `0` takes them away. Matches in a public session, as solo training is, keep all of it. |
+
+`privateRewards` applies to the results a host posts while it belongs to a private match session
+(the game's NP session of type `owner-bind`; its squad session is always private and does not
+count). The game posts such results only with the launcher's mod pak, which turns on its
+`bEnableStatsInAllModes`. Fractions are rounded down, and `doubleCoins` doubles what the rate
+leaves. The Python backend has no flags: there every match gives what the game reports.
+
 ## Security
 
 - Nothing is encrypted: shadNet and the backend speak plain TCP/HTTP. The account password

@@ -15,6 +15,7 @@
 #include "core/libraries/libs.h"
 #include "core/libraries/videoout/video_out.h"
 #include "core/memory.h"
+#include "core/vr/title_fov.h"
 #include "core/vr/vr_runtime.h"
 #include <atomic>
 #include <string>
@@ -390,8 +391,9 @@ struct OrbisHmdReprojection2dVrParam {
 };
 
 /// sceHmdReprojectionStart2dVr(param, flip_arg, option): shown as a screen in front of the
-/// player, over the field of view the title is told its headset has, fixed where the player
-/// looked when it appeared (the reprojection turns it against the head's movement).
+/// player, over the field of view the title is told its headset has (centred alike in both eyes
+/// when that is the host headset's own), fixed where the player looked when it appeared (the
+/// reprojection turns it against the head's movement).
 s32 PS4_SYSV_ABI sceHmdReprojectionStart2dVr(const OrbisHmdReprojection2dVrParam* param,
                                              s64 flip_arg, s32 option) {
     if (param == nullptr || param->texture == nullptr) {
@@ -401,7 +403,11 @@ s32 PS4_SYSV_ABI sceHmdReprojectionStart2dVr(const OrbisHmdReprojection2dVrParam
     stereo.texture[0] = param->texture;
     stereo.texture[1] = param->texture;
     stereo.sampler = param->sampler;
-    const auto fov = Core::Vr::Runtime::Instance().TitleFov();
+    auto& runtime = Core::Vr::Runtime::Instance();
+    auto fov = runtime.TitleFov();
+    if (runtime.GetConfig().fov_from_headset) {
+        fov = Core::Vr::CentredScreenFov(fov);
+    }
     stereo.uv[0] = {1.0f / (fov.tan_out + fov.tan_in), 1.0f / (fov.tan_top + fov.tan_bottom),
                     fov.tan_out / (fov.tan_out + fov.tan_in),
                     fov.tan_top / (fov.tan_top + fov.tan_bottom)};

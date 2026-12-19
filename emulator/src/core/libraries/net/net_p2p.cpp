@@ -151,6 +151,26 @@ u16 StartLocked(P2PState& state, u16 udp_port, bool allow_fallback) {
          ++i) {
         transport = try_port(static_cast<u16>(udp_port + i), &error);
     }
+    if (transport) {
+        // A distant link for tests on one PC: SHADPS4_P2P_TEST_DELAY_MS, _JITTER_MS, _LOSS (%).
+        const auto number = [](const char* name) {
+            const char* env = std::getenv(name);
+            return env != nullptr ? std::max(0.0, std::atof(env)) : 0.0;
+        };
+        const double delay = number("SHADPS4_P2P_TEST_DELAY_MS");
+        const double jitter = number("SHADPS4_P2P_TEST_JITTER_MS");
+        const double loss = std::min(100.0, number("SHADPS4_P2P_TEST_LOSS"));
+        if (delay > 0 || jitter > 0 || loss > 0) {
+            using Ms = std::chrono::duration<double, std::milli>;
+            transport->SetOutgoingDelayForTesting(
+                std::chrono::duration_cast<P2P::Clock::duration>(Ms{delay}),
+                std::chrono::duration_cast<P2P::Clock::duration>(Ms{jitter}));
+            transport->SetOutgoingLossForTesting(loss / 100.0);
+            LOG_WARNING(Lib_Net,
+                        "P2P test link: every packet sent {} ms late (+ up to {} ms), {}% lost",
+                        delay, jitter, loss);
+        }
+    }
     if (!transport) {
         if (state.last_failure != std::pair{udp_port, error}) {
             state.last_failure = {udp_port, error};

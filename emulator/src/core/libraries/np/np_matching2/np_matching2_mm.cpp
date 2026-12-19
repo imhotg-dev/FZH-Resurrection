@@ -560,6 +560,7 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
 
     bool current = false;
     bool resumed = false;
+    s32 left_transport = 0;
     {
         auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
         current = cache->rooms.contains(room_id);
@@ -608,9 +609,15 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
                 return;
             }
             BuildMemberUpdate(p, *rc, mem_it->second, cause, ctx->a_variant);
-            QueueMatching2SignalingEvent(*ctx, room_id, member_id,
-                                         ORBIS_NP_MATCHING2_SIGNALING_EVENT_DEAD,
-                                         ORBIS_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER);
+            const auto peer_it = rc->peers.find(member_id);
+            if (peer_it == rc->peers.end() || !peer_it->second.sent_dead) {
+                QueueMatching2SignalingEvent(*ctx, room_id, member_id,
+                                             ORBIS_NP_MATCHING2_SIGNALING_EVENT_DEAD,
+                                             ORBIS_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER);
+            }
+            if (peer_it != rc->peers.end()) {
+                left_transport = peer_it->second.conn_id;
+            }
             rc->peers.erase(member_id);
             rc->members.erase(mem_it);
             break;
@@ -827,6 +834,8 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
             return;
         }
     }
+
+    SignalingHandler::ReleaseUnusedTransport(left_transport);
 
     LOG_DEBUG(Lib_NpMatching2, "RoomEvent ctx={} room={} event={:#x} cause={}", n.ctx_id, n.room_id,
               n.event, n.event_cause);

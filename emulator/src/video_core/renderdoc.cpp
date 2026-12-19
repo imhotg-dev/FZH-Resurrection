@@ -27,6 +27,7 @@ enum class CaptureState {
 static CaptureState capture_state{CaptureState::Idle};
 static std::atomic<u32> screenshot_game_only_count{0};
 static std::atomic<u32> screenshot_with_overlays_count{0};
+static std::atomic<u32> screenshot_notify_mask{0};
 
 RENDERDOC_API_1_6_0* rdoc_api{};
 
@@ -133,7 +134,10 @@ bool IsRenderDocLoaded() {
     return rdoc_api != nullptr;
 }
 
-void RequestScreenshot(const ScreenshotRequest request) {
+void RequestScreenshot(const ScreenshotRequest request, const bool notify) {
+    if (notify) {
+        screenshot_notify_mask.fetch_or(static_cast<u32>(request), std::memory_order_relaxed);
+    }
     switch (request) {
     case ScreenshotRequest::GameOnly:
         screenshot_game_only_count.fetch_add(1, std::memory_order_relaxed);
@@ -160,6 +164,11 @@ ScreenshotRequests ConsumeScreenshotRequests() {
         .game_only_count = ConsumeGameOnlyScreenshotRequests(),
         .with_overlays_count = ConsumeWithOverlaysScreenshotRequests(),
     };
+}
+
+bool ConsumeScreenshotNotify(const ScreenshotRequest request) {
+    const u32 bit = static_cast<u32>(request);
+    return (screenshot_notify_mask.fetch_and(~bit, std::memory_order_acq_rel) & bit) != 0;
 }
 
 } // namespace VideoCore

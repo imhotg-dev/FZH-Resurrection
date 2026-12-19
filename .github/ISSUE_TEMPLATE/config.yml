@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Ideas and code proposals
+    url: https://github.com/lilium360/FZH-Resurrection/discussions/categories/ideas
+    about: To suggest a feature, or to tell us about code you would like to send as a pull request, use Ideas.
   - name: Questions and setup help
     url: https://github.com/lilium360/FZH-Resurrection/discussions
     about: For questions, setup help and sharing how it runs on your hardware, use Discussions.

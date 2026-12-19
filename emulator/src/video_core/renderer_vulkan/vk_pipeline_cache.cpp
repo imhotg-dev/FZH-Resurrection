@@ -9,6 +9,7 @@
 #include <numeric>
 #include <ranges>
 #include <thread>
+#include <unordered_set>
 #include <xxhash.h>
 
 #include "common/assert_scope.h"
@@ -20,6 +21,7 @@
 #include "common/thread.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
+#include "core/vr/picture_probe.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/backend/spirv/fma_split_diag.h"
 #include "shader_recompiler/info.h"
@@ -379,9 +381,18 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     if (async_pipelines) {
         const char* gate_setting = std::getenv("SHADPS4_PIPELINE_DEPTH_GATE");
         depth_gate = gate_setting != nullptr && gate_setting[0] == '1';
+        if (const char* at = std::getenv("SHADPS4_DBG_DROP_BASE_PASS_AT")) {
+            dbg_drop_base_passes = std::chrono::milliseconds{
+                static_cast<s64>(std::max(std::atof(at), 0.0) * 1000.0)};
+            dbg_drop_time = std::chrono::steady_clock::now() + dbg_drop_base_passes;
+        }
+        if (const char* delay = std::getenv("SHADPS4_DBG_BASE_PASS_DELAY_MS")) {
+            dbg_base_pass_delay = std::chrono::milliseconds{std::max(std::atoi(delay), 0)};
+        }
+        hole_wait_budget = DefaultHoleWait;
         if (const char* wait = std::getenv("SHADPS4_PIPELINE_WAIT_MS")) {
             hole_wait_budget = std::chrono::microseconds{
-                static_cast<s64>(std::clamp(std::atof(wait), 0.0, 8.0) * 1000.0)};
+                static_cast<s64>(std::clamp(std::atof(wait), 0.0, 1000.0) * 1000.0)};
         }
         u32 threads = std::clamp(std::thread::hardware_concurrency() / 4, 2u, 6u);
         if (const char* setting = std::getenv("SHADPS4_PIPELINE_THREADS")) {
@@ -978,16 +989,28 @@ bool PipelineCache::LeaveOutForHole(u64 shape, bool has_pipeline) {
 }
 
 bool PipelineCache::WaitForHole(PendingGraphics& pending) {
-    static constexpr auto Window = std::chrono::microseconds{11111};
-    const auto now = std::chrono::steady_clock::now();
+    using Clock = std::chrono::steady_clock;
+    static constexpr auto Window = std::chrono::seconds{1};
+    const auto now = Clock::now();
     if (now - hole_wait_window >= Window) {
         hole_wait_window = now;
         hole_wait_used = {};
     }
-    const auto deadline = now + (hole_wait_budget - hole_wait_used);
-    while (!pending.done.load(std::memory_order_acquire) &&
-           std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::yield();
+    if (hole_wait_used >= hole_wait_budget) {
+        return false;
+    }
+    const auto deadline =
+        std::min(now + (hole_wait_budget - hole_wait_used), pending.asked + hole_wait_budget);
+    while (!pending.done.load(std::memory_order_acquire)) {
+        const auto t = Clock::now();
+        if (t >= deadline) {
+            break;
+        }
+        if (t - now < std::chrono::milliseconds{1}) {
+            std::this_thread::yield();
+        } else {
+            std::this_thread::sleep_for(std::chrono::microseconds{200});
+        }
     }
     const auto waited = std::chrono::steady_clock::now() - now;
     hole_wait_used += waited;
@@ -1036,6 +1059,140 @@ void PipelineCache::LogLeftOut(const PendingGraphics& pending, u64 pipeline_hash
              pending.failed ? " (failed)" : "", depth_left_out_for_holes);
 }
 
+void PipelineCache::DescribeNewPipeline(u64 pipeline_hash) const {
+    const auto& key = graphics_key;
+    std::string text;
+    const GraphicsPipelineKey* same_shaders = nullptr;
+    for (const auto& [other, pipeline] : graphics_pipelines) {
+        if (pipeline && other.stage_hashes == key.stage_hashes) {
+            same_shaders = &other;
+            break;
+        }
+    }
+    if (same_shaders != nullptr) {
+        const auto& o = *same_shaders;
+        const auto field = [&](bool differs, std::string_view name) {
+            if (differs) {
+                fmt::format_to(std::back_inserter(text), " {}", name);
+            }
+        };
+        text = "same shaders as a built pipeline, state differing in:";
+        field(o.vertex_buffer_formats != key.vertex_buffer_formats, "vertex_buffer_formats");
+        field(o.patch_control_points != key.patch_control_points, "patch_control_points");
+        field(o.num_color_attachments != key.num_color_attachments, "num_color_attachments");
+        field(o.color_buffers != key.color_buffers, "color_buffers");
+        field(std::memcmp(o.blend_controls.data(), key.blend_controls.data(),
+                          sizeof(key.blend_controls)) != 0,
+              "blend_controls");
+        field(o.write_masks != key.write_masks, "write_masks");
+        field(std::memcmp(&o.cb_shader_mask, &key.cb_shader_mask, sizeof(key.cb_shader_mask)) != 0,
+              "cb_shader_mask");
+        field(o.logic_op != key.logic_op, "logic_op");
+        field(o.num_samples != key.num_samples || o.depth_samples != key.depth_samples ||
+                  o.color_samples != key.color_samples,
+              "samples");
+        field(o.mrt_mask != key.mrt_mask, "mrt_mask");
+        field(o.z_format != key.z_format || o.stencil_format != key.stencil_format ||
+                  o.depth_clamp_enable != key.depth_clamp_enable,
+              "depth");
+        field(o.prim_type != key.prim_type || o.polygon_mode != key.polygon_mode ||
+                  o.clip_space != key.clip_space || o.provoking_vtx_last != key.provoking_vtx_last ||
+                  o.depth_clip_enable != key.depth_clip_enable,
+              "primitive");
+    } else {
+        for (const auto stage : {Shader::LogicalStage::Vertex, Shader::LogicalStage::Fragment}) {
+            const auto* info = infos[u32(stage)];
+            if (info == nullptr) {
+                continue;
+            }
+            const u64 hash = key.stage_hashes[u32(stage)];
+            const auto it = program_cache.find(info->pgm_hash);
+            if (it == program_cache.end() || !it->second) {
+                continue;
+            }
+            const auto& program = *it->second;
+            size_t index = program.modules.size();
+            for (size_t i = 0; i < program.modules.size(); ++i) {
+                if (program.PermHash(i) == hash) {
+                    index = i;
+                }
+            }
+            u32 with_program = 0;
+            u32 with_permutation = 0;
+            for (const auto& [other, pipeline] : graphics_pipelines) {
+                if (!pipeline) {
+                    continue;
+                }
+                const u64 other_hash = other.stage_hashes[u32(stage)];
+                with_permutation += other_hash == hash;
+                for (size_t i = 0; i < program.modules.size(); ++i) {
+                    if (program.PermHash(i) == other_hash) {
+                        ++with_program;
+                        break;
+                    }
+                }
+            }
+            fmt::format_to(std::back_inserter(text),
+                           "{}{} {:#x} [{}]: permutation {} of {}, in {} built pipelines ({} with "
+                           "this permutation)",
+                           text.empty() ? "" : "; ",
+                           stage == Shader::LogicalStage::Vertex ? "vs" : "ps", info->pgm_hash,
+                           PassOf(info->pgm_hash), index, program.modules.size(), with_program,
+                           with_permutation);
+            if (index < program.modules.size() && program.modules.size() > 1) {
+                boost::container::small_vector<std::string_view, 8> nearest;
+                bool first = true;
+                for (size_t i = 0; i < program.modules.size(); ++i) {
+                    if (i == index || !program.modules[i].spec.Valid() ||
+                        !program.modules[index].spec.Valid()) {
+                        continue;
+                    }
+                    boost::container::small_vector<std::string_view, 8> fields;
+                    SpecializationDifferences(program.modules[i].spec,
+                                              program.modules[index].spec, fields);
+                    if (first || fields.size() < nearest.size()) {
+                        nearest = std::move(fields);
+                        first = false;
+                    }
+                }
+                text += ", nearest other differing in:";
+                for (const auto f : nearest) {
+                    fmt::format_to(std::back_inserter(text), " {}", f);
+                }
+            }
+        }
+    }
+    LOG_INFO(Render_Vulkan, "New pipeline {:#x}: {}", pipeline_hash, text);
+}
+
+void PipelineCache::DebugDropBasePasses() {
+    if (std::chrono::steady_clock::now() < dbg_drop_time) {
+        return;
+    }
+    dbg_drop_base_passes = {};
+    std::unordered_set<u64> base_pass;
+    for (const auto& [hash, program] : program_cache) {
+        if (program && PassOf(hash).find("BasePassPS") != std::string::npos) {
+            for (size_t i = 0; i < program->modules.size(); ++i) {
+                base_pass.insert(program->PermHash(i));
+            }
+        }
+    }
+    std::vector<GraphicsPipelineKey> drop;
+    for (const auto& [key, pipeline] : graphics_pipelines) {
+        if (pipeline &&
+            base_pass.contains(key.stage_hashes[u32(Shader::LogicalStage::Fragment)])) {
+            drop.push_back(key);
+        }
+    }
+    for (const auto& key : drop) {
+        scheduler.DeferOperation([p = std::move(graphics_pipelines[key])]() mutable { p.reset(); });
+        graphics_pipelines.erase(key);
+    }
+    last_graphics_pipeline = nullptr;
+    LOG_INFO(Render_Vulkan, "Debug: {} base pass pipelines dropped, to be built again", drop.size());
+}
+
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
     // How long the title's draw waits here: the shaders of a pipeline never seen are translated
     // in RefreshGraphicsKey, and the pipeline is built below. Both hold up the frame. (Timed
@@ -1054,6 +1211,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
                      compiled ? "new pipeline" : "shaders only");
         }
     };
+    if (dbg_drop_base_passes.count() != 0) [[unlikely]] {
+        DebugDropBasePasses();
+    }
     if (!RefreshGraphicsKey()) {
         report_wait(false);
         return nullptr;
@@ -1070,8 +1230,8 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
             report(compiled);
         }
     } report_on_exit{report_wait, is_new};
-    if (!is_new && !it->second) {
-        // Being built on another thread (or it failed, and there is nothing to wait for).
+    // Being built on another thread (or it failed, and there is nothing to wait for).
+    const auto take_pending = [&]() -> const GraphicsPipeline* {
         const auto pending_it = pending_graphics.find(graphics_key);
         if (pending_it == pending_graphics.end()) {
             return nullptr;
@@ -1105,6 +1265,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
         ++num_new_pipelines;
         ReportMisses(false);
         return it->second.get();
+    };
+    if (!is_new && !it->second) {
+        return take_pending();
     }
     if (is_new) {
         CountNewPipeline(false);
@@ -1112,13 +1275,13 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
     if (is_new && async_pipelines) {
         const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(graphics_key);
         LOG_INFO(Render_Vulkan, "Compiling graphics pipeline {:#x} (off the draw)", pipeline_hash);
+        if (Vulkan::FrameStats::Enabled()) {
+            DescribeNewPipeline(pipeline_hash);
+        }
         auto pending = std::make_shared<PendingGraphics>();
         pending->role = RoleOfDraw();
         pending->depth_address = liverpool->regs.depth_buffer.DepthAddress();
         pending->asked = std::chrono::steady_clock::now();
-        pending->draws_left_out = 1;
-        last_left_out_hole = pending->role == DrawRole::OverDepth && !DepthPrepassLeftOut(*pending);
-        pending->holes = last_left_out_hole ? 1 : 0;
         for (const auto stage : {Shader::LogicalStage::Vertex, Shader::LogicalStage::Fragment}) {
             if (const auto* info = infos[u32(stage)]) {
                 (stage == Shader::LogicalStage::Vertex ? pending->vs_hash : pending->ps_hash) =
@@ -1153,16 +1316,19 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
             pending->queued = began - queued;
             pending->built = std::chrono::steady_clock::now() - began;
             ++vk_cache_new;
+            if (pending->role == DrawRole::OverDepth) {
+                std::this_thread::sleep_for(dbg_base_pass_delay);
+            }
             pending->done.store(true, std::memory_order_release);
         };
         {
             std::scoped_lock lk{build_mutex};
-            (depth_gate && pending->role == DrawRole::OverDepth ? build_queue_first : build_queue)
+            (pending->role == DrawRole::OverDepth ? build_queue_first : build_queue)
                 .emplace_back(std::move(job));
         }
         build_cv.notify_one();
         fetch_shader = nullptr;
-        return nullptr;
+        return take_pending();
     }
     if (is_new) {
         const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(graphics_key);
@@ -1634,11 +1800,45 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
     const bool reuse =
         !is_tessellation(l_stage) && !is_tessellation(info.l_stage) && DrawReuseEnabled();
     auto& last_use = program->last_use;
+    // SHADPS4_FRAME_STATS: for the pixel shaders of the 300 ms after the session's first decal,
+    // which permutation a draw is given and how its specialization differs from the draw's.
+    const auto note_choice = [&](std::string_view path, size_t idx) {
+        const s64 event = Core::Vr::PictureProbe::g_event_ns.load(std::memory_order_relaxed);
+        if (event == 0 || stage != Stage::Fragment || !Vulkan::FrameStats::Enabled()) {
+            return;
+        }
+        const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count();
+        if (now - event > 300'000'000) {
+            return;
+        }
+        static u32 lines = 0;
+        if (++lines > 400) {
+            return;
+        }
+        const Shader::StageSpecialization drawn(info, built_runtime_info, profile, binding);
+        boost::container::small_vector<std::string_view, 8> fields;
+        if (idx < program->modules.size() && program->modules[idx].spec.Valid()) {
+            SpecializationDifferences(program->modules[idx].spec, drawn, fields);
+        }
+        std::string text;
+        for (const auto f : fields) {
+            fmt::format_to(std::back_inserter(text), " {}", f);
+        }
+        LOG_INFO(Render_Vulkan,
+                 "First decal: ps {:#x} [{}] given permutation {} of {} by {}{}; differing from the "
+                 "draw in:{}",
+                 info.pgm_hash, PassOf(info.pgm_hash), idx, program->modules.size(), path,
+                 idx < program->modules.size() && program->modules[idx].pinned ? " (pinned)" : "",
+                 text.empty() ? " nothing" : text);
+    };
     if (reuse) {
         Shader::CollectSpecializationSource(info, built_runtime_info, specialization_source);
         if (last_use.valid && last_use.start == binding &&
             std::ranges::equal(last_use.source, specialization_source) &&
             last_use.runtime_info == built_runtime_info) {
+            note_choice("the last draw's", last_use.perm_idx);
             info.AddBindings(binding);
             const size_t last_idx = last_use.perm_idx;
             if (program->modules[last_idx].backfill) [[unlikely]] {
@@ -1686,14 +1886,15 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
         if (std::ranges::any_of(m->refused, same)) {
             continue;
         }
+        // Not yet checked for this draw's data: the draw takes it while the check runs. (Left
+        // out, the draws of every base pass went missing for frames at a map's first decal.)
         const size_t idx = static_cast<size_t>(std::distance(program->modules.begin(), m));
         if (!std::ranges::any_of(m->pending, same)) {
             m->pending.push_back(pinned_source);
             Verify(*program, idx, pinned_source);
         }
-        program_pending = true;
-        return std::make_tuple(&program->info, vk::ShaderModule{}, nullptr,
-                               program->PermHash(idx));
+        it = m;
+        break;
     }
     if (it == program->modules.end() &&
         TakeStored(*program, spec, params, built_runtime_info)) {
@@ -1717,6 +1918,7 @@ PipelineCache::Result PipelineCache::GetProgram(Stage stage, LogicalStage l_stag
         RegisterShaderMeta(info, spec.fetch_shader_data, spec, variant, false);
         program->AddPermut(module, std::move(spec), variant);
     } else {
+        note_choice("its specialization", std::distance(program->modules.begin(), it));
         info.AddBindings(binding);
         module = it->module;
         perm_idx = std::distance(program->modules.begin(), it);

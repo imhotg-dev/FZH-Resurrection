@@ -21,6 +21,10 @@ std::string OptionName(s32 level, s32 name);
 std::string EpollEventsName(u32 events);
 void CountTraffic(OrbisNetId s, bool sent, s64 bytes);
 void NoteP2PPeer(OrbisNetId s, bool sent, const OrbisNetSockaddr* addr, u32 len);
+/// Logs the first datagrams of a P2P socket in both directions, with the time since the first one:
+/// what a title's connection attempt exchanged before it gave up.
+void TraceP2PDatagram(OrbisNetId s, bool sent, const void* data, s64 bytes,
+                      const OrbisNetSockaddr* addr, u32 len);
 void LogSocketClosed(OrbisNetId s);
 
 } // namespace Libraries::Net

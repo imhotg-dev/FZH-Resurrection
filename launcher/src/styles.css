@@ -47,6 +47,13 @@ code,.code{font-family:var(--mono);font-size:11.5px;color:var(--t2)}
 .ck em{margin-left:auto;font-style:normal;color:var(--t3);font-size:11.5px}
 .sl{display:flex;align-items:center;gap:12px}
 .sl output{min-width:54px;text-align:right;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--tx);white-space:nowrap}
+.sl .num{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--ln2);background:rgba(0,0,0,.35)}
+.sl .num:focus-within{border-color:var(--acc)}
+.sl .num input{width:50px;background:none;border:0;outline:0;color:var(--tx);font-family:var(--mono);font-size:12.5px;text-align:right;font-variant-numeric:tabular-nums;-moz-appearance:textfield;appearance:textfield}
+.sl .num input::-webkit-outer-spin-button,.sl .num input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.sl .num span{color:var(--t3);font-size:11.5px;min-width:18px}
+.sl .num.bad{border-color:var(--coral)}
+.sl .num.bad input{color:var(--coral)}
 .win input[type=range]{-webkit-appearance:none;appearance:none;width:150px;height:16px;background:none;margin:0;cursor:pointer}
 .win input[type=range]::-webkit-slider-runnable-track{height:3px;border-radius:2px;background:linear-gradient(90deg,var(--acc) var(--v),rgba(255,255,255,.14) var(--v))}
 .win input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;border-radius:50%;background:var(--tx);border:3px solid var(--acc);margin-top:-5px;box-shadow:0 0 0 3px var(--bg)}
@@ -376,6 +383,11 @@ code,.code{font-family:var(--mono);font-size:11.5px;color:var(--t2)}
 .b-dlg .b-acts.split>span{display:flex;gap:8px}
 .b-dlg .sel{width:100%}
 .b-dlg ul{margin:12px 0 0;padding-left:18px;color:var(--t2);font-size:13px;line-height:1.6}
+.b-notes{margin-top:14px;max-height:min(56vh,440px);overflow:auto;scrollbar-width:thin;scrollbar-color:var(--s3) transparent;padding-right:6px}
+.b-notes h6{padding:16px 0 2px}
+.b-notes h6:first-child{padding-top:0}
+.b-dlg .b-notes ul{margin:0}
+.b-notes li+li{margin-top:3px}
 .b-lic{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid var(--ln);font-size:12.5px}
 .b-lic:first-of-type{border-top:0}
 .b-lic span{color:var(--t3);text-align:right}

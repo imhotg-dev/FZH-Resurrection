@@ -95,6 +95,30 @@ dialog pick that friend instead of the first. Run `invite-host-slow.txt` for the
 instances start together (the guest must be in the main menu first) and `invite-guest.txt` for
 the guest.
 
+## The invitation bench
+
+`node tools/bench/bench.mjs --cycles 20` measures how often an invitation join holds. It starts
+the server of `server/cloudflare` locally (`wrangler dev`), a STUN responder, a host instance that
+opens a private lobby and, once per cycle, a guest instance that accepts the host's invitation;
+after `--watch` seconds the guest's log is read and the guest is stopped. Both instances must have
+been set up once with `tools\run.ps1 -Instance <n>` (3 and 4 unless `--host` / `--guest` say
+otherwise); their `config.json`, `users.json` and `host_overrides.json` are pointed at the local
+server and at two accounts made for the run, and put back at the end.
+
+The internet between the two is simulated, since on one PC everything arrives at once:
+
+- `--delay`, `--jitter` (ms) and `--loss` (%) hold back or drop every packet an emulator sends to
+  a peer (`SHADPS4_P2P_TEST_DELAY_MS`, `SHADPS4_P2P_TEST_JITTER_MS`, `SHADPS4_P2P_TEST_LOSS`);
+- `--notify-delay` (ms) holds back the server's notifications to the other players
+  (`TEST_NOTIFY_DELAY_MS`, a variable of the Worker meant for local runs only).
+
+`<out>\results.txt` has one row per cycle: the result (`ok`, `failed: <the game's message>`,
+`game connection closed`, ...), how many times the game opened its connection, and the times from
+the accept to the room and to the first game packet. `<out>\cycle-NN\` keeps the guest's log and
+the host's lines of that cycle; every line starts with the time of day, and the first 64 datagrams
+of each P2P socket are listed (`socket N datagram K of the first 64`), so the two can be read side
+by side. A cycle takes about two minutes, most of it the guest starting.
+
 The headset presentations can be tested without one: `SHADPS4_DBG_INVITE_BANNER=1` shows the
 friend picker in place of the invitation dialog's window, `SHADPS4_DBG_MSG_BANNER=1` shows the
 game's message dialogs as the centred panel in place of their window; both are drawn on the PC

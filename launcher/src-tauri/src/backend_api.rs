@@ -158,6 +158,16 @@ pub struct RelayList {
     pub relays: Vec<Relay>,
 }
 
+/// How many players are signed in to the server, or `None` when it does not tell (a private
+/// server on the older backend) or cannot be asked.
+pub fn players_online(server: &str) -> Option<u32> {
+    let r = call(server, "GET", "/status/v1/players", None).ok()?;
+    if r.status != 200 {
+        return None;
+    }
+    r.body["playersOnline"].as_u64().and_then(|n| u32::try_from(n).ok())
+}
+
 /// What the screen shows of a list, whatever a server sends.
 const MAX_RELAYS: usize = 64;
 const MAX_RELAY_TEXT: usize = 64;

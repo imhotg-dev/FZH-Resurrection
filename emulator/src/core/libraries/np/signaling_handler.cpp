@@ -627,7 +627,8 @@ void QueueMatching2DeadForTransport(s32 transport_id, s32 error_code) {
                 peer.status = kMatching2ConnInactive;
                 peer.sent_established = false;
                 peer.active_since_us = 0;
-                if (room.members.contains(member_id)) {
+                if (room.members.contains(member_id) && !peer.sent_dead) {
+                    peer.sent_dead = true;
                     NpMatching2::QueueMatching2SignalingEvent(
                         *ctx, room_id, member_id,
                         NpMatching2::ORBIS_NP_MATCHING2_SIGNALING_EVENT_DEAD, error_code);
@@ -1208,6 +1209,7 @@ void SyncMatching2Peers() {
         }
         if (peer.status == kMatching2ConnActive && !peer.sent_established) {
             peer.sent_established = true;
+            peer.sent_dead = false;
             NpMatching2::QueueMatching2SignalingEvent(
                 *ctx, static_cast<NpMatching2::OrbisNpMatching2RoomId>(s.room_id),
                 static_cast<NpMatching2::OrbisNpMatching2RoomMemberId>(s.member_id),
@@ -1567,6 +1569,33 @@ void TerminateSig1(NpSignaling::OrbisNpSignalingConnectionId conn_id) {
     }
     CloseConnectionAndDispatchDead(conn_id, ORBIS_NP_SIGNALING_ERROR_TERMINATED_BY_MYSELF,
                                    ORBIS_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_MYSELF);
+}
+
+void ReleaseUnusedTransport(s32 transport_id) {
+    if (transport_id == 0) {
+        return;
+    }
+    NpSignaling::SignalingMutexGuard lock;
+    if (HasSig1ConnectionForTransportLocked(transport_id)) {
+        return;
+    }
+    bool used = false;
+    for (u32 id = 1; id <= NpMatching2::ContextManager::kMaxContexts && !used; ++id) {
+        auto ctx = NpHandler::GetInstance().GetMatching2ContextManager().Get(
+            static_cast<NpMatching2::OrbisNpMatching2ContextId>(id));
+        if (!ctx) {
+            continue;
+        }
+        auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
+        cache->ForEachRoom([&](NpMatching2::OrbisNpMatching2RoomId, NpMatching2::RoomCache& room) {
+            for (const auto& [member_id, peer] : room.peers) {
+                used |= peer.conn_id == transport_id;
+            }
+        });
+    }
+    if (!used) {
+        NpHandler::GetInstance().GetSignalingState().peer_transports.erase(transport_id);
+    }
 }
 
 void StartMatching2(NpMatching2::ContextObject& ctx) {
