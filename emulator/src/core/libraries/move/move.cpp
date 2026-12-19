@@ -3316,6 +3316,16 @@ static void MenuTick() {
     const u64 wires = find(u"SM_MainMenuWires_01");
     bool is_world = menu >= 0x1000000000ULL && Readable(menu, 0x20) &&
                     *reinterpret_cast<const u64*>(menu + 0x10) == world_cls;
+    // 19 Dec (log): before and after a match the game is in L_Lobby, not L_MainMenu. The
+    // corner goes up there too.
+    if (!is_world) {
+        const u64 lobby = find(u"L_Lobby");
+        if (lobby >= 0x1000000000ULL && Readable(lobby, 0x20) &&
+            *reinterpret_cast<const u64*>(lobby + 0x10) == world_cls) {
+            menu = lobby;
+            is_world = true;
+        }
+    }
     // 18 Dec (G: back in the menu after a match, no corner): the name lookup can give an old,
     // dying object of that name first. With the menu's cables loaded, every object is looked
     // through for a World named L_MainMenu.
