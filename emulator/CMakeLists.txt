@@ -890,6 +890,10 @@ if (ENABLE_OPENXR)
                         src/core/vr/openxr_host.h
                         src/core/vr/openxr_banner_quad.cpp
                         src/core/vr/openxr_banner_quad.h
+                        src/core/vr/openxr_glow_quad.cpp
+                        src/core/vr/openxr_glow_quad.h
+                        src/core/vr/openxr_count_text.cpp
+                        src/core/vr/openxr_count_text.h
     )
 endif()
 
@@ -1437,6 +1441,8 @@ set(INPUT src/input/controller.cpp
           src/input/input_handler.h
           src/input/input_mouse.cpp
           src/input/input_mouse.h
+          src/input/psvr_aim.cpp
+          src/input/psvr_aim.h
           src/input/scripted_input.cpp
           src/input/scripted_input.h
 )

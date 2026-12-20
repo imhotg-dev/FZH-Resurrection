@@ -4,9 +4,17 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <vector>
+#ifdef _MSC_VER
+#include <intrin.h>
+#include <windows.h>
+#endif
 
 #include "common/logging/log.h"
 #include "common/elf_info.h"
@@ -19,6 +27,7 @@
 #include "core/libraries/vr_tracker/vr_tracker_error.h"
 #include "core/memory.h"
 #include "core/vr/vr_runtime.h"
+#include "input/psvr_aim.h"
 #include "video_core/amdgpu/liverpool.h"
 
 namespace Libraries::VrTracker {
@@ -44,6 +53,7 @@ struct PadRegistration {
 static std::vector<PadRegistration> g_pads;
 static std::mutex g_pads_mutex;
 static s32 g_move_handle = -1;
+static s32 g_move_handle2 = -1;
 static s32 g_gun_handle = -1;
 static s32 g_hmd_handle = -1;
 
@@ -235,18 +245,79 @@ s32 PS4_SYSV_ABI sceVrTrackerInit(const OrbisVrTrackerInitParam* param) {
 s32 PS4_SYSV_ABI sceVrTrackerRegisterDevice(const OrbisVrTrackerDeviceType device_type,
                                             const s32 handle) {
     LOG_TRACE(Lib_VrTracker, "redirected to sceVrTrackerRegisterDeviceInternal");
+    LOG_INFO(Lib_VrTracker, "Move probe: RegisterDevice type {} called from {}",
+             static_cast<u32>(device_type), __builtin_return_address(0));
+    {
+        // Crude guest call chain: every word on the stack above us that points into the
+        // title's code (eboot at 0x800000000, text 0x4B7C5FC long).
+        // Start at our own return address slot (the guest's stack pointer at its call), read
+        // through a volatile pointer so the compiler cannot drop the scan as out-of-bounds.
+        const volatile u64* sp =
+            reinterpret_cast<const volatile u64*>(_AddressOfReturnAddress());
+        std::string chain;
+        int found = 0;
+        // Never read past the end of the stack's memory region (the last run faulted there).
+        int limit = 0;
+        {
+            MEMORY_BASIC_INFORMATION info{};
+            if (VirtualQuery(const_cast<u64*>(sp), &info, sizeof(info)) == sizeof(info) &&
+                info.State == MEM_COMMIT) {
+                const auto end = reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
+                limit = static_cast<int>(
+                    std::min<uintptr_t>(0x800, (end - reinterpret_cast<uintptr_t>(sp)) / 8));
+            }
+        }
+        for (int i = 0; i < limit && found < 24; ++i) {
+            const u64 v = sp[i];
+            if (v > 0x800000000ULL && v < 0x804B7C5FCULL) {
+                chain += fmt::format(" {:#x}", v);
+                ++found;
+            }
+        }
+        LOG_INFO(Lib_VrTracker, "Move probe: stack:{}", chain);
+    }
+    if (__builtin_return_address(0) == reinterpret_cast<void*>(0x802939844ULL)) {
+        // Firewall's tracker manager (its register step at 0x29397c0) only registers so many
+        // tracked controllers (count at +0xd80): the gun and one Move fill it, and the second
+        // Move is never offered. Its caller keeps the manager in rbx, which the register step
+        // saved just above our return address.
+        const auto ret = reinterpret_cast<const u8*>(_AddressOfReturnAddress());
+        const u64 manager = *reinterpret_cast<const u64*>(ret + 8);
+        bool sane = manager > 0x100000000ULL && manager < 0x7FFFFFFFFFFFULL;
+        if (sane) {
+            sane = false;
+            for (int slot = 0; slot < 8; ++slot) {
+                if (*reinterpret_cast<const s32*>(manager + 0x88 + slot * 0x150) == handle) {
+                    sane = true;
+                }
+            }
+        }
+        if (sane) {
+            s32& cap = *reinterpret_cast<s32*>(manager + 0xd80);
+            LOG_INFO(Lib_VrTracker, "Move probe: tracker manager {:#x} allows {} controllers",
+                     manager, cap);
+            if (cap >= 0 && cap < 4) {
+                cap = 4;
+                LOG_INFO(Lib_VrTracker, "Move probe: now allows 4");
+            }
+        } else {
+            LOG_INFO(Lib_VrTracker, "Move probe: tracker manager not found");
+        }
+    }
     return sceVrTrackerRegisterDeviceInternal(device_type, handle, -1, 0);
 }
 
 s32 PS4_SYSV_ABI sceVrTrackerRegisterDevice2(const OrbisVrTrackerDeviceType device_type,
                                              const s32 handle) {
     LOG_TRACE(Lib_VrTracker, "redirected to sceVrTrackerRegisterDeviceInternal");
+    LOG_INFO(Lib_VrTracker, "Move probe: RegisterDevice2 type {} called from {}",
+             static_cast<u32>(device_type), __builtin_return_address(0));
     return sceVrTrackerRegisterDeviceInternal(device_type, handle, -1, 1);
 }
 
 s32 PS4_SYSV_ABI sceVrTrackerRegisterDeviceInternal(const OrbisVrTrackerDeviceType device_type,
                                                     const s32 handle, s32 unk0, s32 unk1) {
-    LOG_DEBUG(Lib_VrTracker, "Register device_type = {}, handle = {}",
+    LOG_INFO(Lib_VrTracker, "Register device_type = {}, handle = {}",
                 static_cast<u32>(device_type), handle);
     if (!g_library_initialized) {
         return ORBIS_VR_TRACKER_ERROR_NOT_INIT;
@@ -309,10 +380,19 @@ s32 PS4_SYSV_ABI sceVrTrackerRegisterDeviceInternal(const OrbisVrTrackerDeviceTy
         break;
     }
     case OrbisVrTrackerDeviceType::ORBIS_VR_TRACKER_DEVICE_MOVE: {
-        if (g_move_handle != -1) {
+        // A player can hold two Move controllers.
+        if (g_move_handle == handle || g_move_handle2 == handle) {
             return ORBIS_VR_TRACKER_ERROR_DEVICE_ALREADY_REGISTERED;
         }
-        g_move_handle = handle;
+        if (g_move_handle == -1) {
+            g_move_handle = handle;
+        } else if (g_move_handle2 == -1) {
+            g_move_handle2 = handle;
+        } else {
+            return ORBIS_VR_TRACKER_ERROR_DEVICE_ALREADY_REGISTERED;
+        }
+        LOG_INFO(Lib_VrTracker, "Move probe: the title registered a Move controller, handle {}",
+                 handle);
         break;
     }
     case OrbisVrTrackerDeviceType::ORBIS_VR_TRACKER_DEVICE_GUN: {
@@ -360,9 +440,10 @@ s32 PS4_SYSV_ABI sceVrTrackerGetResult(const OrbisVrTrackerGetResultParam* param
     }
     static std::atomic<unsigned> diagnostics{};
     if (diagnostics.fetch_add(1) < 8 && param) {
-        LOG_INFO(Lib_VrTracker, "Tracker request: size {} expected {}, handle {}, type {}",
+        LOG_INFO(Lib_VrTracker,
+                 "Tracker request: size {} expected {}, handle {}, type {}, called from {}",
                  param->size, sizeof(OrbisVrTrackerGetResultParam), param->handle,
-                 static_cast<unsigned>(param->result_type));
+                 static_cast<unsigned>(param->result_type), __builtin_return_address(0));
     }
     if (param == nullptr || result == nullptr ||
         param->size != sizeof(OrbisVrTrackerGetResultParam) || param->handle < 0) {
@@ -370,6 +451,55 @@ s32 PS4_SYSV_ABI sceVrTrackerGetResult(const OrbisVrTrackerGetResultParam* param
     }
 
     const s32 handle = param->handle;
+    if (handle != -1 && (handle == g_move_handle || handle == g_move_handle2)) {
+        static std::atomic<unsigned> move_asks{};
+        const unsigned n = move_asks.fetch_add(1) + 1;
+        if (n <= 5 || n == 100 || n == 10000) {
+            LOG_INFO(Lib_VrTracker, "Move probe: the title asks where the Move controller is ({} "
+                                    "times), handle {}, type {}",
+                     n, handle, static_cast<unsigned>(param->result_type));
+        }
+        if (param->size != sizeof(OrbisVrTrackerGetResultParam) || result == nullptr) {
+            return ORBIS_VR_TRACKER_ERROR_ARGUMENT_INVALID;
+        }
+        // The headset's other hand answers for it.
+        std::memset(result, 0, sizeof(OrbisVrTrackerResultData));
+        result->handle = handle;
+        result->user_frame_number = param->user_frame_number;
+        result->camera_orientation_w = 1.0f;
+        const Core::Vr::DeviceState hand = Core::Vr::Runtime::Instance().GetOffHand();
+        if (n <= 3 || n % 2000 == 0) {
+            LOG_INFO(Lib_VrTracker,
+                     "Move probe: answering handle {}: headset {}, hand tracked {} at ({:.2f}, "
+                     "{:.2f}, {:.2f})",
+                     handle, HeadsetConnected(), hand.tracked, hand.pose.position.x,
+                     hand.pose.position.y, hand.pose.position.z);
+        }
+        if (!HeadsetConnected() || !hand.tracked) {
+            result->status = OrbisVrTrackerStatus::ORBIS_VR_TRACKER_STATUS_NOT_TRACKING;
+            return ORBIS_OK;
+        }
+        const u64 now = Libraries::Kernel::sceKernelGetProcessTime();
+        result->connected = 1;
+        result->timestamp = param->prediction_time != 0 ? param->prediction_time : now;
+        result->device_timestamp = now;
+        result->recalibrate_necessity =
+            OrbisVrTrackerRecalibrateNecessityType::ORBIS_VR_TRACKER_RECALIBRATE_NECESSITY_NOTHING;
+        result->playarea_brightness_risk =
+            OrbisVrTrackerPlayareaBrightnessRiskType::ORBIS_VR_TRACKER_PLAYAREA_BRIGHTNESS_RISK_LOW;
+        result->led_color = OrbisVrTrackerLedColor::ORBIS_VR_TRACKER_LED_COLOR_BLUE;
+        result->status = OrbisVrTrackerStatus::ORBIS_VR_TRACKER_STATUS_TRACKING;
+        result->position_quality = OrbisVrTrackerQuality::ORBIS_VR_TRACKER_QUALITY_FULL;
+        result->orientation_quality = OrbisVrTrackerQuality::ORBIS_VR_TRACKER_QUALITY_FULL;
+        result->velocity_x = hand.linear_velocity.x;
+        result->velocity_y = hand.linear_velocity.y;
+        result->velocity_z = hand.linear_velocity.z;
+        result->angular_velocity_x = hand.angular_velocity.x;
+        result->angular_velocity_y = hand.angular_velocity.y;
+        result->angular_velocity_z = hand.angular_velocity.z;
+        WritePose(result->move_info.device_pose, hand.pose);
+        return ORBIS_OK;
+    }
     const bool is_hmd = handle == g_hmd_handle;
     const bool is_gun = handle == g_gun_handle;
     const auto pad_registration = FindPad(handle);
@@ -391,9 +521,92 @@ s32 PS4_SYSV_ABI sceVrTrackerGetResult(const OrbisVrTrackerGetResultParam* param
     }
 
     auto& runtime = Core::Vr::Runtime::Instance();
-    const Core::Vr::DeviceState state = is_hmd   ? runtime.GetHead()
-                                        : is_gun ? runtime.GetTrackedPad()
-                                                 : runtime.GetPad();
+    Core::Vr::DeviceState state = is_hmd   ? runtime.GetHead()
+                                  : is_gun ? runtime.GetTrackedPad()
+                                           : runtime.GetPad();
+    // A real PS VR Aim on the PC (19 Dec): nothing sees it, its motion sensors say how it is
+    // turned, and it is held at the fixed place before the player (as a gamepad would be).
+    if (is_gun && !state.tracked && Input::PsvrAimConnected()) {
+        state = runtime.GetPad();
+        // The title takes the position for the Aim's ball (what the camera saw), and turns the
+        // gun about it: with the hand held still it is the ball that has to swing. (19 Dec, G:
+        // "the ball at front is locked".) SHADPS4_AIM_BALL: the ball from the grip, in metres
+        // (right, up, towards the player).
+        static const Core::Vr::Vec3 ball = [] {
+            Core::Vr::Vec3 v{0.0f, 0.06f, -0.25f};
+            if (const char* value = std::getenv("SHADPS4_AIM_BALL")) {
+                std::sscanf(value, "%f %f %f", &v.x, &v.y, &v.z);
+            }
+            return v;
+        }();
+        // The right controller strapped to the Aim says where the hand is (while the headset
+        // sees it); the Aim's motion sensors still say how it is turned.
+        {
+            static u64 last_sequence = 0;
+            static u64 last_change = 0;
+            const u64 now_us = Libraries::Kernel::sceKernelGetProcessTime();
+            const Core::Vr::DeviceState strapped = runtime.GetMainHand();
+            if (strapped.tracked && strapped.sequence != last_sequence) {
+                last_sequence = strapped.sequence;
+                last_change = now_us;
+            }
+            static bool was_strapped = false;
+            const bool use = strapped.tracked && now_us - last_change < 300'000;
+            if (use != was_strapped) {
+                was_strapped = use;
+                Input::SetPsvrAimStrapped(use);
+                LOG_INFO(Lib_VrTracker, "PS VR Aim: the gun is placed by {}",
+                         use ? "the right controller strapped to it"
+                             : "nothing (held at the fixed place before the player)");
+            }
+            // How the controller sits on the Aim, taken when the PS button is tapped (the Aim's
+            // own sensors say then how the gun is held, its heading just set straight ahead).
+            // From then on the controller, which the headset sees, turns the gun: the Aim's
+            // sensors alone drift (19 Dec, G: "tilting to my left and to my right").
+            static Core::Vr::Quat mount{0.0f, 0.0f, 0.0f, 1.0f};
+            static bool mount_known = false;
+            if (use) {
+                if (Input::PsvrAimTakeRecenter() || !mount_known) {
+                    // The player holds it straight ahead and level when tapping PS: the gun
+                    // then points where the head faces (19 Dec, G: "aiming forward, the gun is
+                    // aiming to the right" when the Aim's own drifting sensors said where ahead
+                    // was).
+                    const Core::Vr::DeviceState head = runtime.GetHead();
+                    const Core::Vr::Vec3 f =
+                        Core::Vr::Rotate(head.pose.orientation, {0.0f, 0.0f, -1.0f});
+                    const float yaw = std::atan2(-f.x, -f.z);
+                    // Tilt (up/down, roll) from the Aim itself: its gravity sensor does not
+                    // drift, so the gun leans as the real one is held (G: "holding the Aim at
+                    // an angle, but the virtual gun is straight"); only its heading drifts,
+                    // and that comes from the head.
+                    const auto yaw_quat = [](float a) {
+                        return Core::Vr::Quat{0.0f, std::sin(a * 0.5f), 0.0f, std::cos(a * 0.5f)};
+                    };
+                    const Core::Vr::Vec3 pf =
+                        Core::Vr::Rotate(state.pose.orientation, {0.0f, 0.0f, -1.0f});
+                    const float pad_yaw = std::atan2(-pf.x, -pf.z);
+                    const Core::Vr::Quat tilt = Core::Vr::Normalize(
+                        Core::Vr::Multiply(yaw_quat(-pad_yaw), state.pose.orientation));
+                    const Core::Vr::Quat ahead =
+                        Core::Vr::Normalize(Core::Vr::Multiply(yaw_quat(yaw), tilt));
+                    mount = Core::Vr::Normalize(Core::Vr::Multiply(
+                        Core::Vr::Conjugate(strapped.pose.orientation), ahead));
+                    LOG_INFO(Lib_VrTracker, "PS VR Aim: {} how the strapped controller sits on it",
+                             mount_known ? "took again" : "took");
+                    mount_known = true;
+                }
+                state.pose.orientation =
+                    Core::Vr::Normalize(Core::Vr::Multiply(strapped.pose.orientation, mount));
+                // (Strapped at the front, the controller is about where the ball is.)
+                state.pose.position = strapped.pose.position;
+            } else {
+                const Core::Vr::Vec3 out = Core::Vr::Rotate(state.pose.orientation, ball);
+                state.pose.position = {state.pose.position.x + out.x,
+                                       state.pose.position.y + out.y,
+                                       state.pose.position.z + out.z};
+            }
+        }
+    }
     if (is_gun && !state.tracked) {
         result->status = OrbisVrTrackerStatus::ORBIS_VR_TRACKER_STATUS_NOT_TRACKING;
         return ORBIS_OK;
@@ -730,6 +943,8 @@ s32 PS4_SYSV_ABI sceVrTrackerUnregisterDevice(const s32 handle) {
         std::erase_if(g_pads, [&](const PadRegistration& pad) { return pad.handle == handle; });
     } else if (handle == g_move_handle) {
         g_move_handle = -1;
+    } else if (handle == g_move_handle2) {
+        g_move_handle2 = -1;
     } else if (handle == g_gun_handle) {
         g_gun_handle = -1;
     } else {

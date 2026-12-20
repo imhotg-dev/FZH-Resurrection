@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdlib>
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/texture_cache/sampler.h"
@@ -11,12 +12,24 @@ namespace VideoCore {
 Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sampler,
                  const AmdGpu::BorderColorBuffer border_color_base) {
     using namespace Vulkan;
+    // SHADPS4_FORCE_ANISO=N (18 Dec, Reborn: floors and carpets blurry at an angle): N-times
+    // anisotropic filtering on every smoothly filtered, mipmapped texture, whatever the title asks.
+    static const float forced_aniso = [] {
+        const char* value = std::getenv("SHADPS4_FORCE_ANISO");
+        const float n = value != nullptr ? static_cast<float>(std::atof(value)) : 0.0f;
+        return n > 1.0f ? n : 0.0f;
+    }();
+    const bool smooth_mipped = sampler.xy_min_filter != AmdGpu::Filter::Point &&
+                               sampler.mip_filter != AmdGpu::MipFilter::None;
+    const bool force = forced_aniso > 0.0f && smooth_mipped;
     const bool anisotropy_enable = instance.IsAnisotropicFilteringSupported() &&
-                                   (AmdGpu::IsAnisoFilter(sampler.xy_mag_filter) ||
+                                   (force || AmdGpu::IsAnisoFilter(sampler.xy_mag_filter) ||
                                     AmdGpu::IsAnisoFilter(sampler.xy_min_filter));
     const float max_anisotropy =
-        anisotropy_enable ? std::clamp(sampler.MaxAniso(), 1.0f, instance.MaxSamplerAnisotropy())
-                          : 1.0f;
+        anisotropy_enable
+            ? std::clamp(force ? std::max(forced_aniso, sampler.MaxAniso()) : sampler.MaxAniso(),
+                         1.0f, instance.MaxSamplerAnisotropy())
+            : 1.0f;
     auto border_color = LiverpoolToVK::BorderColor(sampler.border_color_type);
     if (border_color == vk::BorderColor::eFloatCustomEXT &&
         !instance.IsCustomBorderColorSupported()) {

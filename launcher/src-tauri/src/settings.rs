@@ -63,7 +63,20 @@ const WALK_DIRECTIONS: &[&str] = &["weapon", "head"];
 const FOV_SOURCES: &[&str] = &["headset", "psvr"];
 const FRAME_RATES: &[&str] = &["60", "90", "120"];
 const PIXEL_DENSITIES: &[&str] = &["default", "0.5", "0.7", "0.85", "1.2", "1.4", "1.6", "1.8", "2.0"];
-const SHADOW_QUALITIES: &[&str] = &["default", "0"];
+const SHADOW_QUALITIES: &[&str] = &["default", "0", "1", "2", "3", "4", "5"];
+/// `r.Shadow.MaxResolution` and `r.Shadow.MaxCSMResolution`: the sharpness of shadow edges.
+const SHADOW_RESOLUTIONS: &[&str] = &["default", "512", "1024", "2048", "4096"];
+/// `r.AmbientOcclusionLevels`: the soft darkening in corners and under objects (0 = off).
+const AMBIENT_OCCLUSION_LEVELS: &[&str] = &["default", "0", "1", "2", "3"];
+/// `r.SSR.Quality`: reflections on floors, glass and water (0 = off).
+const REFLECTION_QUALITIES: &[&str] = &["default", "0", "1", "2", "3", "4"];
+/// `r.DetailMode`: small props and effects marked as detail (0 low, 1 medium, 2 high).
+const DETAIL_MODES: &[&str] = &["default", "0", "1", "2"];
+/// `r.Streaming.PoolSize` in MB: room for sharp textures.
+const TEXTURE_POOLS: &[&str] = &["default", "1000", "1500", "2000", "3000"];
+/// The game's own particles (dust motes, smoke, sparks), turned up past the PS4's: more of them
+/// spawned (`r.EmitterSpawnRateScale`) and their finer levels of detail kept (`r.ParticleLODBias`).
+const EFFECTS: &[&str] = &["default", "high", "max"];
 const ANISOTROPIC_FILTERS: &[&str] = &["default", "4", "8", "16"];
 // (No FXAA: measured on 2026-11-21, it leaves the edges as they are without it.)
 const ANTIALIASING_MODES: &[&str] = &["default", "none", "taa", "msaa"];
@@ -115,6 +128,17 @@ pub struct Settings {
     pub shadow_quality: String,
     pub anisotropic_filtering: String,
     pub antialiasing: String,
+    pub shadow_resolution: String,
+    /// `r.Shadow.DistanceScale`: how far away shadows are drawn, 1 as the game has it.
+    pub shadow_distance: f64,
+    /// `r.ViewDistanceScale`: how far away objects are drawn, 1 as the game has it.
+    pub view_distance: f64,
+    pub ambient_occlusion: String,
+    pub reflections: String,
+    pub detail_mode: String,
+    pub texture_pool: String,
+    /// Particle effects: "default" (the game's), "high" or "max" (see `EFFECTS`).
+    pub effects: String,
     /// `contatore_fps`: `--show-fps` on the emulator command line.
     pub fps_counter: bool,
     /// `diagnostica_fotogrammi`: `SHADPS4_FRAME_STATS=1`.
@@ -127,6 +151,15 @@ pub struct Settings {
     /// Mod: the game shows the headset controllers' buttons, as they are bound, where it shows
     /// PlayStation ones (`icons.rs`).
     pub mod_controller_icons: bool,
+    /// Mod: reloading by hand (`SHADPS4_VR_MANUAL_RELOAD=1`): pull the magazine, take one from
+    /// the chest and push it in; the game's own reload on an empty trigger pull is off. Off: the
+    /// game reloads as it always has.
+    pub mod_manual_reload: bool,
+    /// Mod: a double-press of the left grip button at the front grip locks the hand on; one
+    /// press lets go (`SHADPS4_VR_GRIP_DOUBLE_LOCK=1`). Off: it holds only while the button is.
+    pub mod_grip_double_lock: bool,
+    /// Look for the original project's launcher updates (off: they would replace this build).
+    pub check_updates: bool,
     pub use_private_server: bool,
     pub private_server: String,
 }
@@ -168,11 +201,22 @@ impl Default for Settings {
             shadow_quality: "default".into(),
             anisotropic_filtering: "default".into(),
             antialiasing: "default".into(),
+            shadow_resolution: "default".into(),
+            shadow_distance: 1.0,
+            view_distance: 1.0,
+            ambient_occlusion: "default".into(),
+            reflections: "default".into(),
+            detail_mode: "default".into(),
+            texture_pool: "default".into(),
+            effects: "default".into(),
             fps_counter: false,
             frame_stats: false,
             mod_free_turn: false,
             mod_two_hand_aim: false,
             mod_controller_icons: false,
+            mod_manual_reload: false,
+            mod_grip_double_lock: false,
+            check_updates: true,
             use_private_server: false,
             private_server: String::new(),
         }
@@ -265,11 +309,22 @@ impl Settings {
             shadow_quality: choice("meta.shadowQuality.label", "Shadow quality", &self.shadow_quality, SHADOW_QUALITIES)?,
             anisotropic_filtering: choice("meta.anisotropicFiltering.label", "Anisotropic filtering", &self.anisotropic_filtering, ANISOTROPIC_FILTERS)?,
             antialiasing: choice("meta.antialiasing.label", "Antialiasing", &self.antialiasing, ANTIALIASING_MODES)?,
+            shadow_resolution: choice("meta.shadowResolution.label", "Shadow resolution", &self.shadow_resolution, SHADOW_RESOLUTIONS)?,
+            shadow_distance: range("meta.shadowDistance.label", "Shadow distance", self.shadow_distance, 0.5, 2.0)?,
+            view_distance: range("meta.viewDistance.label", "View distance", self.view_distance, 0.5, 3.0)?,
+            ambient_occlusion: choice("meta.ambientOcclusion.label", "Ambient occlusion", &self.ambient_occlusion, AMBIENT_OCCLUSION_LEVELS)?,
+            reflections: choice("meta.reflections.label", "Reflections", &self.reflections, REFLECTION_QUALITIES)?,
+            detail_mode: choice("meta.detailMode.label", "Detail", &self.detail_mode, DETAIL_MODES)?,
+            texture_pool: choice("meta.texturePool.label", "Texture memory", &self.texture_pool, TEXTURE_POOLS)?,
+            effects: choice("meta.effects.label", "Effects", &self.effects, EFFECTS)?,
             fps_counter: self.fps_counter,
             frame_stats: self.frame_stats,
             mod_free_turn: self.mod_free_turn,
             mod_two_hand_aim: self.mod_two_hand_aim,
             mod_controller_icons: self.mod_controller_icons,
+            mod_manual_reload: self.mod_manual_reload,
+            mod_grip_double_lock: self.mod_grip_double_lock,
+            check_updates: self.check_updates,
             use_private_server: self.use_private_server,
             private_server,
         })
@@ -426,8 +481,18 @@ impl Settings {
             },
         ));
         env.push(("SHADPS4_VR_TWO_HAND", if aim && self.mod_two_hand_aim { "1" } else { "" }.into()));
+        env.push(("SHADPS4_VR_MANUAL_RELOAD", if aim && self.mod_manual_reload { "1" } else { "" }.into()));
+        env.push(("SHADPS4_VR_GRIP_DOUBLE_LOCK", if aim && self.mod_grip_double_lock { "1" } else { "" }.into()));
+        // 18 Dec: the free left arm is always on with the controllers, as in the version
+        // tested in the headset: the hand off the gun, grenades from the left hand, reloads by hand.
+        env.push(("SHADPS4_VR_FAKE_MOVE", if aim { "1" } else { "" }.into()));
         env.push(("SHADPS4_XR_BINDINGS", self.bindings()));
         env.push(("SHADPS4_XR_DPAD_SHIFT", self.dpad_shift.clone()));
+        // 18 Dec: the game may not take r.MaxAnisotropy, so the emulator forces it as well.
+        env.push((
+            "SHADPS4_FORCE_ANISO",
+            if self.anisotropic_filtering == "default" { String::new() } else { self.anisotropic_filtering.clone() },
+        ));
         env.push(("SHADPS4_VR_MOVE_DIRECTION", if self.walk_direction == "head" { "head" } else { "" }.into()));
         env.push(("SHADPS4_ASYNC_PIPELINES", if self.async_shaders { "1" } else { "0" }.into()));
         env.push((
@@ -494,6 +559,61 @@ impl Settings {
                 // in the emulator (only emissive ones stay): they are turned off with it.
                 v.push("r.CapsuleShadows=0".into());
             }
+        }
+        if self.shadow_resolution != "default" {
+            v.push(format!("r.Shadow.MaxResolution={}", self.shadow_resolution));
+            v.push(format!("r.Shadow.MaxCSMResolution={}", self.shadow_resolution));
+        }
+        if self.shadow_distance != 1.0 {
+            v.push(format!("r.Shadow.DistanceScale={}", fmt_g(self.shadow_distance)));
+        }
+        if self.view_distance != 1.0 {
+            v.push(format!("r.ViewDistanceScale={}", fmt_g(self.view_distance)));
+        }
+        if self.ambient_occlusion != "default" {
+            v.push(format!("r.AmbientOcclusionLevels={}", self.ambient_occlusion));
+        }
+        if self.reflections != "default" {
+            v.push(format!("r.SSR.Quality={}", self.reflections));
+        }
+        if self.detail_mode != "default" {
+            v.push(format!("r.DetailMode={}", self.detail_mode));
+        }
+        if self.texture_pool != "default" {
+            v.push(format!("r.Streaming.PoolSize={}", self.texture_pool));
+        }
+        match self.effects.as_str() {
+            "high" => {
+                // 18 Dec: 1.5 made the cargo ship darker than Default (thicker haze): 1.2.
+                v.push("r.EmitterSpawnRateScale=1.2".into());
+                v.push("r.ParticleLODBias=-1".into());
+            }
+            "max" => {
+                v.push("r.EmitterSpawnRateScale=2".into());
+                v.push("r.ParticleLODBias=-2".into());
+                v.push("r.ParticleLightQuality=2".into());
+            }
+            _ => {}
+        }
+        if self.sharpness > 0.0 {
+            // The tonemapper's grain (noise against banding) is sharpened into a fuzz over
+            // plain surfaces, the sky most (19 Dec, G: "a little fuzz over it"): no grain then.
+            v.push("r.Tonemapper.GrainQuantization=0".into());
+            // The maps' own film grain, sharpened the same way (19 Dec, G: textures look "like a
+            // lace curtain"; a picture of the Warehouse showed fine noise over every surface,
+            // still there with the grain quantization off). Tonemapper quality 3 keeps contrast,
+            // vignette and tint, and drops the grain.
+            v.push("r.Tonemapper.Quality=3".into());
+            // The other camera effects that soften a headset's picture (19 Dec, G after the
+            // grain went: "any other bits we can do?"): colour fringing, depth of field and
+            // motion blur off.
+            v.push("r.SceneColorFringeQuality=0".into());
+            v.push("r.DepthOfFieldQuality=0".into());
+            v.push("r.MotionBlurQuality=0".into());
+            // 19 Dec (G: players far off look darker and rougher until they come close): the
+            // characters keep their full model at every distance (a negative bias clamps to the
+            // first, most detailed one).
+            v.push("r.SkeletalMeshLODBias=-10".into());
         }
         v
     }
@@ -815,7 +935,43 @@ mod tests {
         let msaa = Settings { antialiasing: "msaa".into(), frame_rate: "60".into(), ..Settings::default() };
         assert_eq!(msaa.engine_entries(), vec!["r.DefaultFeature.AntiAliasing=3", "r.CapsuleShadows=0"]);
         assert!(Settings { antialiasing: "fxaa".into(), ..Settings::default() }.normalized().is_err());
-        assert!(Settings { shadow_quality: "5".into(), ..Settings::default() }.normalized().is_err());
+        assert!(Settings { shadow_quality: "6".into(), ..Settings::default() }.normalized().is_err());
+        assert!(Settings { view_distance: 4.0, ..Settings::default() }.normalized().is_err());
+        let rich = Settings {
+            frame_rate: "60".into(),
+            shadow_resolution: "2048".into(),
+            shadow_distance: 1.5,
+            view_distance: 2.0,
+            ambient_occlusion: "3".into(),
+            reflections: "0".into(),
+            detail_mode: "2".into(),
+            texture_pool: "2000".into(),
+            effects: "high".into(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            rich.normalized().unwrap().engine_entries(),
+            vec![
+                "r.Shadow.MaxResolution=2048",
+                "r.Shadow.MaxCSMResolution=2048",
+                "r.Shadow.DistanceScale=1.5",
+                "r.ViewDistanceScale=2",
+                "r.AmbientOcclusionLevels=3",
+                "r.SSR.Quality=0",
+                "r.DetailMode=2",
+                "r.Streaming.PoolSize=2000",
+                "r.EmitterSpawnRateScale=1.2",
+                "r.ParticleLODBias=-1",
+            ]
+        );
+        assert!(Settings { effects: "ultra".into(), ..Settings::default() }.normalized().is_err());
+        let manual = Settings { mod_manual_reload: true, ..Settings::default() };
+        assert!(manual.environment().contains(&("SHADPS4_VR_MANUAL_RELOAD", "1".to_string())));
+        assert!(Settings::default().environment().contains(&("SHADPS4_VR_MANUAL_RELOAD", String::new())));
+        let lock = Settings { mod_grip_double_lock: true, ..Settings::default() };
+        assert!(lock.environment().contains(&("SHADPS4_VR_GRIP_DOUBLE_LOCK", "1".to_string())));
+        assert!(Settings::default().environment().contains(&("SHADPS4_VR_GRIP_DOUBLE_LOCK", String::new())));
+        assert!(manual.environment().contains(&("SHADPS4_VR_FAKE_MOVE", "1".to_string())));
         assert!(Settings { frame_rate: "60".into(), ..Settings::default() }.engine_entries().is_empty());
     }
 

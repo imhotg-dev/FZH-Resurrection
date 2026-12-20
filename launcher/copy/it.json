@@ -118,6 +118,7 @@
       "audio": "Audio",
       "language": "Lingua",
       "setupAssistant": "Assistente alla configurazione",
+      "updates": "Aggiornamenti",
       "setupRow": "Ripeti la configurazione",
       "setupNote": "Ripercorri passo a passo file di gioco e account.",
       "setupBtn": "Avvia",
@@ -129,6 +130,7 @@
       "smoothness": "Fluidità",
       "image": "Immagine",
       "quality": "Qualità",
+      "lighting": "Luci e dettaglio",
       "diagnostics": "Diagnostica"
     },
     "mods": {
@@ -136,6 +138,7 @@
       "subtitle": "Modifiche facoltative al gioco. Tutte spente all'inizio.",
       "comfort": "Comfort",
       "aiming": "Mira",
+      "weapons": "Armi",
       "interface": "Interfaccia"
     },
     "gamepad": {
@@ -330,12 +333,23 @@
     "fovSource": { "label": "Campo visivo di", "note": "Native PCVR disegna il campo visivo del tuo visore. PlayStationVR disegna quello del visore originale, come su PS4." },
     "fieldOfView": { "label": "Campo visivo", "note": "Più stretto significa più nitido, con un bordo nero." },
     "shadowQuality": { "label": "Ombre dinamiche", "note": "Spente tolgono le ombre degli oggetti in movimento. Le mappe hanno luci precalcolate: la differenza è piccola." },
+    "shadowResolution": { "label": "Risoluzione ombre", "note": "Bordi delle ombre più nitidi con valori alti. 2048 è un buon passo; 4096 è il più pesante." },
+    "shadowDistance": { "label": "Distanza ombre", "note": "Fin dove si disegnano le ombre. 1.0 è quella del gioco." },
+    "viewDistance": { "label": "Distanza visiva", "note": "Fin dove si disegnano oggetti e dettagli. 1.0 è quella del gioco." },
+    "ambientOcclusion": { "label": "Occlusione ambientale", "note": "Ombreggiatura morbida negli angoli e sotto gli oggetti. 0 è spenta." },
+    "reflections": { "label": "Riflessi", "note": "Riflessi su pavimenti, vetri e acqua. 0 è spento; 3-4 sono i più pesanti." },
+    "detailMode": { "label": "Dettaglio", "note": "Piccoli oggetti ed effetti di dettaglio: 0 basso, 1 medio, 2 alto." },
+    "texturePool": { "label": "Memoria texture", "note": "MB tenuti per le texture. Di più tiene nitide le superfici lontane; serve memoria video libera." },
+    "effects": { "label": "Effetti", "note": "Polvere, fumo e scintille del gioco, più fitti che su PS4. Alto ne aggiunge un quinto, Max il doppio (Max può infittire la foschia e scurire alcune mappe); entrambi costano un po' di fotogrammi." },
     "anisotropicFiltering": { "label": "Filtro anisotropico", "note": "Mantiene nitide le superfici inclinate." },
     "antialiasing": { "label": "Antialiasing", "note": "Predefinita: nessuno, come sulla PS4 base. TAA smussa di più ma ammorbidisce l'immagine: alza la Nitidezza per compensare. MSAA resta nitido, con un effetto leggero." },
     "fpsCounter": { "label": "Contatore FPS", "note": "Fotogrammi al secondo, mostrato nella finestra di gioco." },
     "modFreeTurn": { "label": "Disattiva l'avviso FACE CAMERA", "note": "Toglie la scritta FACE CAMERA con le frecce, che copre la visuale quando ti giri di spalle. Vale dal prossimo avvio del gioco." },
     "modTwoHandAim": { "label": "Mira a due mani", "note": "Avvicina l'altro controller all'impugnatura anteriore per mirare con entrambe le mani; allontanalo per tornare a una mano. Vale dal prossimo avvio del gioco." },
     "modControllerIcons": { "label": "Icone dei tasti del controller", "note": "Il gioco mostra i tasti dei tuoi controller, come impostati nella mappa dei tasti, al posto di quelli PlayStation. Il tutorial mantiene le immagini PlayStation. Vale dal prossimo avvio del gioco." },
+    "modGripDoubleLock": { "label": "Presa bloccata: doppia pressione", "note": "Acceso: premi due volte il tasto grip sinistro sull'impugnatura anteriore e la mano resta sull'arma anche dopo averlo lasciato; una pressione la stacca. Spento: la mano tiene l'arma solo finché tieni premuto il tasto. Vale dal prossimo avvio del gioco." },
+    "modManualReload": { "label": "Ricarica manuale", "note": "Acceso: ricarichi a mano. Togli il caricatore con la mano libera, prendine uno dal petto e inseriscilo; B fa cadere il caricatore. Spento: il gioco ricarica da solo. Vale dal prossimo avvio del gioco." },
+    "checkUpdates": { "label": "Cerca aggiornamenti", "note": "Attivo: il launcher cerca una nuova versione all'avvio. Spento: non la cerca mai." },
     "frameStats": { "label": "Diagnostica fotogrammi", "note": "Registra i tempi dei fotogrammi per la diagnosi." },
     "usePrivateServer": { "label": "Usa un server privato", "note": "Se spento, giochi sul server della community." },
     "privateServer": { "label": "Indirizzo del server", "note": "Incolla l'indirizzo così come te l'ha dato chi gestisce il server." }
@@ -344,7 +358,7 @@
   "option": {
     "en": "English", "it": "Italiano", "fr": "Français", "de": "Deutsch", "es": "Español",
     "off": "Spento", "default": "Predefinita", "none": "Nessuno",
-    "taa": "TAA", "msaa": "MSAA",
+    "taa": "TAA", "msaa": "MSAA", "high": "Alto", "max": "Max",
     "pixelDensityDefault": "1.0 (predefinita)",
     "notVerified": "non verificato",
     "experimental": "sperimentale"
