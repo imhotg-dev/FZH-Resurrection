@@ -3,14 +3,24 @@ import { test } from "node:test";
 import { estimate, extraMb, tone } from "../src/ui/memory.ts";
 
 test("default settings on a 32 GB PC with a 16 GB card fit", () => {
-  const m = estimate("default", "default", 32768, 16376);
+  const m = estimate("1.0", "none", 32768, 16376);
   assert.equal(m.usedMb, 4014);
   assert.equal(m.givenMb, 8704);
   assert.equal(m.ramGb, 11.25);
   assert.ok(Math.abs(m.vramGb - 2.45) < 1e-9);
   assert.equal(m.verdict, "fits");
-  assert.deepEqual(estimate("default", "none", 32768, 16376), m);
-  assert.deepEqual(estimate("1.0", "default", 32768, 16376), m);
+  assert.deepEqual(estimate("1.0", "none", 32768, 16376, "1200"), m);
+});
+
+test("texture memory past the game's 1200 MB adds to the video memory", () => {
+  const base = estimate("1.0", "none", 32768, 16376);
+  const more = estimate("1.0", "none", 32768, 16376, "3000");
+  assert.ok(Math.abs(more.vramGb - base.vramGb - 1800 / 1024) < 1e-9);
+  assert.ok(Math.abs(estimate("1.0", "none", 32768, 16376, "1000").vramGb - base.vramGb + 200 / 1024) < 1e-9);
+  assert.equal(more.ramGb, base.ramGb);
+  assert.equal(estimate("2.0", "msaa", 32768, 8192, "3000").verdict, "card");
+  assert.equal(estimate("1.0", "none", 32768, 5120).verdict, "fits");
+  assert.equal(estimate("1.0", "none", 32768, 5120, "3000").verdict, "close");
 });
 
 test("the emulator's extra memory follows its formula below 15 GB of RAM", () => {
@@ -23,7 +33,7 @@ test("the emulator's extra memory follows its formula below 15 GB of RAM", () =>
 });
 
 test("a low density uses less than the game's base", () => {
-  assert.equal(estimate("0.5", "default", 32768, 16376).usedMb, 4014 - 336);
+  assert.equal(estimate("0.5", "none", 32768, 16376).usedMb, 4014 - 336);
   assert.equal(estimate("0.5", "msaa", 32768, 16376).usedMb, 4014 - 405);
 });
 
@@ -31,14 +41,14 @@ test("verdicts, first match wins", () => {
   assert.equal(estimate("2.5", "msaa", 32768, 4096).verdict, "game");
   assert.equal(estimate("2.0", "msaa", null, null).verdict, "close");
   assert.equal(estimate("2.0", "msaa", 32768, 8192).verdict, "card");
-  assert.equal(estimate("default", "default", 6144, 8192).verdict, "ram");
-  assert.equal(estimate("default", "default", 8192, 16376).verdict, "close");
+  assert.equal(estimate("1.0", "none", 6144, 8192).verdict, "ram");
+  assert.equal(estimate("1.0", "none", 8192, 16376).verdict, "close");
   assert.equal(estimate("2.0", "msaa", 32768, 16376).verdict, "fits");
-  assert.equal(estimate("default", "default", null, null).verdict, "fits");
+  assert.equal(estimate("1.0", "none", null, null).verdict, "fits");
 });
 
 test("unknown amounts have no ratio", () => {
-  const m = estimate("default", "taa", null, null);
+  const m = estimate("1.0", "taa", null, null);
   assert.equal(m.ramRatio, null);
   assert.equal(m.vramRatio, null);
 });

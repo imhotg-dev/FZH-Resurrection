@@ -1,4 +1,4 @@
-/** The memory a match needs with the chosen pixel density and antialiasing. */
+/** The memory a match needs with the chosen pixel density, antialiasing and texture memory. */
 
 export type Verdict = "fits" | "close" | "card" | "ram" | "game";
 
@@ -25,15 +25,18 @@ export function extraMb(added: number, ramMb: number | null): number {
   return needed <= 0 ? 0 : Math.min(Math.ceil(needed / 256) * 256, MAX_EXTRA_MB);
 }
 
-export function estimate(density: string, aa: string, ramMb: number | null, vramMb: number | null): MemoryEstimate {
-  const d = density === "default" ? 1 : Number(density);
+/** The texture pool the game sets for itself, in MB. */
+const GAME_TEXTURE_POOL_MB = 1200;
+
+export function estimate(density: string, aa: string, ramMb: number | null, vramMb: number | null, texturePool = "1200"): MemoryEstimate {
+  const d = Number(density);
   const d2 = d * d;
   const added = aa === "msaa" ? 1028 * d2 - 662 : aa === "taa" ? 854 * d2 - 578 : 448 * (d2 - 1);
   const usedMb = 4014 + Math.max(added, -600);
   const extra = extraMb(added, ramMb);
   const givenMb = 4608 + extra;
   const ramGb = (5888 + extra) / 1024 + 1.5;
-  const vramGb = 1.4 + 1.05 * d2 * (aa === "msaa" ? 1.9 : aa === "taa" ? 1.2 : 1);
+  const vramGb = 1.4 + 1.05 * d2 * (aa === "msaa" ? 1.9 : aa === "taa" ? 1.2 : 1) + (Number(texturePool) - GAME_TEXTURE_POOL_MB) / 1024;
   const ramRatio = ramMb ? ramGb / (ramMb / 1024) : null;
   const vramRatio = vramMb ? vramGb / (vramMb / 1024) : null;
   const over = (r: number | null, limit: number) => r !== null && r > limit;

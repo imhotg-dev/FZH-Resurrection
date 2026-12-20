@@ -12,23 +12,23 @@ export type GameLanguage = (typeof GAME_LANGUAGES)[number];
 export const FRAME_RATES = ["60", "90", "120"] as const;
 export type FrameRate = (typeof FRAME_RATES)[number];
 
-export const PIXEL_DENSITIES = ["default", "0.5", "0.7", "0.85", "1.2", "1.4", "1.6", "1.8", "2.0"] as const;
+export const PIXEL_DENSITIES = ["0.5", "0.7", "0.85", "1.0", "1.2", "1.4", "1.6", "1.8", "2.0"] as const;
 export type PixelDensity = (typeof PIXEL_DENSITIES)[number];
 
-export const SHADOW_QUALITIES = ["default", "0", "1", "2", "3", "4", "5"] as const;
+export const SHADOW_QUALITIES = ["0", "1", "2", "3", "4", "5"] as const;
 export type ShadowQuality = (typeof SHADOW_QUALITIES)[number];
 
-export const SHADOW_RESOLUTIONS = ["default", "512", "1024", "2048", "4096"] as const;
-export const AMBIENT_OCCLUSION_LEVELS = ["default", "0", "1", "2", "3"] as const;
-export const REFLECTION_QUALITIES = ["default", "0", "1", "2", "3", "4"] as const;
-export const DETAIL_MODES = ["default", "0", "1", "2"] as const;
-export const TEXTURE_POOLS = ["default", "1000", "1500", "2000", "3000"] as const;
+export const SHADOW_RESOLUTIONS = ["512", "1024", "2048", "4096"] as const;
+export const AMBIENT_OCCLUSION_LEVELS = ["0", "1", "2", "3"] as const;
+export const REFLECTION_QUALITIES = ["0", "1", "2", "3", "4"] as const;
+export const DETAIL_MODES = ["0", "1", "2"] as const;
+export const TEXTURE_POOLS = ["1000", "1200", "1500", "2000", "3000"] as const;
 export const EFFECTS = ["default", "high", "max"] as const;
 
-export const ANISOTROPIC_FILTERS = ["default", "4", "8", "16"] as const;
+export const ANISOTROPIC_FILTERS = ["4", "8", "16"] as const;
 export type AnisotropicFiltering = (typeof ANISOTROPIC_FILTERS)[number];
 
-export const ANTIALIASING_MODES = ["default", "none", "taa", "msaa"] as const;
+export const ANTIALIASING_MODES = ["none", "taa", "msaa"] as const;
 export type Antialiasing = (typeof ANTIALIASING_MODES)[number];
 
 /** The inputs of the headset's controllers a gamepad button can be bound to, or none. */
@@ -110,6 +110,16 @@ export interface Settings {
   /** Mod: reloading by hand; off, the game reloads itself (SHADPS4_VR_MANUAL_RELOAD=1). */
   modManualReload: boolean;
   modGripDoubleLock: boolean;
+  /** Mod: the visible left arm follows the left controller (SHADPS4_VR_FREE_ARM=1). */
+  modFreeArm: boolean;
+  /** Mod: grenades from the left hand, only with modFreeArm (SHADPS4_VR_HAND_GRENADES=1). */
+  modHandGrenades: boolean;
+  /** Mod: the view raised a little when looking down (SHADPS4_VR_HEAD_LIFT=1). */
+  modHeadLift: boolean;
+  /** Floating dust round the player (SHADPS4_VR_DUST=1). */
+  dust: boolean;
+  /** No film grain, colour fringing, depth of field or motion blur (pak entries). */
+  cleanPicture: boolean;
   /** Look for the original project's launcher updates; off in this build by default. */
   checkUpdates: boolean;
   usePrivateServer: boolean;
@@ -142,21 +152,21 @@ export const DEFAULT_SETTINGS: Settings = {
   walkDirection: "weapon",
   frameRate: "90",
   asyncShaders: true,
-  pixelDensity: "default",
+  pixelDensity: "1.0",
   sharpness: 0,
   brightness: 100,
   fovSource: "headset",
   fieldOfView: 100,
-  shadowQuality: "default",
-  anisotropicFiltering: "default",
-  antialiasing: "default",
-  shadowResolution: "default",
+  shadowQuality: "3",
+  anisotropicFiltering: "4",
+  antialiasing: "none",
+  shadowResolution: "2048",
   shadowDistance: 1,
   viewDistance: 1,
-  ambientOcclusion: "default",
-  reflections: "default",
-  detailMode: "default",
-  texturePool: "default",
+  ambientOcclusion: "0",
+  reflections: "0",
+  detailMode: "2",
+  texturePool: "1200",
   effects: "default",
   fpsCounter: false,
   frameStats: false,
@@ -164,6 +174,11 @@ export const DEFAULT_SETTINGS: Settings = {
   modControllerIcons: false,
   modManualReload: false,
   modGripDoubleLock: false,
+  modFreeArm: false,
+  modHandGrenades: false,
+  modHeadLift: false,
+  dust: false,
+  cleanPicture: true,
   checkUpdates: true,
   usePrivateServer: false,
   privateServer: "",
@@ -447,7 +462,7 @@ export interface LogLine {
 }
 
 /** The source repository, its licence, the bundled licence texts, the page where a problem report is filed, how to host a relay. */
-export type ExternalLink = "source" | "licence" | "licences" | "issues" | "relays" | "volunteers" | "discord";
+export type ExternalLink = "source" | "licence" | "licences" | "issues" | "relays" | "volunteers" | "discord" | "imhotg";
 
 export type BackendErrorCode =
   | "invalid_input"

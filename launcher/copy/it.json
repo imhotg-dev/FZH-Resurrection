@@ -131,14 +131,16 @@
       "image": "Immagine",
       "quality": "Qualità",
       "lighting": "Luci e dettaglio",
-      "diagnostics": "Diagnostica"
+      "diagnostics": "Diagnostica",
+      "atmosphere": "Atmosfera"
     },
     "mods": {
       "title": "Mod",
       "subtitle": "Modifiche facoltative al gioco. Tutte spente all'inizio.",
       "comfort": "Comfort",
       "weapons": "Armi",
-      "interface": "Interfaccia"
+      "interface": "Interfaccia",
+      "hands": "Mani"
     },
     "gamepad": {
       "title": "Controller",
@@ -215,7 +217,9 @@
       "licenceBtn": "Licenza",
       "licenceTextsBtn": "Testi delle licenze",
       "hideUpdate": "Ricordamelo più tardi",
-      "launcherVersion": "Launcher {version}"
+      "launcherVersion": "Launcher {version}",
+      "contributors": "Contributori",
+      "contributorImhotg": "Ricarica manuale, granate dalla mano, braccio sinistro libero, impostazioni di luci e dettaglio."
     },
     "profile": {
       "title": "Profilo",
@@ -275,7 +279,6 @@
     "friendsOnline": "Amici online",
     "friendsOnlineCount": "Amici online · {count}",
     "noFriendsOnline": "Nessun amico online.",
-    "more": "+{count} altri",
     "allFriends": "Tutti gli amici ({count})",
     "friendRequests": "{count} richieste",
     "tipWarmup": "Preriscaldamento in corso: apri {screen}",
@@ -341,7 +344,7 @@
     "texturePool": { "label": "Memoria texture", "note": "MB tenuti per le texture. Di più tiene nitide le superfici lontane; serve memoria video libera." },
     "effects": { "label": "Effetti", "note": "Polvere, fumo e scintille del gioco, più fitti che su PS4. Alto ne aggiunge un quinto, Max il doppio (Max può infittire la foschia e scurire alcune mappe); entrambi costano un po' di fotogrammi." },
     "anisotropicFiltering": { "label": "Filtro anisotropico", "note": "Mantiene nitide le superfici inclinate." },
-    "antialiasing": { "label": "Antialiasing", "note": "Predefinita: nessuno, come sulla PS4 base. TAA smussa di più ma ammorbidisce l'immagine: alza la Nitidezza per compensare. MSAA resta nitido, con un effetto leggero." },
+    "antialiasing": { "label": "Antialiasing", "note": "TAA smussa di più ma ammorbidisce l'immagine: alza la Nitidezza per compensare. MSAA resta nitido, con un effetto leggero." },
     "fpsCounter": { "label": "Contatore FPS", "note": "Fotogrammi al secondo, mostrato nella finestra di gioco." },
     "modFreeTurn": { "label": "Disattiva l'avviso FACE CAMERA", "note": "Toglie la scritta FACE CAMERA con le frecce, che copre la visuale quando ti giri di spalle. Vale dal prossimo avvio del gioco." },
     "modControllerIcons": { "label": "Icone dei tasti del controller", "note": "Il gioco mostra i tasti dei tuoi controller, come impostati nella mappa dei tasti, al posto di quelli PlayStation. Il tutorial mantiene le immagini PlayStation. Vale dal prossimo avvio del gioco." },
@@ -350,16 +353,22 @@
     "checkUpdates": { "label": "Cerca aggiornamenti", "note": "Attivo: il launcher cerca una nuova versione all'avvio. Spento: non la cerca mai." },
     "frameStats": { "label": "Diagnostica fotogrammi", "note": "Registra i tempi dei fotogrammi per la diagnosi." },
     "usePrivateServer": { "label": "Usa un server privato", "note": "Se spento, giochi sul server della community." },
-    "privateServer": { "label": "Indirizzo del server", "note": "Incolla l'indirizzo così come te l'ha dato chi gestisce il server." }
+    "privateServer": { "label": "Indirizzo del server", "note": "Incolla l'indirizzo così come te l'ha dato chi gestisce il server." },
+    "modFreeArm": { "label": "Braccio sinistro libero", "note": "Il braccio sinistro segue il controller sinistro invece di restare sull'arma. Vale dal prossimo avvio del gioco." },
+    "modHandGrenades": { "label": "Granate dalla mano", "note": "Prendi una granata con il D-pad, tienila nella mano sinistra e lanciala con un lancio vero. Richiede Braccio sinistro libero. Vale dal prossimo avvio del gioco." },
+    "modHeadLift": { "label": "Alza la vista guardando in basso", "note": "Solleva un poco la vista quando guardi in basso, così il tuo corpo non la copre. Vale dal prossimo avvio del gioco." },
+    "dust": { "label": "Polvere nell'aria", "note": "Aggiunge polvere sospesa nelle mappe. Vale dal prossimo avvio del gioco." },
+    "cleanPicture": { "label": "Immagine pulita", "note": "Toglie grana, aberrazione cromatica, profondità di campo e sfocatura di movimento. Vale dal prossimo avvio del gioco." }
   },
 
   "option": {
     "en": "English", "it": "Italiano", "fr": "Français", "de": "Deutsch", "es": "Español",
     "off": "Spento", "default": "Predefinita", "none": "Nessuno",
     "taa": "TAA", "msaa": "MSAA", "high": "Alto", "max": "Max",
-    "pixelDensityDefault": "1.0 (predefinita)",
     "notVerified": "non verificato",
-    "experimental": "sperimentale"
+    "experimental": "sperimentale",
+    "defaultIs": "Predefinito: {value}.",
+    "effectsNormal": "Normale"
   },
 
   "gameLang": {
@@ -417,7 +426,7 @@
     "value": "{used} di {total} GB",
     "ramNote": "Windows assegna al gioco {given} GB. Una partita con queste impostazioni ne usa circa {used} GB.",
     "vram": "Memoria video (VRAM)",
-    "vramNote": "Una stima. Cresce con la densità pixel e l'antialiasing.",
+    "vramNote": "Una stima. Cresce con la densità pixel, l'antialiasing e la memoria texture.",
     "unknown": "sconosciuta",
     "verdict": {
       "fits": { "title": "Adatto a questo PC", "note": "Il tuo hardware ha margine con queste impostazioni." },
@@ -571,6 +580,7 @@
       "installDeletedKept": { "one": "Copia installata eliminata da {target} ({size} liberati). Un altro file presente è stato conservato.", "other": "Copia installata eliminata da {target} ({size} liberati). Altri {count} file presenti sono stati conservati." },
       "modPakWarmup": "Mod pak ricostruito per una lobby da un giocatore",
       "modPakRebuilt": "Mod pak ricostruito per le nuove impostazioni",
+      "tuningFiles": "File di taratura in {folder}: {files}",
       "playingOn": "Si gioca sul {server}",
       "warmupNotStarted": "Preriscaldamento non avviato: {reason}",
       "warmupCancelling": "Annullamento del preriscaldamento",

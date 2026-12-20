@@ -31,7 +31,7 @@ export interface SettingMeta {
   u?: string;
   /** A slider with a field to type the value in: [field units per setting unit, unit shown, decimals]. */
   n?: readonly [number, string, number];
-  x?: "notVerified";
+  x?: "notVerified" | "experimental";
   st?: boolean;
 }
 
@@ -81,8 +81,13 @@ export const M: Partial<Record<SettingKey, SettingMeta>> = {
   frameStats: { t: "tog" },
   modFreeTurn: { t: "tog" },
   modControllerIcons: { t: "tog" },
-  modManualReload: { t: "tog" },
+  modManualReload: { t: "tog", x: "experimental" },
   modGripDoubleLock: { t: "tog" },
+  modFreeArm: { t: "tog" },
+  modHandGrenades: { t: "tog" },
+  modHeadLift: { t: "tog" },
+  dust: { t: "tog" },
+  cleanPicture: { t: "tog" },
   checkUpdates: { t: "tog" },
   usePrivateServer: { t: "tog" },
   privateServer: { t: "txt" },

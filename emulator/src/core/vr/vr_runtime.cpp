@@ -270,12 +270,17 @@ Vec3 Runtime::DirectionToTracker(const Vec3& host) const {
 
 void Runtime::PlaceHead() {
     const u64 sequence = head.sequence + 1;
-    // The eyes sit about 10 cm above and 8 cm in front of the neck: pitched down, they drop by
-    // what that offset loses in height. Everything is raised by it (head and hands alike, so
-    // nothing moves against anything else). Only for looking down, never up.
+    // SHADPS4_VR_HEAD_LIFT=1: the eyes sit about 10 cm above and 8 cm in front of the neck:
+    // pitched down, they drop by what that offset loses in height. Everything is raised by it
+    // (head and hands alike, so nothing moves against anything else). Only for looking down,
+    // never up.
+    static const bool lift = [] {
+        const char* value = std::getenv("SHADPS4_VR_HEAD_LIFT");
+        return value != nullptr && value[0] == '1';
+    }();
     {
         const Vec3 eyes = Rotate(host_head.pose.orientation, {0.0f, 0.10f, -0.08f});
-        head_lift = host_head.tracked ? std::max(0.0f, 0.10f - eyes.y) : 0.0f;
+        head_lift = lift && host_head.tracked ? std::max(0.0f, 0.10f - eyes.y) : 0.0f;
     }
     head = host_head;
     head.pose.position = PositionToTracker(host_head.pose.position);

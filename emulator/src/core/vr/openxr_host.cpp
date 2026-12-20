@@ -465,11 +465,12 @@ struct OpenXrHost::Impl {
         Libraries::Pad::OrbisPadButtonDataOffset::Square};
     ManualReload::Stage reload_logged{ManualReload::Stage::Loaded};
     bool reload_grip_was{};
-    // SHADPS4_VR_FAKE_MOVE=1: the left controller is the title's Move controller (probe).
-    bool fake_move{[] {
-        const char* value = std::getenv("SHADPS4_VR_FAKE_MOVE");
-        return value != nullptr && value[0] == '1';
-    }()};
+    // The arm hook (free arm, manual reload, dust) places both controllers every frame, and with
+    // the free arm the left one is the title's Move controller (Libraries::Move::ArmHookWanted).
+    bool arm_hook{Libraries::Move::ArmHookWanted()};
+    // SHADPS4_VR_HAND_GRENADES=1 with the free arm: the directional buttons take a grenade into
+    // the left hand (Libraries::Move::HandGrenadesWanted).
+    bool hand_grenades{Libraries::Move::HandGrenadesWanted()};
     // Which input of the headset's controllers is which button (SHADPS4_XR_BINDINGS,
     // SHADPS4_XR_DPAD_SHIFT), and the same without directional buttons for the other layout.
     Input::HeadsetBindings bindings;
@@ -1410,6 +1411,24 @@ struct OpenXrHost::Impl {
         add(bound.dpad == Dir::Down, Buttons::Down);
         add(bound.dpad == Dir::Left, Buttons::Left);
         add(bound.dpad == Dir::Right, Buttons::Right);
+        if (arm_hook) {
+            // The left grip button holds the free arm's hand on the front grip (locked there by a
+            // double-press with SHADPS4_VR_GRIP_DOUBLE_LOCK), with or without the manual reload.
+            Libraries::Move::SetLeftGripHeld(left_grip >= 0.5f);
+            if (const int buzz = Libraries::Move::TakeGripBuzz(); buzz != 0) {
+                // A firm buzz in the left hand when it locks onto the front grip, a light tick
+                // when it lets go.
+                XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};
+                info.action = act_rumble;
+                info.subactionPath = hand_paths[0];
+                XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};
+                vibration.duration = buzz == 1 ? 120'000'000 : 40'000'000;
+                vibration.frequency = XR_FREQUENCY_UNSPECIFIED;
+                vibration.amplitude = buzz == 1 ? 0.8f : 0.4f;
+                xrApplyHapticFeedback(session, &info,
+                                      reinterpret_cast<const XrHapticBaseHeader*>(&vibration));
+            }
+        }
         if (manual_reload) {
             // The reload button the player presses does nothing: the hands reload (see
             // ManualReload), and the button is pressed for them when the magazine goes in.
@@ -1479,20 +1498,6 @@ struct OpenXrHost::Impl {
             const int other_hand = 1 - pad_hand;
             manual_reload->SetOnFrontGrip(
                 other_hand == 0 && Libraries::Move::LeftHandOnFrontGrip(), seconds);
-            Libraries::Move::SetLeftGripHeld(left_grip >= 0.5f);
-            if (const int buzz = Libraries::Move::TakeGripBuzz(); buzz != 0) {
-                // A firm buzz in the left hand when it locks onto the front grip, a light tick
-                // when it lets go.
-                XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};
-                info.action = act_rumble;
-                info.subactionPath = hand_paths[0];
-                XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};
-                vibration.duration = buzz == 1 ? 120'000'000 : 40'000'000;
-                vibration.frequency = XR_FREQUENCY_UNSPECIFIED;
-                vibration.amplitude = buzz == 1 ? 0.8f : 0.4f;
-                xrApplyHapticFeedback(session, &info,
-                                      reinterpret_cast<const XrHapticBaseHeader*>(&vibration));
-            }
             {
                 // Right by the gun, in real metres: within 12 cm of a rod from the gun hand
                 // 45 cm along its aim (17 Dec: the game-units guess was far too big, and every
@@ -1779,104 +1784,6 @@ struct OpenXrHost::Impl {
                 buttons &= ~(other_hand == 0 ? Buttons::L1 : Buttons::R1);
             }
             {
-                // Grenades (17 Dec, G): only a squeeze that starts over the shoulder (at head
-                // height or above, off the gun) takes one. The game's grenade button is then
-                // held for as long as the grip is (the game shows its arc), and letting go
-                // throws it, wherever the hand has moved to. A squeeze anywhere else never
-                // throws a grenade.
-                static bool grip_was = false;
-                static bool grenade = false;
-                // 18 Dec (G: "forget the shoulder"): D-pad up (the right grip with the stick
-                // pushed up) takes the first equipment slot (frag, held on L1), D-pad right the
-                // second (flash or smoke, held on L2). Those two D-pad presses go to the game no
-                // more. The arc then stays on the left hand until the gun hand's trigger throws.
-                static bool tactical = false;
-                static bool up_was = false;
-                static bool right_was = false;
-                const bool up_now =
-                    (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Up)) != 0;
-                const bool right_now =
-                    (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Right)) != 0;
-                buttons &= ~Buttons::Up;
-                buttons &= ~Buttons::Right;
-                // 18 Dec (G: a grenade called off stayed in the hand and the rifle would not come
-                // back): pressing the D-pad up or right again while one is taken puts it away.
-                if (grenade && ((up_now && !up_was) || (right_now && !right_was))) {
-                    LOG_INFO(Core_Vr, "Grenade: put away with the D-pad");
-                    grenade = false;
-                    up_was = up_now;
-                    right_was = right_now;
-                } else if (!grenade && ((up_now && !up_was) || (right_now && !right_was))) {
-                    tactical = right_now && !right_was;
-                    Libraries::Move::SetGrenadeTactical(tactical);
-                    grenade = true;
-                    LOG_INFO(Core_Vr, "Grenade: {} taken with the D-pad",
-                             tactical ? "second slot (flash, smoke)" : "first slot (frag)");
-                }
-                up_was = up_now;
-                right_was = right_now;
-                // 18 Dec (G cancelled with Y, the game's triangle): the game puts the grenade
-                // away, so the mod lets go of it too (the press still reaches the game).
-                static bool triangle_was = false;
-                const bool triangle_now =
-                    (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Triangle)) != 0;
-                // 19 Dec (G: Y no longer calls the throw off): the grenade button was let go in
-                // the same frame as the triangle press, which the game took as a throw. It is now
-                // held on for 0.4 s after Y, so the game sees its cancel first.
-                static auto cancel_hold_until = std::chrono::steady_clock::time_point{};
-                if (grenade && triangle_now && !triangle_was) {
-                    LOG_INFO(Core_Vr, "Grenade: put away with triangle (Y)");
-                    grenade = false;
-                    cancel_hold_until =
-                        std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
-                }
-                triangle_was = triangle_now;
-                const bool cancel_holding = std::chrono::steady_clock::now() < cancel_hold_until;
-                const auto grenade_button =
-                    other_hand == 0 ? (tactical ? Buttons::L2 : Buttons::L1)
-                                    : (tactical ? Buttons::R2 : Buttons::R1);
-                bool squeezed = grenade;
-                // 18 Dec (G): once taken the arc stays (letting go of the grip no longer throws);
-                // the grenade is thrown with the gun hand's trigger, which then never fires the
-                // gun until it is let go.
-                const float main_trigger = other_hand == 0 ? right_trigger : left_trigger;
-                static bool trigger_was = false;
-                const bool trigger_now = main_trigger >= 0.5f;
-                if (grenade && trigger_now && !trigger_was) {
-                    LOG_INFO(Core_Vr, "Grenade: trigger pressed, thrown");
-                    grenade = false;
-                    g_eat_trigger = true;
-                }
-                trigger_was = trigger_now;
-                if (grenade && Libraries::Move::TakeGrenadeCancel()) {
-                    LOG_INFO(Core_Vr, "Grenade: called off (weapon changed)");
-                    grenade = false;
-                }
-                // 19 Dec (G: "as I threw the grenade, I shot the pistol as well"): the gun's
-                // trigger stays eaten for 0.6 s after a throw as well as until it is let go, so
-                // the press that throws never reaches the gun shown again.
-                static auto eat_until = std::chrono::steady_clock::time_point{};
-                if (grenade) {
-                    g_eat_trigger = true;
-                    eat_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
-                } else if (main_trigger < 0.1f &&
-                           std::chrono::steady_clock::now() >= eat_until) {
-                    g_eat_trigger = false;
-                }
-                grip_was = squeezed;
-                squeezed = grenade;
-                Libraries::Move::SetGrenadeHeld(grenade && squeezed);
-                if ((grenade && squeezed) || cancel_holding) {
-                    buttons |= grenade_button;
-                } else {
-                    buttons &= ~grenade_button;
-                }
-                // A trigger button is held through its axis (see the axes below).
-                g_force_trigger = ((grenade && squeezed) || cancel_holding) && tactical
-                                      ? (other_hand == 0 ? 1 : 2)
-                                      : 0;
-            }
-            {
                 // For tuning: how far the hands are apart, and from the chest, at each squeeze.
                 const bool squeezed = (other_hand == 0 ? left_grip : right_grip) >= 0.5f;
                 if (squeezed && !reload_grip_was) {
@@ -1910,10 +1817,109 @@ struct OpenXrHost::Impl {
                          done.press ? " (reload pressed)" : "");
             }
         }
-        if (fake_move && grip_spaces[0] != XR_NULL_HANDLE) {
-            // The left controller as the title's Move controller (probe): how it is turned and
-            // turning, in its own axes. (The camera gave a real one its position; see
-            // sceVrTrackerGetResult.)
+        if (hand_grenades) {
+            const int other_hand = 1 - pad_hand;
+            // Grenades (17 Dec, G): only a squeeze that starts over the shoulder (at head
+            // height or above, off the gun) takes one. The game's grenade button is then
+            // held for as long as the grip is (the game shows its arc), and letting go
+            // throws it, wherever the hand has moved to. A squeeze anywhere else never
+            // throws a grenade.
+            static bool grip_was = false;
+            static bool grenade = false;
+            // 18 Dec (G: "forget the shoulder"): D-pad up (the right grip with the stick
+            // pushed up) takes the first equipment slot (frag, held on L1), D-pad right the
+            // second (flash or smoke, held on L2). Those two D-pad presses go to the game no
+            // more. The arc then stays on the left hand until the gun hand's trigger throws.
+            static bool tactical = false;
+            static bool up_was = false;
+            static bool right_was = false;
+            const bool up_now =
+                (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Up)) != 0;
+            const bool right_now =
+                (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Right)) != 0;
+            buttons &= ~Buttons::Up;
+            buttons &= ~Buttons::Right;
+            // 18 Dec (G: a grenade called off stayed in the hand and the rifle would not come
+            // back): pressing the D-pad up or right again while one is taken puts it away.
+            if (grenade && ((up_now && !up_was) || (right_now && !right_was))) {
+                LOG_INFO(Core_Vr, "Grenade: put away with the D-pad");
+                grenade = false;
+                up_was = up_now;
+                right_was = right_now;
+            } else if (!grenade && ((up_now && !up_was) || (right_now && !right_was))) {
+                tactical = right_now && !right_was;
+                Libraries::Move::SetGrenadeTactical(tactical);
+                grenade = true;
+                LOG_INFO(Core_Vr, "Grenade: {} taken with the D-pad",
+                         tactical ? "second slot (flash, smoke)" : "first slot (frag)");
+            }
+            up_was = up_now;
+            right_was = right_now;
+            // 18 Dec (G cancelled with Y, the game's triangle): the game puts the grenade
+            // away, so the mod lets go of it too (the press still reaches the game).
+            static bool triangle_was = false;
+            const bool triangle_now =
+                (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Triangle)) != 0;
+            // 19 Dec (G: Y no longer calls the throw off): the grenade button was let go in
+            // the same frame as the triangle press, which the game took as a throw. It is now
+            // held on for 0.4 s after Y, so the game sees its cancel first.
+            static auto cancel_hold_until = std::chrono::steady_clock::time_point{};
+            if (grenade && triangle_now && !triangle_was) {
+                LOG_INFO(Core_Vr, "Grenade: put away with triangle (Y)");
+                grenade = false;
+                cancel_hold_until =
+                    std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+            }
+            triangle_was = triangle_now;
+            const bool cancel_holding = std::chrono::steady_clock::now() < cancel_hold_until;
+            const auto grenade_button =
+                other_hand == 0 ? (tactical ? Buttons::L2 : Buttons::L1)
+                                : (tactical ? Buttons::R2 : Buttons::R1);
+            bool squeezed = grenade;
+            // 18 Dec (G): once taken the arc stays (letting go of the grip no longer throws);
+            // the grenade is thrown with the gun hand's trigger, which then never fires the
+            // gun until it is let go.
+            const float main_trigger = other_hand == 0 ? right_trigger : left_trigger;
+            static bool trigger_was = false;
+            const bool trigger_now = main_trigger >= 0.5f;
+            if (grenade && trigger_now && !trigger_was) {
+                LOG_INFO(Core_Vr, "Grenade: trigger pressed, thrown");
+                grenade = false;
+                g_eat_trigger = true;
+            }
+            trigger_was = trigger_now;
+            if (grenade && Libraries::Move::TakeGrenadeCancel()) {
+                LOG_INFO(Core_Vr, "Grenade: called off (weapon changed)");
+                grenade = false;
+            }
+            // 19 Dec (G: "as I threw the grenade, I shot the pistol as well"): the gun's
+            // trigger stays eaten for 0.6 s after a throw as well as until it is let go, so
+            // the press that throws never reaches the gun shown again.
+            static auto eat_until = std::chrono::steady_clock::time_point{};
+            if (grenade) {
+                g_eat_trigger = true;
+                eat_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+            } else if (main_trigger < 0.1f &&
+                       std::chrono::steady_clock::now() >= eat_until) {
+                g_eat_trigger = false;
+            }
+            grip_was = squeezed;
+            squeezed = grenade;
+            Libraries::Move::SetGrenadeHeld(grenade && squeezed);
+            if ((grenade && squeezed) || cancel_holding) {
+                buttons |= grenade_button;
+            } else {
+                buttons &= ~grenade_button;
+            }
+            // A trigger button is held through its axis (see the axes below).
+            g_force_trigger = ((grenade && squeezed) || cancel_holding) && tactical
+                                  ? (other_hand == 0 ? 1 : 2)
+                                  : 0;
+        }
+        if (arm_hook && grip_spaces[0] != XR_NULL_HANDLE) {
+            // The left controller for the arm hook, and with the free arm as the title's Move
+            // controller: how it is turned and turning, in its own axes. (The camera gave a real
+            // one its position; see sceVrTrackerGetResult.)
             XrSpaceVelocity spin{XR_TYPE_SPACE_VELOCITY};
             XrSpaceLocation left{XR_TYPE_SPACE_LOCATION};
             left.next = &spin;

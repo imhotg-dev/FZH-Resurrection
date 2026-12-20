@@ -188,8 +188,9 @@ export function createMockBackend(hooks: MockHooks): Backend {
   };
   let running = false;
   let gameTimer: number | undefined;
-  let session: Session | null = null;
   let profile: Session = { onlineId: "Player1", email: "", avatar: 0, image: null };
+  /** `?signedin=1` starts signed in, to look at the screens of a signed-in player. */
+  let session: Session | null = new URLSearchParams(location.search).get("signedin") ? { ...profile } : null;
   let inviteTimer: number | undefined;
   /** The server in use, as the back end tells servers apart: "" for the community server, else the address without its relay part. */
   const serverOf = (s: Settings) => (s.usePrivateServer ? s.privateServer.replace(/\/.*$/, "").toLowerCase() : "");
@@ -295,11 +296,10 @@ export function createMockBackend(hooks: MockHooks): Backend {
     running = true;
     emit("game-state", { running: true, exitCode: null });
     const server = serverName();
-    const density = settings.pixelDensity === "default" ? "1.0" : settings.pixelDensity;
     const lines: [string, string, Params][] = [
       ["log.event.playingOn", `Launcher: playing on the ${server.message}`, { server }],
       ["log.event.gameStarted", "Launcher: game started (process 4242)", { pid: 4242 }],
-      ["", `[Emulator] started · ${settings.frameRate} fps · density ${density}${settings.fpsCounter ? " · FPS counter on" : ""}`, {}],
+      ["", `[Emulator] started · ${settings.frameRate} fps · density ${settings.pixelDensity}${settings.fpsCounter ? " · FPS counter on" : ""}`, {}],
       ["", "[OpenXR] session opened", {}],
       ["", `[Np] ${session?.onlineId ?? profile.onlineId} signed in`, {}],
     ];
@@ -663,20 +663,10 @@ export function createMockBackend(hooks: MockHooks): Backend {
     async getHardware() {
       return { ramMb: 32768, gpuName: "NVIDIA GeForce RTX 4080 SUPER", vramMb: 16376 };
     },
-    /** The community server lists relays, one offline and one not checked yet; a private server has no list, and one whose address starts with `offline` cannot be asked. */
+    /** No server publishes a relay list; a private server whose address starts with `offline` cannot be asked. */
     async getRelays() {
       await wait(300);
-      if (!settings.usePrivateServer)
-        return {
-          checkedAt: new Date(Date.now() - 40_000).toISOString(),
-          relays: [
-            { region: "North America", location: "Ashburn, United States", operator: "kestrel-dev", online: false },
-            { region: "Europe", location: "Stockholm, Sweden", operator: "lilium360", online: true },
-            { region: "Europe", location: "Frankfurt, Germany", operator: "nordlicht", online: true },
-            { region: "Asia", location: "Singapore", operator: "lilium360", online: true },
-            { region: "South America", location: "São Paulo, Brazil", operator: "tucano", online: null },
-          ],
-        };
+      if (!settings.usePrivateServer) return null;
       if (settings.privateServer.toLowerCase().startsWith("offline")) {
         const server = serverName();
         throw err("server_unreachable", "backend.relays_unavailable", `Cannot get the relay status from the ${server.message}.`, { server });

@@ -51,7 +51,14 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym);
 /// written, the built-in values apply) or when the file cannot be opened.
 std::FILE* OpenTuningFile(const char* name, const char* mode = "r");
 
-/// For SHADPS4_VR_FAKE_MOVE: what the pretend Move controller reports, from the headset's
+/// The character's arm update is hooked (SHADPS4_VR_FREE_ARM, SHADPS4_VR_MANUAL_RELOAD or
+/// SHADPS4_VR_DUST is "1"): it needs both controllers' places every frame.
+bool ArmHookWanted();
+/// Grenades are taken with the directional buttons and thrown from the left hand
+/// (SHADPS4_VR_HAND_GRENADES=1 with SHADPS4_VR_FREE_ARM=1).
+bool HandGrenadesWanted();
+
+/// For SHADPS4_VR_FREE_ARM: what the pretend Move controller reports, from the headset's
 /// left controller. `accel` in g and `gyro` in radians a second, in the controller's own axes.
 void SetHostState(const float accel[3], const float gyro[3], u16 buttons, u16 trigger);
 

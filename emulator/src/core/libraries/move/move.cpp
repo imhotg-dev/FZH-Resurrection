@@ -36,15 +36,44 @@ std::FILE* OpenTuningFile(const char* name, const char* mode) {
     return std::fopen(path.c_str(), mode);
 }
 
-// SHADPS4_VR_FAKE_MOVE=1 (probe): a Move controller is said to be connected, standing still, so
-// that the log shows whether the title asks for one at all. Each call is logged the first few
-// times it is made.
-static bool FakeMove() {
-    static const bool on = [] {
-        const char* value = std::getenv("SHADPS4_VR_FAKE_MOVE");
-        return value != nullptr && value[0] == '1';
-    }();
+// The Firewall Zero Hour mods, each on only when its variable is "1" (the launcher sets them from
+// its settings):
+// - SHADPS4_VR_FREE_ARM: the visible left arm follows the left controller. A Move controller is
+//   then said to be connected, standing still (the left controller, see vr_tracker.cpp).
+// - SHADPS4_VR_HAND_GRENADES, with the free arm: grenades are thrown from the left hand.
+// - SHADPS4_VR_MANUAL_RELOAD: reloading by hand (the hands are watched in openxr_host.cpp).
+// - SHADPS4_VR_GRIP_DOUBLE_LOCK: the left hand locks on the front grip with a double-press.
+// - SHADPS4_VR_DUST: floating dust round the player.
+// - SHADPS4_VR_HEAD_LIFT (vr_runtime.cpp): the view raised when looking down.
+static bool EnvOn(const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr && value[0] == '1';
+}
+
+static bool FreeArm() {
+    static const bool on = EnvOn("SHADPS4_VR_FREE_ARM");
     return on;
+}
+
+bool HandGrenadesWanted() {
+    static const bool on = FreeArm() && EnvOn("SHADPS4_VR_HAND_GRENADES");
+    return on;
+}
+
+static bool ManualReloadWanted() {
+    static const bool on = EnvOn("SHADPS4_VR_MANUAL_RELOAD");
+    return on;
+}
+
+static bool DustWanted() {
+    static const bool on = EnvOn("SHADPS4_VR_DUST");
+    return on;
+}
+
+// The character's arm update is hooked for any of them: it is where the player's character, its
+// gun and its world are known. The grip lock alone has nothing to act on.
+bool ArmHookWanted() {
+    return FreeArm() || ManualReloadWanted() || DustWanted();
 }
 
 static std::mutex g_host_mutex;
@@ -91,7 +120,6 @@ static void Probe(const char* what, s32 a = 0, s32 b = 0, s32 c = 0) {
     }
 }
 
-static bool ArmPatchWanted();
 static void InstallArmPatch();
 
 s32 PS4_SYSV_ABI sceMoveInit() {
@@ -100,7 +128,7 @@ s32 PS4_SYSV_ABI sceMoveInit() {
     }
     LOG_WARNING(Lib_Move, "Move controllers are not supported yet");
     g_library_initialized = true;
-    if (ArmPatchWanted()) {
+    if (ArmHookWanted()) {
         InstallArmPatch();
     }
     return ORBIS_OK;
@@ -138,14 +166,6 @@ static constexpr s32 ArmMagic = 0x7FC0DE01;
 static constexpr u64 ArmCallSite = 0x80385353cULL;
 static constexpr u64 ArmCave = 0x804b7c000ULL;
 static constexpr u64 DeviceInfoStub = 0x803b87fb0ULL;
-
-static bool ArmPatchWanted() {
-    static const bool on = [] {
-        const char* value = std::getenv("SHADPS4_VR_FREE_ARM");
-        return FakeMove() && (value == nullptr || value[0] != '0');
-    }();
-    return on;
-}
 
 // Second hook, later in the same update: where the left hand's blend is stored (+0x440 a
 // switch, +0x44c and +0x450 two amounts, from the pawn's virtuals at +0xcd0 and +0xce0). The
@@ -367,17 +387,27 @@ static void InstallArmPatch() {
     const s32 to_end = rel(EndSite + 5, EndCave);
     std::memcpy(&end_jump[1], &to_end, 4);
 
+    // The blend hook places the left hand for the free arm and tells the reload where the hand
+    // is against the gun; the end hook only opens or closes the free arm's hand.
+    const bool want_blend = FreeArm() || ManualReloadWanted();
+    const bool want_end = FreeArm();
     if (!WriteCode(ArmCave, code.data(), code.size()) ||
-        !WriteCode(BlendCave, blend.data(), blend.size()) ||
-        !WriteCode(EndCave, end.data(), end.size()) ||
+        (want_blend && !WriteCode(BlendCave, blend.data(), blend.size())) ||
+        (want_end && !WriteCode(EndCave, end.data(), end.size())) ||
         !WriteCode(ArmCallSite, jump, sizeof(jump)) ||
-        !WriteCode(BlendSite, blend_jump, sizeof(blend_jump)) ||
-        !WriteCode(EndSite, end_jump, sizeof(end_jump))) {
+        (want_blend && !WriteCode(BlendSite, blend_jump, sizeof(blend_jump))) ||
+        (want_end && !WriteCode(EndSite, end_jump, sizeof(end_jump)))) {
         LOG_WARNING(Lib_Move, "Free arm: could not write the title's code");
         return;
     }
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
-    LOG_INFO(Lib_Move, "Free arm: hooked the character's arm placement and blend");
+    LOG_INFO(Lib_Move, "Arm hook: hooked the character's arm placement{}{} (free arm {}, manual "
+                       "reload {}, dust {})",
+             want_blend ? ", blend" : "", want_end ? ", end" : "", FreeArm(),
+             ManualReloadWanted(), DustWanted());
+    if (!HandGrenadesWanted()) {
+        return;
+    }
 
     // The grenade throw spot hooks (see GrenadeMagic).
     static constexpr u8 SpotStore[8]{0xC5, 0xF8, 0x11, 0x83, 0xA0, 0x18, 0x00, 0x00};
@@ -574,7 +604,9 @@ static void HoldLeftBlend(u8* anim) {
     if (HoldBlend()) {
         // The log showed the switch at 1 (with both amounts 1.0) only while the hand was on the
         // gun, and that is when the hand followed the controller: hold it there.
-        anim[0x440] = 1; // bDoLeftArmIK: aim the arm at LeftHandTransformTarget
+        if (FreeArm()) {
+            anim[0x440] = 1; // bDoLeftArmIK: aim the arm at LeftHandTransformTarget
+        }
         std::lock_guard lock{g_left_mutex};
         if (g_left_valid) {
             float* target = reinterpret_cast<float*>(anim + 0x420); // its location
@@ -784,6 +816,11 @@ static void HoldLeftBlend(u8* anim) {
                 LOG_INFO(Lib_Move, "Free arm: {} the magazine", on_mag ? "on" : "off");
             }
             g_on_mag = on_mag;
+            if (!FreeArm()) {
+                // The game keeps its own left hand: the above only tells the reload where the
+                // player's hand is against the gun.
+                return;
+            }
             if (on_mag) {
                 snap = true; // drawn like a hold, at the magazine
                 grip = mag;
@@ -2723,13 +2760,9 @@ static void PlaceChestMags(u64 body) {
 // StaticFindObjectFast (0x7e89e0: class, outer, FName, exact class, any package, flags, internal
 // flags) and attached to the pawn's root with UGameplayStatics::SpawnEmitterAttached (0x1e8c320:
 // template, component, socket FName, location, rotation, scale in xmm0-5, location type, auto
-// destroy). Once per map; off with SHADPS4_VR_DUST=0. Only maps that load the effect have it.
+// destroy). Once per map, with SHADPS4_VR_DUST=1.
 static void TendDust(u64 pawn) {
-    static const bool on = [] {
-        const char* value = std::getenv("SHADPS4_VR_DUST");
-        return value == nullptr || value[0] != '0';
-    }();
-    if (!on || pawn < 0x1000000000ULL || !Readable(pawn, 0x160) ||
+    if (!DustWanted() || pawn < 0x1000000000ULL || !Readable(pawn, 0x160) ||
         !InTitleData(*reinterpret_cast<const u64*>(pawn))) {
         return;
     }
@@ -3460,27 +3493,30 @@ static void TendWeapon(u64 anim) {
         // rifle's glow followed onto the pistol).
         g_needs_rack.store(g_unracked_mag != 0 && g_held_gun == g_unracked_index);
         g_rack_stamp_ms.store(RackNowMs());
-        PlaceRackPart();
-        TendHandMagazine();
-        // The borrowed part gets its own mesh back before the gun's parts are shown again (18 Dec:
-        // two crashes came right after "parts shown again", before the part was given back).
-        GrenadeInHand(g_held_gun_ptr, g_grenade_pawn.load());
-        HideGunForGrenade(g_held_gun_ptr);
-        {
+        if (ManualReloadWanted()) {
+            PlaceRackPart();
+            TendHandMagazine();
+        }
+        if (HandGrenadesWanted()) {
+            // The borrowed part gets its own mesh back before the gun's parts are shown again
+            // (18 Dec: two crashes came right after "parts shown again", before the part was
+            // given back).
+            GrenadeInHand(g_held_gun_ptr, g_grenade_pawn.load());
+            HideGunForGrenade(g_held_gun_ptr);
             static bool logged_equipment = false;
             if (g_grenade_held.load() && !logged_equipment) {
                 logged_equipment = true;
                 LogEquipment(g_grenade_pawn.load());
             }
         }
-        if (anim >= 0x1000000000ULL && Readable(anim + 0x20, 8)) {
+        if (ManualReloadWanted() && anim >= 0x1000000000ULL && Readable(anim + 0x20, 8)) {
             PlaceChestMags(*reinterpret_cast<const u64*>(anim + 0x20));
         }
     }
     const bool eject = g_eject_wanted.exchange(false);
     const bool events = g_mag_events_waiting.load();
     // Every frame: the white piece on the gun's moving part.
-    if (world_now != 0) {
+    if (world_now != 0 && ManualReloadWanted()) {
         WhiteParts(world_now);
     }
     if (!eject && !events && n % 60 != 0) {
@@ -3491,7 +3527,11 @@ static void TendWeapon(u64 anim) {
         g_grenade_pawn.store(pawn);
         TendDust(pawn);
     }
-    if (pawn >= 0x1000000000ULL && Readable(pawn, 0x18e0)) {
+    // The rest is for the reload and the grenades: the guns are looked up only for them.
+    if (!ManualReloadWanted() && !HandGrenadesWanted()) {
+        return;
+    }
+    if (HandGrenadesWanted() && pawn >= 0x1000000000ULL && Readable(pawn, 0x18e0)) {
         // Grenade step 2 (17 Dec): the throw spot. ThrowEquipmentSpeed +0x1870,
         // ThrowEquipmentRelativeTransform +0x1880 (rotation x y z w, place x y z, scale x y z),
         // and the pawn's ThrowEquipment / ServerThrowEquipment_Implementation (vt+0x1718,
@@ -3566,11 +3606,7 @@ static void TendWeapon(u64 anim) {
                 }
                 // Only with manual reload on (SHADPS4_VR_MANUAL_RELOAD=1, the launcher's
                 // "Reload" setting); with auto reload the game's own empty-trigger reload stays.
-                static const bool manual_reload = [] {
-                    const char* v = std::getenv("SHADPS4_VR_MANUAL_RELOAD");
-                    return v != nullptr && v[0] != '\0' && v[0] != '0';
-                }();
-                if (manual_reload && o[0x7a9] == 1) {
+                if (ManualReloadWanted() && o[0x7a9] == 1) {
                     o[0x7a9] = 0;
                     LOG_INFO(Lib_Move, "Free arm: switched off the auto reload of gun {} ({:#x})",
                              k, w);
@@ -3808,7 +3844,9 @@ static void PlaceLeftArm(u8* data, u64 anim) {
         TendWeapon(anim);
         g_last_left_hand = {hand.pose.position.x, hand.pose.position.y, hand.pose.position.z};
         g_have_left_hand = true;
-        PlaceGrenadeSpot(g_last_left_hand);
+        if (HandGrenadesWanted()) {
+            PlaceGrenadeSpot(g_last_left_hand);
+        }
         // The gun hand's forearm twist (17 Dec, G: twisting the gun hand, the gun goes through
         // the forearm). The game has RightHandTwist (input +0x80), RightHandTwistTarget (anim
         // +0x494), MaxHandTwist (+0xd84) and ArmTwistScale (+0xda4). Logged every 2 s, and
@@ -4089,7 +4127,7 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
         return ORBIS_MOVE_ERROR_INVALID_ARG;
     }
     Probe("device info", handle);
-    if (FakeMove()) {
+    if (FreeArm()) {
         *info = {};
         info->sphere_radius = 0.0225f;
         return ORBIS_OK;
@@ -4113,7 +4151,7 @@ s32 PS4_SYSV_ABI sceMoveReadStateLatest(s32 handle, OrbisMoveData* data) {
                      __builtin_return_address(0));
         }
     }
-    if (FakeMove() && __builtin_return_address(0) == reinterpret_cast<void*>(0x8001ab090ULL)) {
+    if (FreeArm() && __builtin_return_address(0) == reinterpret_cast<void*>(0x8001ab090ULL)) {
         // Firewall's Move input device: its update loop keeps `this` at rbp-0xb8, and its
         // frame is rbp-0xe0, so `this` sits 0x30 above our return address slot.
         static std::atomic<u32> dumps{};
@@ -4151,7 +4189,7 @@ s32 PS4_SYSV_ABI sceMoveReadStateLatest(s32 handle, OrbisMoveData* data) {
         }
     }
     TendLeftovers();
-    if (FakeMove()) {
+    if (FreeArm()) {
         HostState(data);
         return ORBIS_OK;
     }
@@ -4168,7 +4206,7 @@ s32 PS4_SYSV_ABI sceMoveReadStateRecent(s32 handle, s64 timestamp, OrbisMoveData
         return ORBIS_MOVE_ERROR_INVALID_ARG;
     }
     Probe("read recent", handle);
-    if (FakeMove()) {
+    if (FreeArm()) {
         HostState(data);
         *out_count = 1;
         return ORBIS_OK;

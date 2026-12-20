@@ -1,7 +1,5 @@
 import banner from "../assets/banner.jpg";
-import bannerPulse from "../assets/banner_pulse.png";
-import bannerSpark from "../assets/banner_spark.svg?raw";
-import { type DumpInfo, type Friend, type Msg, type PickKind, type Relay } from "../backend";
+import { DEFAULT_SETTINGS, type DumpInfo, type Friend, type Msg, type PickKind, type Relay } from "../backend";
 import { escapeHtml, has, html, number, size, t, th, tr } from "../i18n";
 import { I } from "./icons";
 import { estimate, tone, verdictTone } from "./memory";
@@ -17,13 +15,26 @@ export const ini = (n: string): string => (n || "?").slice(0, 2).toUpperCase();
 
 export const AV = ["c1", "c2", "c3", "c4", "c5"];
 
+/** Settings whose default is the game's own value: their note ends with it. */
+const GAME_VALUE_KEYS: readonly SettingKey[] = [
+  "shadowQuality",
+  "shadowResolution",
+  "ambientOcclusion",
+  "reflections",
+  "detailMode",
+  "texturePool",
+  "anisotropicFiltering",
+  "antialiasing",
+  "pixelDensity",
+];
+
 /** The label of a setting value: an audio device, a game language or an `option.*` text. */
 export function lab(v: string, k?: SettingKey): string {
   const d = [...app.devices.inputs, ...app.devices.outputs].find((x) => x.id === v);
   if (d) return d.label;
   if (k === "gameLanguage") return t(`gameLang.${v}`);
-  if (k === "pixelDensity" && v === "default") return t("option.pixelDensityDefault");
   if ((k === "shadowQuality" || k === "ambientOcclusion" || k === "reflections") && v === "0") return t("option.off");
+  if (k === "effects" && v === "default") return t("option.effectsNormal");
   if (k === "dpadShift") return t(`dpadShift.${v}`);
   if (k === "fovSource") return t(`fovSource.${v}`);
   if (k === "walkDirection") return t(`walkDirection.${v}`);
@@ -99,12 +110,17 @@ function ctl(k: SettingKey): string {
 
 export const row = (k: SettingKey, off = false): string => {
   const m = meta(k);
-  return `<div class="row ${m.st ? "stack" : ""} ${off ? "off" : ""}"><div class="rl"><b>${label(k)}</b>${m.x ? `<span class="chip">${th(`option.${m.x}`)}</span>` : ""}<span class="n">${th(`meta.${k}.note`)}</span></div><div class="rc">${ctl(k)}</div></div>`;
+  const own = GAME_VALUE_KEYS.includes(k) ? ` ${th("option.defaultIs", { value: lab(String(DEFAULT_SETTINGS[k]), k) })}` : "";
+  return `<div class="row ${m.st || m.t !== "tog" ? "stack" : ""} ${off ? "off" : ""}"><div class="rl"><b>${label(k)}</b>${m.x ? `<span class="chip">${th(`option.${m.x}`)}</span>` : ""}<span class="n">${th(`meta.${k}.note`)}${own}</span></div><div class="rc">${ctl(k)}</div></div>`;
 };
 
 /** `t` is already HTML (from `th`). */
 export const box = (t: string, ks: SettingKey[], off = false): string =>
   `<div class="b-rows"><h6>${t}</h6>${ks.map((k) => row(k, off)).join("")}</div>`;
+
+/** A box whose heading has a button that puts its own settings back to their defaults. */
+export const boxReset = (t: string, ks: SettingKey[]): string =>
+  `<div class="b-rows"><div class="b-calh"><h6>${t}</h6><button class="btn sm" data-reset="${ks.join(",")}">${th("screen.gamepad.reset")}</button></div>${ks.map((k) => row(k)).join("")}</div>`;
 
 export const head = (t: string, s: string): string => `<h1>${t}</h1><p class="sub">${s}</p>`;
 
@@ -116,21 +132,9 @@ export const avatar = (o: { id: string; av: AvatarChoice; img: string | null }, 
     ? `<span class="av pic ${cls}" style="background-image:url(${esc(o.img)})"></span>`
     : `<span class="av ${cls} ${AV[typeof o.av === "number" ? o.av : 0] ?? AV[0]}">${esc(ini(o.id))}</span>`;
 
-/** When the banner's intro (sparks run along the outline) last started. */
-let introAt: number | null = null; // starts when the banner is first shown, not when the launcher loads
-const INTRO_SECONDS = 11;
-/** Plays the banner intro again, as when the game is launched. */
-export const replayIntro = (): void => {
-  introAt = performance.now();
-};
-
-/** The banner of the Game screen. Re-renders carry on the intro where it was. */
-export const art = (): string => {
-  introAt ??= performance.now();
-  const e = (performance.now() - introAt) / 1000;
-  const intro = e < INTRO_SECONDS ? ` intro" style="--e:-${e.toFixed(2)}s;background-image:url(${banner})` : `" style="background-image:url(${banner})`;
-  return `<div class="art pic${intro}" role="img" aria-label="${th("screen.play.artLabel")}"><i class="pulse" aria-hidden="true" style="background-image:url(${bannerPulse})"></i>${bannerSpark}</div>`;
-};
+/** The banner of the Game screen. */
+export const art = (): string =>
+  `<div class="art pic" role="img" aria-label="${th("screen.play.artLabel")}" style="background-image:url(${banner})"></div>`;
 
 export const logLines = (): string =>
   app.log.length
@@ -458,7 +462,7 @@ export function relaysBody(): string {
       ? `<span class="st"><i class="dot"></i>${th("relays.unknown")}</span>`
       : `<span class="st ${r.online ? "ok" : "bad"}"><i class="dot ${r.online ? "ok" : "bad"}"></i>${th(r.online ? "relays.online" : "relays.offline")}</span>`;
   return (
-    `<div class="b-two" style="gap:6px 40px;margin-top:0">${relayRegions(list)
+    `<div class="b-regions">${relayRegions(list)
       .map(([region, relays]) => `<div><h6>${esc(region)}</h6>${relays.map((r) => btnRow(esc(r.location), th("relays.hostedBy", { operator: r.operator }), status(r))).join("")}</div>`)
       .join("")}</div>` +
     `<p class="b-note b-sub">${failed || esc(relaysChecked(RELAYS.data?.checkedAt ?? null))} ${th("relays.hostQuestion")} <button class="b-link" data-link="relays">${th("relays.hostLink")}</button></p>`
@@ -493,9 +497,9 @@ function memoryBar(label: string, needGb: number, totalMb: number | null, ratio:
   return `<div class="b-mem"><div class="hd">${label}<span class="v ${c}">${value}</span></div><span class="bar" role="img" aria-label="${value}"><i class="${c}" style="width:${Math.min(100, ratio * 100).toFixed(1)}%"></i></span><span class="n">${note}</span></div>`;
 }
 
-/** RAM and video memory the chosen pixel density and antialiasing need on this PC, and whether they fit. */
+/** RAM and video memory the chosen pixel density, antialiasing and texture memory need on this PC, and whether they fit. */
 export function memoryBox(): string {
-  const m = estimate(S.pixelDensity, S.antialiasing, HW.ramMb, HW.vramMb);
+  const m = estimate(S.pixelDensity, S.antialiasing, HW.ramMb, HW.vramMb, S.texturePool);
   const gbs = (mb: number) => number(mb / 1024, 1);
   const c = verdictTone(m.verdict);
   return `<div class="b-rows"><h6>${th("memory.title")}</h6>${memoryBar(
