@@ -80,7 +80,6 @@ export const M: Partial<Record<SettingKey, SettingMeta>> = {
   fpsCounter: { t: "tog" },
   frameStats: { t: "tog" },
   modFreeTurn: { t: "tog" },
-  modTwoHandAim: { t: "tog" },
   modControllerIcons: { t: "tog" },
   modManualReload: { t: "tog" },
   modGripDoubleLock: { t: "tog" },

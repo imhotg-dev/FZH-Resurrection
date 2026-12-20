@@ -56,7 +56,7 @@ starts a comment. Inputs: button names (`cross`, `circle`, `square`, `triangle`,
 `left`, `right`, `l1`, `r1`, `l2`, `r2`, `l3`, `r3`, `options`, `touchpad`), sticks (`lx=`, `ly=`,
 `rx=`, `ry=`, 0..255, 128 centred), `worn=1` (headset on), `padrot=yaw,pitch,roll` (controller
 direction in degrees, kept until changed), `pad=x,y,z,yaw,pitch,roll` (its place too, metres from
-the resting head), `offhand=x,y,z` (the other hand, for two-hand aiming). The emulator's `src/input/scripted_input.h` lists the
+the resting head). The emulator's `src/input/scripted_input.h` lists the
 rest. With `FZH_LIVE_INPUT=<file>`, `run.ps1` passes a script the emulator re-reads whenever it
 changes, to drive a running game.
 
@@ -68,7 +68,6 @@ changes, to drive a running game.
 | `private-lobby.txt` | LOGIN, TRAINING > PRIVATE |
 | `contractors.txt` | LOGIN, the CONTRACTOR tab, then page by page to the DLC contractors |
 | `invite-host.txt`, `invite-host-slow.txt`, `invite-guest.txt` | invitation between two instances (below) |
-| `two-hand.txt` | LOGIN, then the Aim held still while the other hand comes to the foregrip, moves and leaves: run with `-Aim` and `SHADPS4_VR_TWO_HAND=1`, the weapon turns towards that hand and back |
 | `warmup.txt` | the shader cache warm-up, also bundled with the launcher |
 
 The menu positions assume the pad is still while a screen loads: the game takes the pad's pose at

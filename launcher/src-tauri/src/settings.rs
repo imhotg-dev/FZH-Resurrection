@@ -145,9 +145,6 @@ pub struct Settings {
     pub frame_stats: bool,
     /// Mod: the optional game patch that removes the "face the camera" warning.
     pub mod_free_turn: bool,
-    /// Mod: the other controller near the foregrip aims the Aim controller with both hands
-    /// (`SHADPS4_VR_TWO_HAND=1`, Aim controller only).
-    pub mod_two_hand_aim: bool,
     /// Mod: the game shows the headset controllers' buttons, as they are bound, where it shows
     /// PlayStation ones (`icons.rs`).
     pub mod_controller_icons: bool,
@@ -212,7 +209,6 @@ impl Default for Settings {
             fps_counter: false,
             frame_stats: false,
             mod_free_turn: false,
-            mod_two_hand_aim: false,
             mod_controller_icons: false,
             mod_manual_reload: false,
             mod_grip_double_lock: false,
@@ -320,7 +316,6 @@ impl Settings {
             fps_counter: self.fps_counter,
             frame_stats: self.frame_stats,
             mod_free_turn: self.mod_free_turn,
-            mod_two_hand_aim: self.mod_two_hand_aim,
             mod_controller_icons: self.mod_controller_icons,
             mod_manual_reload: self.mod_manual_reload,
             mod_grip_double_lock: self.mod_grip_double_lock,
@@ -480,7 +475,6 @@ impl Settings {
                 "0,0,0".into()
             },
         ));
-        env.push(("SHADPS4_VR_TWO_HAND", if aim && self.mod_two_hand_aim { "1" } else { "" }.into()));
         env.push(("SHADPS4_VR_MANUAL_RELOAD", if aim && self.mod_manual_reload { "1" } else { "" }.into()));
         env.push(("SHADPS4_VR_GRIP_DOUBLE_LOCK", if aim && self.mod_grip_double_lock { "1" } else { "" }.into()));
         // 18 Dec: the free left arm is always on with the controllers, as in the version
@@ -591,7 +585,6 @@ impl Settings {
             "max" => {
                 v.push("r.EmitterSpawnRateScale=2".into());
                 v.push("r.ParticleLODBias=-2".into());
-                v.push("r.ParticleLightQuality=2".into());
             }
             _ => {}
         }
@@ -891,15 +884,11 @@ mod tests {
     }
 
     #[test]
-    fn two_hand_aim_only_with_the_aim_controller() {
-        assert_eq!(env_map(&Settings::default())["SHADPS4_VR_TWO_HAND"], "");
-        let on = Settings { mod_two_hand_aim: true, ..Settings::default() };
-        assert_eq!(env_map(&on)["SHADPS4_VR_TWO_HAND"], "1");
-        assert_eq!(env_map(&Settings { scripted_pad: true, ..on.clone() })["SHADPS4_VR_TWO_HAND"], "");
-        let warm: std::collections::HashMap<_, _> = on.warmup_environment("w.txt").into_iter().collect();
-        assert_eq!(warm["SHADPS4_VR_TWO_HAND"], "");
-        assert!(Settings::from_stored(&json!({"modTwoHandAim": true})).mod_two_hand_aim);
-        assert!(!Settings::from_stored(&json!({"modTwoHandAim": "yes"})).mod_two_hand_aim);
+    fn stored_two_hand_aim_is_ignored() {
+        // Two-hand aiming is gone: a settings.json from an older launcher still loads, whole.
+        let stored = Settings::from_stored(&json!({"modTwoHandAim": true, "modManualReload": true}));
+        assert_eq!(stored, Settings { mod_manual_reload: true, ..Settings::default() });
+        assert!(!env_map(&stored).contains_key("SHADPS4_VR_TWO_HAND"));
     }
 
     #[test]
@@ -965,6 +954,11 @@ mod tests {
             ]
         );
         assert!(Settings { effects: "ultra".into(), ..Settings::default() }.normalized().is_err());
+        assert_eq!(
+            Settings { effects: "max".into(), frame_rate: "60".into(), ..Settings::default() }
+                .engine_entries(),
+            vec!["r.EmitterSpawnRateScale=2", "r.ParticleLODBias=-2"]
+        );
         let manual = Settings { mod_manual_reload: true, ..Settings::default() };
         assert!(manual.environment().contains(&("SHADPS4_VR_MANUAL_RELOAD", "1".to_string())));
         assert!(Settings::default().environment().contains(&("SHADPS4_VR_MANUAL_RELOAD", String::new())));

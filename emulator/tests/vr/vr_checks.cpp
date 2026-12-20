@@ -1,0 +1,14 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// The checks of the VR helpers that need no headset, in one plain program: each prints its failed
+// checks, and the program exits with 1 if there was one.
+
+int TitleFovChecks();
+int MoveDirectionChecks();
+
+int main() {
+    const int title_fov = TitleFovChecks();
+    const int move_direction = MoveDirectionChecks();
+    return title_fov | move_direction;
+}

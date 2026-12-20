@@ -16,7 +16,6 @@
 #include "common/logging/log.h"
 #include "common/singleton.h"
 #include "common/thread.h"
-#include "core/vr/two_hand_aim.h"
 #include "core/vr/vr_runtime.h"
 #include "input/controller.h"
 #include "input/scripted_input.h"
@@ -45,10 +44,6 @@ struct Step {
     // Where a host sees the hands hold the controller: x, y, z and heading in degrees.
     std::optional<std::array<float, 4>> hands;
     bool hands_lost{};
-    // Where the hand that does not hold the controller is, for two-hand aiming
-    // (SHADPS4_VR_TWO_HAND); `offhand_lost` for out of sight.
-    std::optional<Core::Vr::Vec3> offhand;
-    bool offhand_lost{};
     // A finger on the touchpad, 0..1 across and down.
     std::optional<std::array<float, 2>> touch;
     // The right stick as it stands in for that finger (Input::StickFinger), -1..1 to the right
@@ -151,17 +146,6 @@ std::vector<Step> ParseScript(const std::filesystem::path& script) {
                 }
                 continue;
             }
-            if (token == "offhand=off") {
-                step.offhand_lost = true;
-                continue;
-            }
-            if (token.starts_with("offhand=")) {
-                const auto numbers = ParseNumbers(token.substr(8));
-                if (numbers.size() >= 3) {
-                    step.offhand = Core::Vr::Vec3{numbers[0], numbers[1], numbers[2]};
-                }
-                continue;
-            }
             if (token.starts_with("mic=")) {
                 step.microphone = std::stof(token.substr(4));
                 continue;
@@ -235,11 +219,6 @@ void Replay(std::vector<Step> steps, std::filesystem::path live_script) {
     std::optional<std::array<float, 2>> previous_touch;
     StickFinger stick_finger;
     PadGestures gestures;
-    std::optional<Core::Vr::TwoHandAim> two_hand;
-    if (const char* on = std::getenv("SHADPS4_VR_TWO_HAND"); on != nullptr && on[0] != '\0' && on[0] != '0') {
-        two_hand.emplace();
-    }
-    bool two_hand_held = false;
     std::filesystem::file_time_type live_stamp{};
     while (true) {
         if (!live_script.empty()) {
@@ -260,7 +239,6 @@ void Replay(std::vector<Step> steps, std::filesystem::path live_script) {
         const Step* head_step = nullptr;
         const Step* pad_step = nullptr;
         const Step* hands_step = nullptr;
-        const Step* offhand_step = nullptr;
         std::optional<std::array<float, 2>> touch;
         std::array<float, 2> finger{};
         PadGestures::Controls controls;
@@ -278,10 +256,6 @@ void Replay(std::vector<Step> steps, std::filesystem::path live_script) {
                 if ((step.hands || step.hands_lost) &&
                     (hands_step == nullptr || step.start >= hands_step->start)) {
                     hands_step = &step;
-                }
-                if ((step.offhand || step.offhand_lost) &&
-                    (offhand_step == nullptr || step.start >= offhand_step->start)) {
-                    offhand_step = &step;
                 }
             }
             if (now < step.start || now >= step.end) {
@@ -345,19 +319,7 @@ void Replay(std::vector<Step> steps, std::filesystem::path live_script) {
         }
         if (pad_step != nullptr) {
             if (pad_step->pad) {
-                Core::Vr::Pose pose = *pad_step->pad;
-                if (two_hand) {
-                    // The scripted pad's position stands for the holding hand.
-                    pose.orientation = two_hand->Update(
-                        now, pose.orientation, pose.position,
-                        offhand_step != nullptr ? offhand_step->offhand : std::nullopt);
-                    if (two_hand->Holding() != two_hand_held) {
-                        two_hand_held = two_hand->Holding();
-                        LOG_INFO(Input, "Scripted: the other hand {} the foregrip",
-                                 two_hand_held ? "took" : "let go of");
-                    }
-                }
-                vr.UpdatePad({.pose = pose, .tracked = true});
+                vr.UpdatePad({.pose = *pad_step->pad, .tracked = true});
             } else {
                 vr.UpdatePadOrientation(*pad_step->pad_rotation, {});
             }

@@ -105,8 +105,6 @@ export interface Settings {
   frameStats: boolean;
   /** Mod: no "face the camera" warning when the player turns round (optional game patch). */
   modFreeTurn: boolean;
-  /** Mod: the other controller near the foregrip aims the Aim controller along both hands (SHADPS4_VR_TWO_HAND=1). */
-  modTwoHandAim: boolean;
   /** Mod: the game shows the headset controllers' buttons, as they are bound, where it shows PlayStation ones. */
   modControllerIcons: boolean;
   /** Mod: reloading by hand; off, the game reloads itself (SHADPS4_VR_MANUAL_RELOAD=1). */
@@ -163,7 +161,6 @@ export const DEFAULT_SETTINGS: Settings = {
   fpsCounter: false,
   frameStats: false,
   modFreeTurn: false,
-  modTwoHandAim: false,
   modControllerIcons: false,
   modManualReload: false,
   modGripDoubleLock: false,

@@ -35,7 +35,6 @@
 #include "core/vr/openxr_host.h"
 #include "core/libraries/move/move.h"
 #include "core/vr/manual_reload.h"
-#include "core/vr/two_hand_aim.h"
 #include "input/controller.h"
 #include "input/headset_bindings.h"
 #include "input/pad_gestures.h"
@@ -459,9 +458,6 @@ struct OpenXrHost::Impl {
     int pad_hand{1};
     XrVector3f pad_offset{};
     Quat pad_rotation{};
-    // SHADPS4_VR_TWO_HAND=1: the other hand on the foregrip aims the weapon with this one.
-    std::optional<TwoHandAim> two_hand;
-    bool two_hand_held{};
     // SHADPS4_VR_MANUAL_RELOAD=1: the reload button (SHADPS4_VR_RELOAD_BUTTON, square unless
     // said otherwise) is pressed only once the other hand has changed the magazine.
     std::optional<ManualReload> manual_reload;
@@ -474,8 +470,6 @@ struct OpenXrHost::Impl {
         const char* value = std::getenv("SHADPS4_VR_FAKE_MOVE");
         return value != nullptr && value[0] == '1';
     }()};
-    // The other hand is changing the magazine: two-hand aiming lets go meanwhile.
-    bool reload_busy{};
     // Which input of the headset's controllers is which button (SHADPS4_XR_BINDINGS,
     // SHADPS4_XR_DPAD_SHIFT), and the same without directional buttons for the other layout.
     Input::HeadsetBindings bindings;
@@ -1017,8 +1011,8 @@ struct OpenXrHost::Impl {
     /// The headset's own controllers as the title's gamepad, for a player who has none on the
     /// PC. The left stick is the left stick; the right one is the finger on the touchpad (as
     /// it is for gamepads without one) and pressing it in presses the touchpad; A and B, under
-    /// the right thumb, are ✕ and □, which is what a hand is on all the time, X and Y are ○
-    /// and △; the triggers are L2 and R2, the grips L1 and R1, the left controller's menu
+    /// the right thumb, are âœ• and â–¡, which is what a hand is on all the time, X and Y are â—‹
+    /// and â–³; the triggers are L2 and R2, the grips L1 and R1, the left controller's menu
     /// button is OPTIONS. Where one of them is and how it points (the right one, unless
     /// SHADPS4_XR_PAD_HAND=left) is where the controller in the game is.
     void CreateActions() {
@@ -1155,10 +1149,6 @@ struct OpenXrHost::Impl {
         view_turn.Reset();
         bindings.Reset();
         plain_bindings.Reset();
-        if (two_hand) {
-            two_hand->Reset();
-            two_hand_held = false;
-        }
         if (blowing) {
             blowing = false;
             Input::SetBlowing(false);
@@ -1658,21 +1648,16 @@ struct OpenXrHost::Impl {
                         if (now - checked > std::chrono::seconds(3)) {
                             checked = now;
                             white_parts = true;
-                            if (const char* base = std::getenv("LOCALAPPDATA")) {
-                                const std::string path =
-                                    std::string{base} +
-                                    "\\com.fzh-resurrection.launcher\\white_parts.txt";
-                                if (FILE* f = std::fopen(path.c_str(), "r")) {
-                                    char line[512];
-                                    while (std::fgets(line, sizeof(line), f) != nullptr) {
-                                        if (std::strncmp(line, "off", 3) == 0) {
-                                            white_parts = false;
-                                        }
+                            if (FILE* f = Libraries::Move::OpenTuningFile("white_parts.txt")) {
+                                char line[512];
+                                while (std::fgets(line, sizeof(line), f) != nullptr) {
+                                    if (std::strncmp(line, "off", 3) == 0) {
+                                        white_parts = false;
                                     }
-                                    std::fclose(f);
-                                } else {
-                                    white_parts = false;
                                 }
+                                std::fclose(f);
+                            } else {
+                                white_parts = false;
                             }
                         }
                         if (white_parts) {
@@ -1918,12 +1903,6 @@ struct OpenXrHost::Impl {
                     Pulse(pad_hand, 0.8f, 90'000'000);
                 }
             }
-            // (A squeeze on the front grip is holding the weapon, not reloading: 17 Dec it made
-            // two-hand aiming let go.)
-            const bool on_front_grip =
-                other_hand == 0 && Libraries::Move::LeftHandOnFrontGrip();
-            reload_busy = (done.grip_taken && !on_front_grip) ||
-                          manual_reload->GetStage() != ManualReload::Stage::Loaded;
             if (manual_reload->GetStage() != reload_logged) {
                 reload_logged = manual_reload->GetStage();
                 LOG_INFO(Core_Vr, "Manual reload: {}{}",
@@ -2148,36 +2127,6 @@ struct OpenXrHost::Impl {
             XR_SUCCEEDED(xrLocateSpace(controller_space, local_space, time, &location)) &&
             (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0 &&
             (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
-        if (located && two_hand) {
-            const auto at = [](const std::optional<XrVector3f>& p) -> std::optional<Vec3> {
-                return p ? std::optional<Vec3>{Vec3{p->x, p->y, p->z}} : std::nullopt;
-            };
-            const XrQuaternionf& aim = location.pose.orientation;
-            // The free arm's hand on the front grip holds the weapon, wherever two-hand aiming
-            // would guess its foregrip to be.
-            two_hand->SetForceHold(pad_hand == 1 && Libraries::Move::FreeArmActive() &&
-                                   Libraries::Move::LeftHandOnFrontGrip());
-            const Quat turned = two_hand->Update(
-                static_cast<double>(time) * 1e-9, Quat{aim.x, aim.y, aim.z, aim.w},
-                at(LocateGrip(pad_hand, time)),
-                // A hand busy changing the magazine is not on the foregrip.
-                // With the free arm, only a hand on the front grip steadies the weapon (a hand at
-                // the magazine is reloading, 17 Dec).
-                reload_busy || (pad_hand == 1 && Libraries::Move::FreeArmActive() &&
-                                !Libraries::Move::LeftHandOnFrontGrip())
-                    ? std::nullopt
-                    : at(LocateGrip(1 - pad_hand, time)));
-            if (two_hand->Blend() > 0.0f) {
-                location.pose.orientation = {turned.x, turned.y, turned.z, turned.w};
-                // The holding controller's own turning is not the weapon's any more.
-                velocity.velocityFlags &= ~XR_SPACE_VELOCITY_ANGULAR_VALID_BIT;
-            }
-            if (two_hand->Holding() != two_hand_held) {
-                two_hand_held = two_hand->Holding();
-                LOG_INFO(Core_Vr, "Two-hand aiming: the other hand {} the foregrip",
-                         two_hand_held ? "took" : "let go of");
-            }
-        }
         if (located) {
             // SHADPS4_XR_PAD_ROTATION turns the gamepad in the controller's own directions.
             // SHADPS4_XR_PAD_OFFSET, where the gamepad is taken to be from the point the
@@ -3758,19 +3707,6 @@ bool OpenXrHost::Connect() {
                                             about(1.0f, 0.0f, 0.0f, pitch * ToRadians)),
                                    about(0.0f, 0.0f, 1.0f, -roll * ToRadians)));
         }
-    }
-    if (EnvFlag("SHADPS4_VR_TWO_HAND", false)) {
-        TwoHandAim::Settings two_hand;
-        two_hand.foregrip = EnvFloat("SHADPS4_VR_TWO_HAND_FOREGRIP", two_hand.foregrip);
-        two_hand.grab = EnvFloat("SHADPS4_VR_TWO_HAND_GRAB", two_hand.grab);
-        two_hand.release =
-            std::max(EnvFloat("SHADPS4_VR_TWO_HAND_RELEASE", two_hand.release), two_hand.grab);
-        two_hand.fade = EnvFloat("SHADPS4_VR_TWO_HAND_FADE", two_hand.fade);
-        impl->two_hand.emplace(two_hand);
-        LOG_INFO(Core_Vr,
-                 "Two-hand aiming on: foregrip {:.2f} m ahead, taken within {:.2f} m, let go "
-                 "beyond {:.2f} m, {:.2f} s to turn",
-                 two_hand.foregrip, two_hand.grab, two_hand.release, two_hand.fade);
     }
     if (EnvFlag("SHADPS4_VR_MANUAL_RELOAD", false)) {
         using Buttons = Libraries::Pad::OrbisPadButtonDataOffset;

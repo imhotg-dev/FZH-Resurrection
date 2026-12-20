@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstdio>
 #include "common/types.h"
 #include "core/libraries/system/userservice.h"
 
@@ -44,6 +45,11 @@ struct OrbisMoveData {
 };
 
 void RegisterLib(Core::Loader::SymbolsResolver* sym);
+
+/// A tuning file (grip_shift.txt, nade_rot.txt, ...) in the folder SHADPS4_VR_TUNING_DIR names,
+/// opened with `mode`. nullptr when that variable is unset or empty (no tuning file is read or
+/// written, the built-in values apply) or when the file cannot be opened.
+std::FILE* OpenTuningFile(const char* name, const char* mode = "r");
 
 /// For SHADPS4_VR_FAKE_MOVE: what the pretend Move controller reports, from the headset's
 /// left controller. `accel` in g and `gyro` in radians a second, in the controller's own axes.
@@ -115,8 +121,4 @@ int TakeGripBuzz();
 
 /// The left hand is on or right by the gun (a squeeze there is never a grenade).
 bool LeftHandNearGun();
-
-/// The free arm is placing the character's left hand (so two-hand aiming should wait for the
-/// hand to be on the front grip).
-bool FreeArmActive();
 } // namespace Libraries::Move

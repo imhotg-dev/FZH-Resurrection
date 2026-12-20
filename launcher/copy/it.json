@@ -137,7 +137,6 @@
       "title": "Mod",
       "subtitle": "Modifiche facoltative al gioco. Tutte spente all'inizio.",
       "comfort": "Comfort",
-      "aiming": "Mira",
       "weapons": "Armi",
       "interface": "Interfaccia"
     },
@@ -345,7 +344,6 @@
     "antialiasing": { "label": "Antialiasing", "note": "Predefinita: nessuno, come sulla PS4 base. TAA smussa di più ma ammorbidisce l'immagine: alza la Nitidezza per compensare. MSAA resta nitido, con un effetto leggero." },
     "fpsCounter": { "label": "Contatore FPS", "note": "Fotogrammi al secondo, mostrato nella finestra di gioco." },
     "modFreeTurn": { "label": "Disattiva l'avviso FACE CAMERA", "note": "Toglie la scritta FACE CAMERA con le frecce, che copre la visuale quando ti giri di spalle. Vale dal prossimo avvio del gioco." },
-    "modTwoHandAim": { "label": "Mira a due mani", "note": "Avvicina l'altro controller all'impugnatura anteriore per mirare con entrambe le mani; allontanalo per tornare a una mano. Vale dal prossimo avvio del gioco." },
     "modControllerIcons": { "label": "Icone dei tasti del controller", "note": "Il gioco mostra i tasti dei tuoi controller, come impostati nella mappa dei tasti, al posto di quelli PlayStation. Il tutorial mantiene le immagini PlayStation. Vale dal prossimo avvio del gioco." },
     "modGripDoubleLock": { "label": "Presa bloccata: doppia pressione", "note": "Acceso: premi due volte il tasto grip sinistro sull'impugnatura anteriore e la mano resta sull'arma anche dopo averlo lasciato; una pressione la stacca. Spento: la mano tiene l'arma solo finché tieni premuto il tasto. Vale dal prossimo avvio del gioco." },
     "modManualReload": { "label": "Ricarica manuale", "note": "Acceso: ricarichi a mano. Togli il caricatore con la mano libera, prendine uno dal petto e inseriscilo; B fa cadere il caricatore. Spento: il gioco ricarica da solo. Vale dal prossimo avvio del gioco." },

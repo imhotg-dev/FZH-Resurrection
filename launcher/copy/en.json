@@ -137,7 +137,6 @@
       "title": "Mods",
       "subtitle": "Optional changes to the game. All off by default.",
       "comfort": "Comfort",
-      "aiming": "Aiming",
       "weapons": "Weapons",
       "interface": "Interface"
     },
@@ -345,7 +344,6 @@
     "antialiasing": { "label": "Antialiasing", "note": "Default: none, as on a base PS4. TAA smooths the most but softens the image: raise Sharpness to compensate. MSAA stays sharp, with a subtle effect." },
     "fpsCounter": { "label": "FPS counter", "note": "Frames per second, shown in the game window." },
     "modFreeTurn": { "label": "Disable the FACE CAMERA warning", "note": "Removes the FACE CAMERA text and arrows that cover the view when you turn your back. Applies the next time the game starts." },
-    "modTwoHandAim": { "label": "Two-hand aiming", "note": "Bring your other controller near the foregrip to aim with both hands; pull it away to return to one hand. Applies the next time the game starts." },
     "modControllerIcons": { "label": "Controller button icons", "note": "The game shows your controller buttons, as set in the button map, in place of the PlayStation ones. The tutorial keeps its PlayStation pictures. Applies the next time the game starts." },
     "modGripDoubleLock": { "label": "Grip lock: double-press", "note": "On: double-press the left grip button at the front of the gun and your hand stays on it after you let go; one press takes it off. Off: your hand holds the gun only while you hold the button. Applies the next time the game starts." },
     "modManualReload": { "label": "Manual reload", "note": "On: reload by hand. Pull the magazine with your free hand, take a fresh one from your chest and push it in; B drops the magazine. Off: the game reloads itself, as it always has. Applies the next time the game starts." },
