@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 
 #include "core/vr/vr_runtime.h"
 
@@ -90,7 +91,19 @@ struct Game {
     bool interact_focus{};
     /// The d-pad direction that toggles the gun's attachment.
     Dir utility{Dir::Up};
+    /// The character's weapons, the equipped one and the pistol among them (-1: not known).
+    int weapons{};
+    int weapon{-1};
+    int pistol{-1};
+    /// Counts the player's characters: each new one (a spawn, a new map) starts with the gun slung.
+    unsigned life{};
 };
+
+/// The scheme is the mode's in a match and in the death cam. Elsewhere (menus, the lobby, the
+/// loadout, loading) the classic bindings and the d-pad shift play, exactly as with the mode off.
+inline bool SchemeApplies(const Game& game) {
+    return game.in_match || game.death_cam;
+}
 
 /// Where the hands are this frame.
 struct Hands {
@@ -100,8 +113,10 @@ struct Hands {
     bool other_on_gun{};
     /// The manual reload has the free hand (a magazine out of the gun or in the hand).
     bool other_busy{};
-    /// The gun hand may interact (it does not hold the gun by its grip yet).
+    /// The gun hand may interact (no gun in it, and away from where the guns hang).
     bool gun_free{true};
+    /// The gun is in the gun hand: the trigger fires only then (see GunHold).
+    bool gun_held{true};
 };
 
 struct Output {
@@ -117,38 +132,261 @@ struct Output {
     bool place_entered{};
 };
 
-/// Where each equipment slot sits on the body, for now: one each side of the chest, from the head
-/// and the way the body faces, off the chest magazines in its middle (36 cm below the eyes, 16 cm
-/// wide). Slot 0 is on the free hand's side, slot 1 on the gun hand's. Metres, +Y up.
-struct BodyPlaces {
-    float below{0.33f};
-    float across{0.21f};
-    float forward{0.05f};
-    float radius{0.09f};
+inline Vec3 Plus(const Vec3& a, const Vec3& b) {
+    return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
+inline Vec3 Minus(const Vec3& a, const Vec3& b) {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+inline Vec3 Times(const Vec3& a, float k) {
+    return {a.x * k, a.y * k, a.z * k};
+}
+inline float Dot(const Vec3& a, const Vec3& b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+inline Vec3 CrossProduct(const Vec3& a, const Vec3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+inline float Distance(const Vec3& a, const Vec3& b) {
+    const Vec3 d = Minus(a, b);
+    return std::sqrt(Dot(d, d));
+}
+/// From a point to the segment from `a` to `b`.
+inline float SegmentDistance(const Vec3& p, const Vec3& a, const Vec3& b) {
+    const Vec3 ab = Minus(b, a);
+    const float t = std::clamp(Dot(Minus(p, a), ab) / std::max(Dot(ab, ab), 1e-9f), 0.0f, 1.0f);
+    return Distance(p, Plus(a, Times(ab, t)));
+}
+inline Quat Product(const Quat& a, const Quat& b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+            a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+inline Quat Inverse(const Quat& q) {
+    return {-q.x, -q.y, -q.z, q.w};
+}
+/// The turn that takes +X, +Y, +Z to the given unit axes (a right-handed set).
+inline Quat FromAxes(const Vec3& x, const Vec3& y, const Vec3& z) {
+    const float trace = x.x + y.y + z.z;
+    Quat q;
+    if (trace > 0.0f) {
+        const float s = 0.5f / std::sqrt(trace + 1.0f);
+        q = {(y.z - z.y) * s, (z.x - x.z) * s, (x.y - y.x) * s, 0.25f / s};
+    } else if (x.x > y.y && x.x > z.z) {
+        const float s = 2.0f * std::sqrt(1.0f + x.x - y.y - z.z);
+        q = {0.25f * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s};
+    } else if (y.y > z.z) {
+        const float s = 2.0f * std::sqrt(1.0f + y.y - x.x - z.z);
+        q = {(y.x + x.y) / s, 0.25f * s, (z.y + y.z) / s, (z.x - x.z) / s};
+    } else {
+        const float s = 2.0f * std::sqrt(1.0f + z.z - x.x - y.y);
+        q = {(z.x + x.z) / s, (z.y + y.z) / s, 0.25f * s, (x.y - y.x) / s};
+    }
+    return Normalize(q);
+}
+/// Between two poses: `t` 0 is `a`, 1 is `b`.
+inline Pose Between(const Pose& a, const Pose& b, float t) {
+    Quat q = b.orientation;
+    if (a.orientation.x * q.x + a.orientation.y * q.y + a.orientation.z * q.z +
+            a.orientation.w * q.w <
+        0.0f) {
+        q = {-q.x, -q.y, -q.z, -q.w};
+    }
+    const float s = 1.0f - t;
+    return {Plus(Times(a.position, s), Times(b.position, t)),
+            Normalize({a.orientation.x * s + q.x * t, a.orientation.y * s + q.y * t,
+                       a.orientation.z * s + q.z * t, a.orientation.w * s + q.w * t})};
+}
 
-    /// `facing`: the body's forward, along the ground.
-    Vec3 Centre(int slot, const Vec3& head, const Vec3& facing, bool gun_right) const {
-        const float len = std::sqrt(facing.x * facing.x + facing.z * facing.z);
-        const Vec3 fwd = len > 1e-4f ? Vec3{facing.x / len, 0.0f, facing.z / len}
-                                     : Vec3{0.0f, 0.0f, -1.0f};
-        const Vec3 right{-fwd.z, 0.0f, fwd.x};
-        const bool on_right = (slot == 0) != gun_right;
-        const float side = on_right ? across : -across;
-        return {head.x + right.x * side + fwd.x * forward, head.y - below,
-                head.z + right.z * side + fwd.z * forward};
+/// Which way a head looks along the ground, radians about +Y (0 looks along -Z, positive to the
+/// left). Looking far down or up, the head's top says it instead of its nose.
+inline float HeadYaw(const Quat& head) {
+    const Vec3 fwd = Rotate(head, {0.0f, 0.0f, -1.0f});
+    const Vec3 top = Rotate(head, {0.0f, 1.0f, 0.0f});
+    const float k = fwd.y <= 0.0f ? 1.0f : -1.0f;
+    return std::atan2(-(fwd.x + k * top.x), -(fwd.z + k * top.z));
+}
+
+/// The player's real body, as the places hang from it: the base of the neck, and the way the
+/// chest faces along the ground. Every place is given toward the gun hand's side, up and forward,
+/// so a left gun hand mirrors them all.
+struct Body {
+    Vec3 neck;
+    Vec3 forward{0.0f, 0.0f, -1.0f};
+    Vec3 side{1.0f, 0.0f, 0.0f};
+
+    Vec3 Way(const Vec3& local) const {
+        return Plus(Plus(Times(side, local.x), Times(Vec3{0.0f, 1.0f, 0.0f}, local.y)),
+                    Times(forward, local.z));
+    }
+    Vec3 At(const Vec3& local) const {
+        return Plus(neck, Way(local));
+    }
+};
+
+/// The places on the body, from the reference pose of SKEL_M_178cm, the skeleton of every player
+/// character (male and female meshes alike), read from the pak by
+/// anteprime-visore/operatore-posizioni.py, which draws them. Metres from the base of the neck
+/// (c_neck_a): toward the gun hand's side, up, forward. The operator's eyes are 17.9 cm above and
+/// 11.1 cm in front of it; the chest bone 18.7 cm below it, the pelvis 57.9 cm below, the clavicles
+/// 7.7 cm below and 5.5 cm out, the shoulder joints 16.1 cm out, the hip joints 10.2 cm out. The
+/// skeleton is used at its own size (178 cm) for every player; the places are generous instead.
+struct BodyPlaces {
+    /// From the eyes to the base of the neck, in the head's own axes (down and back).
+    static constexpr Vec3 EyesToNeck{0.0f, -0.179f, 0.111f};
+
+    enum class Weapon { Rifle, Pistol };
+
+    /// The rifle hangs flat across the front of the belly and lower chest, its grip on the gun
+    /// hand's side, its muzzle down toward the free hand's hip, 25 degrees below level: 85 cm long
+    /// (stock 30 cm behind the grip, muzzle 55 cm ahead), as thick as a 5 cm round rod, its
+    /// magazine 20 cm long (3.5 cm round) hanging from 8 cm ahead of the grip.
+    static constexpr Vec3 RifleCentre{0.0f, -0.40f, 0.18f};
+    static constexpr float RifleTilt = 0.4363323f;
+    static constexpr float RifleGripFromCentre = -0.125f;
+    static constexpr float RifleStock = -0.30f;
+    static constexpr float RifleMuzzle = 0.55f;
+    static constexpr float RifleRadius = 0.05f;
+    static constexpr float RifleWell = 0.08f;
+    static constexpr float RifleMagazine = 0.20f;
+    static constexpr float RifleMagazineRadius = 0.035f;
+    /// The gun hand takes the rifle within this of its grip.
+    static constexpr float RifleGrab = 0.15f;
+    /// The pistol's grip at the gun hand's hip, muzzle down, a little forward; taken within this.
+    static constexpr Vec3 Holster{0.22f, -0.58f, 0.03f};
+    static constexpr float HolsterGrab = 0.14f;
+    /// The spare magazines at the free hand's hip.
+    static constexpr Vec3 Magazines{-0.21f, -0.56f, 0.06f};
+    static constexpr float MagazinesRadius = 0.12f;
+    /// Equipment slot 0 high on the chest on the free hand's side, slot 1 on the gun hand's.
+    static constexpr Vec3 Slots[2]{{-0.15f, -0.12f, 0.13f}, {0.15f, -0.12f, 0.13f}};
+    static constexpr float SlotRadius = 0.10f;
+
+    /// The body from the eyes, the head's turn and the chest's heading (see Facing).
+    static Body From(const Vec3& eyes, const Quat& head, float facing_yaw, bool gun_right) {
+        Body body;
+        body.neck = Plus(eyes, Rotate(head, EyesToNeck));
+        body.forward = {-std::sin(facing_yaw), 0.0f, -std::cos(facing_yaw)};
+        const Vec3 right{std::cos(facing_yaw), 0.0f, -std::sin(facing_yaw)};
+        body.side = gun_right ? right : Times(right, -1.0f);
+        return body;
+    }
+
+    static Vec3 RifleWay() {
+        return {-std::cos(RifleTilt), -std::sin(RifleTilt), 0.0f};
+    }
+    /// A point along the slung rifle, from its grip (+ toward the muzzle), on the body.
+    static Vec3 RifleAt(float along) {
+        const Vec3 d = RifleWay();
+        return Plus(RifleCentre, Times(d, RifleGripFromCentre + along));
+    }
+    static Vec3 RifleMagazineEnd() {
+        const Vec3 under{std::sin(RifleTilt), -std::cos(RifleTilt), 0.0f};
+        return Plus(RifleAt(RifleWell), Times(under, RifleMagazine));
+    }
+    /// How far a ball of `radius` at `at` (on the body) keeps off the slung rifle: negative when
+    /// they touch.
+    static float RifleClearance(const Vec3& at, float radius) {
+        const float rod =
+            SegmentDistance(at, RifleAt(RifleStock), RifleAt(RifleMuzzle)) - RifleRadius;
+        const float magazine =
+            SegmentDistance(at, RifleAt(RifleWell), RifleMagazineEnd()) - RifleMagazineRadius;
+        return std::min(rod, magazine) - radius;
     }
 
     /// The slot whose place `hand` is in, -1 for none.
-    int SlotAt(const Vec3& hand, const Vec3& head, const Vec3& facing, bool gun_right) const {
+    static int SlotAt(const Vec3& hand, const Body& body) {
         for (int slot = 0; slot < 2; ++slot) {
-            const Vec3 c = Centre(slot, head, facing, gun_right);
-            const float dx = hand.x - c.x, dy = hand.y - c.y, dz = hand.z - c.z;
-            if (dx * dx + dy * dy + dz * dz <= radius * radius) {
+            if (Distance(hand, body.At(Slots[slot])) <= SlotRadius) {
                 return slot;
             }
         }
         return -1;
     }
+
+    /// The weapon whose place the gun hand is at (the nearer one where both reach), none if neither.
+    static std::optional<Weapon> GrabAt(const Vec3& hand, const Body& body) {
+        const float rifle = Distance(hand, body.At(RifleAt(0.0f)));
+        const float pistol = Distance(hand, body.At(Holster));
+        if (rifle <= RifleGrab && (pistol > HolsterGrab || rifle <= pistol)) {
+            return Weapon::Rifle;
+        }
+        if (pistol <= HolsterGrab) {
+            return Weapon::Pistol;
+        }
+        return std::nullopt;
+    }
+
+    /// Where the gun hand's controller would be holding the weapon where it hangs, as the game is
+    /// told it (its -Z the muzzle, its +Y the top of the gun).
+    static Pose Slung(Weapon weapon, const Body& body) {
+        Vec3 grip, muzzle, top;
+        if (weapon == Weapon::Rifle) {
+            grip = RifleAt(0.0f);
+            muzzle = RifleWay();
+            top = {-std::sin(RifleTilt), std::cos(RifleTilt), 0.0f};
+        } else {
+            // Muzzle down, 10 degrees forward; the top of the slide faces forward.
+            grip = Holster;
+            muzzle = {0.0f, -0.9848078f, 0.1736482f};
+            top = {0.0f, 0.1736482f, 0.9848078f};
+        }
+        const Vec3 z = Times(body.Way(muzzle), -1.0f);
+        const Vec3 y = body.Way(top);
+        return {body.At(grip), FromAxes(CrossProduct(y, z), y, z)};
+    }
+};
+
+/// The way the chest faces along the ground, from the head: it follows the head once that has
+/// turned more than `Lag` away, and settles on the head's way while the head is about level (a
+/// head looking down at the body, to take something, does not turn it).
+class Facing {
+public:
+    static constexpr float Lag = 0.70f;
+    static constexpr double Settle = 3.0;
+    static constexpr float Level = 0.42f;
+
+    float Update(double now, const Quat& head) {
+        const float yaw = HeadYaw(head);
+        if (!known) {
+            known = true;
+            body = yaw;
+            last = now;
+            return body;
+        }
+        const double dt = std::clamp(now - last, 0.0, 0.1);
+        last = now;
+        float off = Wrap(yaw - body);
+        if (std::abs(off) > Lag) {
+            body = Wrap(body + off - (off > 0.0f ? Lag : -Lag));
+            off = Wrap(yaw - body);
+        }
+        if (std::abs(Rotate(head, {0.0f, 0.0f, -1.0f}).y) < Level) {
+            body = Wrap(body + off * static_cast<float>(std::min(1.0, dt / Settle)));
+        }
+        return body;
+    }
+
+    void Reset() {
+        known = false;
+    }
+
+private:
+    static float Wrap(float a) {
+        constexpr float Pi = 3.14159265f;
+        while (a > Pi) {
+            a -= 2.0f * Pi;
+        }
+        while (a < -Pi) {
+            a += 2.0f * Pi;
+        }
+        return a;
+    }
+
+    bool known{};
+    float body{};
+    double last{};
 };
 
 /// The scheme itself. `Update` once a frame with a clock that only goes forward.
@@ -193,7 +431,7 @@ public:
         if (in.menu) {
             out.buttons |= Options;
         }
-        out.r2 = in.gun_trigger;
+        out.r2 = hands.gun_held ? in.gun_trigger : 0.0f;
 
         // A: cross, or the next objective's camera (d-pad down) while watching; a press that
         // was already held when the cameras came stays unused until let go.
@@ -212,6 +450,11 @@ public:
         OtherHand(now, in, game, hands, out);
         GunHand(in, game, hands, camera, out);
         return out;
+    }
+
+    /// Back to nothing held and nothing pressed (the scheme stops applying).
+    void Reset() {
+        *this = Mapper{};
     }
 
     Hold OtherHold() const {
@@ -412,6 +655,156 @@ private:
     double detonate_until{};
     bool gun_grip_was{};
     bool gun_interact{};
+};
+
+/// The gun hand's grip holds the gun. Let go, the gun hangs where it belongs (the rifle across
+/// the chest, the pistol in its holster) and does not fire; a squeeze with the hand at it takes it
+/// again. A squeeze at the other weapon's place presses the game's own swap (Triangle) and holds
+/// that weapon once the game has it in hand (on a guest, once the server says so). The host tells
+/// the game the gun is where `Result::blend` puts it, between where it hangs and the hand.
+class GunHold {
+public:
+    /// The grip takes hold from `Grab` and lets go under `Release`, and only once it has stayed
+    /// open for `Grace` (a hand that slips, or a controller lost for a moment, keeps the gun).
+    static constexpr float Grab = 0.6f;
+    static constexpr float Release = 0.3f;
+    static constexpr double Grace = 0.25;
+    /// How long the gun takes from where it hangs to the hand, and back.
+    static constexpr double BlendIn = 0.12;
+    static constexpr double BlendOut = 0.25;
+    /// A swap the game has not made by then is given up.
+    static constexpr double SwapWait = 2.5;
+    static constexpr double Press = 0.12;
+
+    using Weapon = BodyPlaces::Weapon;
+
+    struct Result {
+        /// The gun is in the hand: it fires.
+        bool held{};
+        /// 0 where it hangs, 1 in the hand.
+        float blend{};
+        /// Where the equipped weapon hangs.
+        Weapon hangs{Weapon::Rifle};
+        /// The game's swap is to be pressed now.
+        bool triangle{};
+        /// The gun hand holds nothing and is not at a weapon: its squeeze may interact.
+        bool gun_free{true};
+        /// This update: the gun was taken, let go, or the hand came to a weapon it can take.
+        bool grabbed{};
+        bool let_go{};
+        bool place_entered{};
+    };
+
+    /// `hand`: the gun hand's controller, if seen; `body`: the body, if the head is.
+    Result Update(double now, float grip, const std::optional<Vec3>& hand,
+                  const std::optional<Body>& body, const Game& game) {
+        Result out;
+        const double dt = std::clamp(now - last, 0.0, 0.1);
+        last = now;
+        const bool squeezed = squeeze_was ? grip >= Release : grip >= Grab;
+        const bool pressed = squeezed && !squeeze_was;
+        squeeze_was = squeezed;
+
+        if (!game.in_match || game.life != life) {
+            // A new character (or none): the gun starts where it hangs.
+            const bool was_held = state == State::Held;
+            life = game.life;
+            state = State::Slung;
+            blend = 0.0f;
+            press_until = 0.0;
+            open_since = -1.0;
+            out.let_go = was_held;
+        }
+        const Weapon equipped = KindOf(game, game.weapon);
+        std::optional<Weapon> at;
+        if (hand && body) {
+            at = BodyPlaces::GrabAt(*hand, *body);
+        }
+
+        switch (state) {
+        case State::Slung:
+            if (pressed && at && game.in_match) {
+                if (*at == equipped) {
+                    state = State::Held;
+                    out.grabbed = true;
+                } else if (CanSwap(game)) {
+                    state = State::Swapping;
+                    target = *at;
+                    sends = 1;
+                    sent_from = game.weapon;
+                    sent_at = now;
+                    press_until = now + Press;
+                }
+            }
+            break;
+        case State::Swapping:
+            if (equipped == target) {
+                state = squeezed ? State::Held : State::Slung;
+                out.grabbed = squeezed;
+            } else if (game.weapon >= 0 && game.weapon != sent_from && sends < game.weapons - 1) {
+                // The game moved on to a third weapon: once more.
+                ++sends;
+                sent_from = game.weapon;
+                sent_at = now;
+                press_until = now + Press;
+            } else if (now - sent_at > SwapWait) {
+                state = State::Slung;
+            }
+            break;
+        case State::Held:
+            if (squeezed) {
+                open_since = -1.0;
+            } else if (open_since < 0.0) {
+                open_since = now;
+            } else if (now - open_since >= Grace) {
+                state = State::Slung;
+                open_since = -1.0;
+                out.let_go = true;
+            }
+            break;
+        }
+
+        const float step = static_cast<float>(dt / (state == State::Held ? BlendIn : BlendOut));
+        blend = state == State::Held ? std::min(1.0f, blend + step) : std::max(0.0f, blend - step);
+        const bool slung = state == State::Slung;
+        out.place_entered = slung && at.has_value() && at != was_at;
+        was_at = slung ? at : std::nullopt;
+        out.held = state == State::Held;
+        out.blend = blend;
+        out.hangs = equipped;
+        out.triangle = now < press_until;
+        out.gun_free = slung && !at.has_value();
+        return out;
+    }
+
+    bool Swapping() const {
+        return state == State::Swapping;
+    }
+
+private:
+    enum class State { Slung, Held, Swapping };
+
+    static Weapon KindOf(const Game& game, int index) {
+        return index >= 0 && index == game.pistol ? Weapon::Pistol : Weapon::Rifle;
+    }
+    /// The game swaps only between known weapons, and Triangle while equipment is showing its arc
+    /// or ghost would cancel that instead.
+    static bool CanSwap(const Game& game) {
+        return game.weapons >= 2 && game.pistol >= 0 && game.weapon >= 0 && !game.previewing;
+    }
+
+    State state{State::Slung};
+    unsigned life{};
+    bool squeeze_was{};
+    float blend{};
+    double last{};
+    double open_since{-1.0};
+    double press_until{};
+    Weapon target{Weapon::Rifle};
+    int sends{};
+    int sent_from{-1};
+    double sent_at{};
+    std::optional<Weapon> was_at;
 };
 
 } // namespace FullVr

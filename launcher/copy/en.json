@@ -156,8 +156,8 @@
       "fixed": "Full VR controls",
       "fixedNote": "Full VR controls are on (Mods screen), so the button map does not apply. Gun in the right hand. Equipment: squeeze the left grip at the left of your chest for the first slot, at the right for the second; let go to throw or place, let go back in the same place to cancel. A placed C4 is set off with the left trigger while you hold it there. After death or in Eagle Eye the right stick switches cameras, down leaves, and A shows the next objective.",
       "fixedRows": [
-        ["Right trigger", "R2", "Fire. Only while the gun is held (phase 2)."],
-        ["Right grip", "Nothing", "Holds the gun; released, the gun goes to the chest (phase 2)."],
+        ["Right trigger", "R2", "Fire, only with the gun in your hand."],
+        ["Right grip", "Nothing", "Hold it to keep the gun in your hand; let go and the rifle hangs on your chest, the pistol in its holster. Squeeze at the chest for the rifle, at the hip for the pistol."],
         ["Left grip", "Nothing by itself", "Grabs: front grip, magazines, charging handle, equipment, detonator, things to interact with."],
         ["Left trigger", "L1", "With the left hand on the front grip of a rifle with an underbarrel weapon, fires it. Also the detonator's trigger. Otherwise nothing."],
         ["B", "Square", "Magazine release."],

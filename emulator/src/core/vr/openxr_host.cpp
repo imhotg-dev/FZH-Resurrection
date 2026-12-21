@@ -459,7 +459,18 @@ struct OpenXrHost::Impl {
     // the magazine, and is the magazine release meanwhile.
     bool full_mode{Libraries::Move::FullModeWanted()};
     FullVr::Mapper full_vr;
-    FullVr::BodyPlaces body_places;
+    // The scheme applied last update (it does in a match and in the death cam only).
+    bool scheme_was{};
+    // The chest's heading, the gun hand's hold on the gun, and what that gave this update.
+    FullVr::Facing facing;
+    FullVr::GunHold gun_hold;
+    FullVr::GunHold::Result gun{};
+    // The gun is where GunHold puts it (in a match): this is where it hangs, as the game is told.
+    std::optional<Pose> gun_slung;
+    // The gun hand's grip pose from its game pose (both of the right controller), last seen.
+    std::optional<Pose> grip_from_pad;
+    std::optional<float> chest_yaw;
+    unsigned reload_life{};
     std::optional<ManualReload> manual_reload;
     Libraries::Pad::OrbisPadButtonDataOffset reload_button{
         Libraries::Pad::OrbisPadButtonDataOffset::Square};
@@ -1377,7 +1388,22 @@ struct OpenXrHost::Impl {
         // Which input is which of the gamepad's buttons, and its directional buttons, which
         // the headset's controllers have none of (see Input::HeadsetBindings). In the full VR mode
         // the scheme is fixed instead (see FullVr).
-        const bool mode_controls = full_mode && gamepad_layout;
+        // Outside a match and the death cam (menus, lobby, loadout) the classic bindings play.
+        const FullVr::Game game = full_mode ? Libraries::Move::ModeGame() : FullVr::Game{};
+        const bool mode_controls = full_mode && gamepad_layout && FullVr::SchemeApplies(game);
+        if (mode_controls != scheme_was) {
+            scheme_was = mode_controls;
+            full_vr.Reset();
+            if (full_mode && gamepad_layout) {
+                LOG_INFO(Core_Vr, "VR mode: {}", mode_controls
+                                                     ? "in a match: the mode's fixed controls"
+                                                     : "out of a match: the classic bindings");
+            }
+        }
+        if (!mode_controls) {
+            gun = {};
+            gun_slung.reset();
+        }
         Input::HeadsetBindings::Result bound;
         FullVr::Output mode_out;
         if (mode_controls) {
@@ -1401,27 +1427,67 @@ struct OpenXrHost::Impl {
             in.stick_y = finger.y;
             const int other = 1 - pad_hand;
             FullVr::Hands hands;
-            std::optional<XrVector3f> head;
+            // The body the places hang from: the base of the neck under the eyes, facing the way
+            // the chest is taken to (FullVr::Facing), the same seated or standing.
+            std::optional<FullVr::Body> body;
             {
                 XrSpaceLocation seen{XR_TYPE_SPACE_LOCATION};
+                static constexpr XrSpaceLocationFlags Valid =
+                    XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
                 if (XR_SUCCEEDED(xrLocateSpace(view_space, local_space, time, &seen)) &&
-                    (seen.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
-                    head = seen.pose.position;
+                    (seen.locationFlags & Valid) == Valid) {
+                    const XrQuaternionf& o = seen.pose.orientation;
+                    const Quat turn = Normalize(Quat{o.x, o.y, o.z, o.w});
+                    const float chest = facing.Update(seconds, turn);
+                    chest_yaw = chest;
+                    body = FullVr::BodyPlaces::From(
+                        {seen.pose.position.x, seen.pose.position.y, seen.pose.position.z}, turn,
+                        chest, right_gun);
+                    Libraries::Move::SetBodyTurn(chest - FullVr::HeadYaw(turn), right_gun);
                 }
             }
-            if (const auto hand = LocateGrip(other, time); hand && head) {
-                // The body faces the room's forward, as the chest magazines do (played seated).
-                hands.other_slot = body_places.SlotAt({hand->x, hand->y, hand->z},
-                                                      {head->x, head->y, head->z},
-                                                      {0.0f, 0.0f, -1.0f}, right_gun);
+            const auto at = [](const std::optional<XrVector3f>& p) -> std::optional<Vec3> {
+                return p ? std::optional<Vec3>{Vec3{p->x, p->y, p->z}} : std::nullopt;
+            };
+            if (const auto hand = LocateGrip(other, time); hand && body) {
+                hands.other_slot = FullVr::BodyPlaces::SlotAt({hand->x, hand->y, hand->z}, *body);
             }
-            hands.other_on_gun = (other == 0 && Libraries::Move::LeftHandOnFrontGrip()) ||
-                                 OtherHandByGun(time);
+            // The gun hand's grip holds the gun (GunHold): only then does it fire, reload, or
+            // have the free hand on it.
+            const bool was_held = gun.held;
+            gun = gun_hold.Update(seconds, in.gun_grip, at(LocateGrip(pad_hand, time)), body, game);
+            if (game.in_match && body) {
+                // Told the way a hand holding it there would tell it (the gun in the hand goes
+                // through SHADPS4_XR_PAD_OFFSET too, so that the game's grip lands in the hand).
+                const Pose hung = FullVr::BodyPlaces::Slung(gun.hangs, *body);
+                const Vec3 shift = Rotate(hung.orientation, {pad_offset.x, pad_offset.y, pad_offset.z});
+                gun_slung = Pose{FullVr::Plus(hung.position, shift), hung.orientation};
+            } else if (!game.in_match) {
+                gun_slung.reset();
+            }
+            hands.gun_held = gun.held;
+            hands.gun_free = gun.gun_free;
+            hands.other_on_gun = gun.held && ((other == 0 && Libraries::Move::LeftHandOnFrontGrip()) ||
+                                              OtherHandByGun(time));
             hands.other_busy = manual_reload &&
                                (manual_reload->GetStage() != ManualReload::Stage::Loaded ||
                                 manual_reload->HoldingPulled());
-            const FullVr::Game game = Libraries::Move::ModeGame();
             mode_out = full_vr.Update(seconds, in, game, hands);
+            if (gun.triangle) {
+                mode_out.buttons |= FullVr::Triangle;
+            }
+            if (gun.grabbed) {
+                Pulse(pad_hand, 0.6f, 30'000'000);
+            } else if (gun.place_entered) {
+                Pulse(pad_hand, 0.3f, 20'000'000);
+            }
+            static bool triangle_was = false;
+            if (gun.held != was_held || (gun.triangle && !triangle_was)) {
+                LOG_INFO(Core_Vr, "VR mode: the gun is {} (weapon {}, the pistol is {}){}",
+                         gun.held ? "in the hand" : "slung", game.weapon, game.pistol,
+                         gun.triangle ? "; swap pressed for the other weapon" : "");
+            }
+            triangle_was = gun.triangle;
             if (mode_out.other_grip_owned) {
                 // The squeeze is the mode's: the reload and the free arm do not see it.
                 (other == 0 ? left_grip : right_grip) = 0.0f;
@@ -1457,8 +1523,8 @@ struct OpenXrHost::Impl {
             if (!right_gun && !hand_logged) {
                 hand_logged = true;
                 LOG_INFO(Core_Vr, "VR mode: the gun is in the left hand; the free arm, the front "
-                                  "grip, the throw from the hand and the chest magazines are made "
-                                  "for a right gun hand and stay so");
+                                  "grip, the throw from the hand and the left arm's place while the "
+                                  "gun hangs are made for a right gun hand and stay so");
             }
         } else {
             Input::HeadsetBindings::State inputs;
@@ -1499,10 +1565,21 @@ struct OpenXrHost::Impl {
         }
         const auto given = [&](Out out) { return bound.out[static_cast<size_t>(out)]; };
         if (arm_hook) {
-            // The left grip button holds the free arm's hand on the front grip.
-            Libraries::Move::SetLeftGripHeld(left_grip >= 0.5f);
+            // The left grip button holds the free arm's hand on the front grip (of a gun in hand).
+            Libraries::Move::SetLeftGripHeld(left_grip >= 0.5f && (!mode_controls || gun.held));
         }
-        if (manual_reload) {
+        if (manual_reload && mode_controls && game.life != reload_life) {
+            // A new character has a loaded gun and nothing in its hands.
+            reload_life = game.life;
+            manual_reload->Reset();
+        }
+        if (manual_reload && mode_controls && !gun.held) {
+            // Reloading needs the gun in the hand: meanwhile the reload waits where it is, and
+            // B (the magazine release) does nothing.
+            buttons &= ~reload_button;
+            rack_glow.Set(std::nullopt);
+            count_tag.Set(std::nullopt);
+        } else if (manual_reload && mode_controls) {
             // The reload button the player presses does nothing: the hands reload (see
             // ManualReload), and the button is pressed for them when the magazine goes in.
             // It is the magazine release instead (17 Dec: on rifles whose magazine is by the
@@ -1905,16 +1982,38 @@ struct OpenXrHost::Impl {
             }
             // And the gun hand's own controller, to place the left hand from.
             XrSpaceLocation right{XR_TYPE_SPACE_LOCATION};
-            if (grip_spaces[1] != XR_NULL_HANDLE &&
+            const bool right_seen =
+                grip_spaces[1] != XR_NULL_HANDLE &&
                 XR_SUCCEEDED(xrLocateSpace(grip_spaces[1], local_space, time, &right)) &&
                 (right.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
-                (right.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
-                DeviceState main;
+                (right.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
+            DeviceState main;
+            if (right_seen) {
                 main.pose.position = {right.pose.position.x, right.pose.position.y,
                                       right.pose.position.z};
                 const XrQuaternionf& r = right.pose.orientation;
                 main.pose.orientation = Normalize(Quat{r.x, r.y, r.z, r.w});
                 main.tracked = true;
+            }
+            const std::optional<Pose> pad =
+                gun_slung && pad_hand == 1 ? LocatePad(time) : std::nullopt;
+            if (gun_slung && pad_hand == 1 && (pad || !gun.held)) {
+                // The gun is not (all the way) in the hand: the game's right hand is on it where
+                // it hangs, and the left hand is placed from there. The hand that holds it is
+                // where the controller's grip would be on the gun.
+                if (pad && right_seen) {
+                    const Quat back = FullVr::Inverse(pad->orientation);
+                    grip_from_pad = Pose{
+                        Rotate(back, FullVr::Minus(main.pose.position, pad->position)),
+                        Normalize(FullVr::Product(back, main.pose.orientation))};
+                }
+                const Pose told = GunToGame(pad);
+                const Pose offset = grip_from_pad.value_or(Pose{});
+                main.pose = {FullVr::Plus(told.position, Rotate(told.orientation, offset.position)),
+                             Normalize(FullVr::Product(told.orientation, offset.orientation))};
+                main.tracked = true;
+            }
+            if (main.tracked) {
                 Runtime::Instance().UpdateMainHand(main);
             }
         }
@@ -1967,9 +2066,30 @@ struct OpenXrHost::Impl {
                          chosen == MoveDirection::Follow::Head ? "head" : "weapon");
                 return chosen;
             }();
-            if (wanted != reference && controller_tracked) {
-                const XrQuaternionf& h = head_pose.orientation;
-                const XrQuaternionf& w = controller_pose.orientation;
+            const XrQuaternionf& h = head_pose.orientation;
+            const XrQuaternionf& w = controller_pose.orientation;
+            if (gun_slung && reference == MoveDirection::Follow::Weapon) {
+                // The title walks where the gun it is told of points, and a gun not (all the
+                // way) in the hand points where it hangs: walk where the chest faces instead (or
+                // the head, or the gun in the hand, as chosen).
+                const std::optional<Pose> pad =
+                    controller_tracked
+                        ? std::optional<Pose>{Pose{{}, Quat{w.x, w.y, w.z, w.w}}}
+                        : std::nullopt;
+                const auto from = MoveDirection::WeaponHeading(GunToGame(pad).orientation);
+                std::optional<float> to = chest_yaw;
+                if (wanted == MoveDirection::Follow::Head) {
+                    to = MoveDirection::HeadHeading(Quat{h.x, h.y, h.z, h.w});
+                } else if (gun.held && pad) {
+                    to = MoveDirection::WeaponHeading(pad->orientation);
+                }
+                if (from && to) {
+                    constexpr float Pi = 3.14159265f;
+                    float left = *to - *from;
+                    left -= 2.0f * Pi * std::round(left / (2.0f * Pi));
+                    walk = MoveDirection::Turn(walk, left);
+                }
+            } else if (wanted != reference && controller_tracked) {
                 if (const auto left = MoveDirection::Correction(
                         wanted, reference, Quat{h.x, h.y, h.z, h.w}, Quat{w.x, w.y, w.z, w.w})) {
                     walk = MoveDirection::Turn(walk, *left);
@@ -2084,23 +2204,12 @@ struct OpenXrHost::Impl {
             (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0 &&
             (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
         if (located) {
-            // SHADPS4_XR_PAD_ROTATION turns the gamepad in the controller's own directions.
-            // SHADPS4_XR_PAD_OFFSET, where the gamepad is taken to be from the point the
-            // controller is located at, is counted in the turned ones: a tilt pivots about
-            // the hand.
-            const XrQuaternionf& raw = location.pose.orientation;
-            const Quat held = Normalize(Multiply(Quat{raw.x, raw.y, raw.z, raw.w}, pad_rotation));
-            location.pose.orientation = {held.x, held.y, held.z, held.w};
-            const XrVector3f shift = Rotate(location.pose.orientation, pad_offset);
-            location.pose.position.x += shift.x;
-            location.pose.position.y += shift.y;
-            location.pose.position.z += shift.z;
+            const Pose pad = ToGamePad(location.pose);
+            location.pose.orientation = {pad.orientation.x, pad.orientation.y, pad.orientation.z,
+                                         pad.orientation.w};
+            location.pose.position = {pad.position.x, pad.position.y, pad.position.z};
             DeviceState state;
-            state.pose.position = {location.pose.position.x, location.pose.position.y,
-                                   location.pose.position.z};
-            state.pose.orientation =
-                Normalize({location.pose.orientation.x, location.pose.orientation.y,
-                           location.pose.orientation.z, location.pose.orientation.w});
+            state.pose = pad;
             if ((velocity.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT) != 0) {
                 state.linear_velocity = {velocity.linearVelocity.x, velocity.linearVelocity.y,
                                          velocity.linearVelocity.z};
@@ -2109,10 +2218,22 @@ struct OpenXrHost::Impl {
                 state.angular_velocity = {velocity.angularVelocity.x, velocity.angularVelocity.y,
                                           velocity.angularVelocity.z};
             }
+            if (gun_slung && gun.blend < 1.0f) {
+                // Where the gun hangs, or on its way between there and the hand (GunHold).
+                state.pose = GunToGame(pad);
+                state.linear_velocity = {};
+                state.angular_velocity = {};
+            }
             state.tracked = true;
             Runtime::Instance().UpdatePad(state);
             controller_pose = location.pose;
             ++controller_samples;
+        } else if (gun_slung && !gun.held) {
+            // Not seen: the gun stays where it hangs.
+            DeviceState state;
+            state.pose = GunToGame(std::nullopt);
+            state.tracked = true;
+            Runtime::Instance().UpdatePad(state);
         } else if (controller_tracked) {
             // Out of the headset's sight: it is where a gamepad would be assumed to be.
             Runtime::Instance().ReleasePad();
@@ -2822,6 +2943,41 @@ struct OpenXrHost::Impl {
             std::clamp((tx * barrel.x + ty * barrel.y + tz * barrel.z) / bb, 0.0f, 1.0f);
         const float dx = tx - t * barrel.x, dy = ty - t * barrel.y, dz = tz - t * barrel.z;
         return dx * dx + dy * dy + dz * dz < 0.12f * 0.12f;
+    }
+
+    /// The gun hand's controller as the game is told it: SHADPS4_XR_PAD_ROTATION turns the gamepad
+    /// in the controller's own directions; SHADPS4_XR_PAD_OFFSET, where the gamepad is taken to be
+    /// from the point the controller is located at, is counted in the turned ones (a tilt pivots
+    /// about the hand).
+    Pose ToGamePad(const XrPosef& aim) const {
+        const XrQuaternionf& raw = aim.orientation;
+        const Quat held = Normalize(Multiply(Quat{raw.x, raw.y, raw.z, raw.w}, pad_rotation));
+        const XrVector3f shift = Rotate(XrQuaternionf{held.x, held.y, held.z, held.w}, pad_offset);
+        return {{aim.position.x + shift.x, aim.position.y + shift.y, aim.position.z + shift.z},
+                held};
+    }
+
+    std::optional<Pose> LocatePad(XrTime time) {
+        XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+        static constexpr XrSpaceLocationFlags Valid =
+            XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+        if (controller_space == XR_NULL_HANDLE ||
+            XR_FAILED(xrLocateSpace(controller_space, local_space, time, &location)) ||
+            (location.locationFlags & Valid) != Valid) {
+            return std::nullopt;
+        }
+        return ToGamePad(location.pose);
+    }
+
+    /// Where the game is told the gun is: where it hangs, the hand, or on its way between them.
+    Pose GunToGame(const std::optional<Pose>& in_hand) const {
+        if (!gun_slung || (in_hand && gun.blend >= 1.0f)) {
+            return in_hand.value_or(Pose{});
+        }
+        if (!in_hand || gun.blend <= 0.0f) {
+            return *gun_slung;
+        }
+        return FullVr::Between(*gun_slung, *in_hand, gun.blend);
     }
 
     std::optional<XrVector3f> LocateGrip(int hand, XrTime time) {

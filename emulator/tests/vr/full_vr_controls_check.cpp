@@ -3,11 +3,14 @@
 
 // Checks of Core::Vr::FullVr, run by vr_checks.
 
+#include <cmath>
 #include <cstdio>
 
 #include "core/vr/full_vr_controls.h"
 
 using namespace Core::Vr::FullVr;
+using Core::Vr::Pose;
+using Core::Vr::Quat;
 using Core::Vr::Vec3;
 
 namespace {
@@ -303,23 +306,284 @@ void NothingOutsideAMatch() {
     CHECK(!Has(out, L1) && !Has(out, L2) && !out.other_grip_owned);
 }
 
+bool Near(float a, float b, float within = 1e-3f) {
+    return std::abs(a - b) <= within;
+}
+
+bool Near(const Vec3& a, const Vec3& b, float within = 1e-3f) {
+    return Distance(a, b) <= within;
+}
+
+// Standing, eyes at 1.70 m, looking ahead (-Z).
+const Vec3 Eyes{0.0f, 1.70f, 0.0f};
+
+Body Upright(bool gun_right, float facing = 0.0f) {
+    return BodyPlaces::From(Eyes, {}, facing, gun_right);
+}
+
 void PlacesAreMirrored() {
-    const BodyPlaces places;
-    const Vec3 head{0.0f, 1.6f, 0.0f};
-    const Vec3 facing{0.0f, 0.0f, -1.0f};
-    const Vec3 left_chest{-0.21f, 1.27f, -0.05f};
-    const Vec3 right_chest{0.21f, 1.27f, -0.05f};
-    CHECK(places.SlotAt(left_chest, head, facing, true) == 0);
-    CHECK(places.SlotAt(right_chest, head, facing, true) == 1);
-    CHECK(places.SlotAt(left_chest, head, facing, false) == 1);
-    CHECK(places.SlotAt(right_chest, head, facing, false) == 0);
-    // The chest magazines in the middle (36 cm below, 8 cm apart) are in neither.
-    for (const float x : {-0.10f, -0.08f, 0.0f, 0.08f, 0.10f}) {
-        CHECK(places.SlotAt({x, 1.24f, -0.07f}, head, facing, true) == -1);
+    const Body right = Upright(true);
+    const Body left = Upright(false);
+    // The neck's base, from the operator's eyes.
+    CHECK(Near(right.neck, {0.0f, 1.521f, 0.111f}));
+    const Vec3 left_chest{-0.15f, 1.40f, -0.02f};
+    const Vec3 right_chest{0.15f, 1.40f, -0.02f};
+    CHECK(BodyPlaces::SlotAt(left_chest, right) == 0);
+    CHECK(BodyPlaces::SlotAt(right_chest, right) == 1);
+    CHECK(BodyPlaces::SlotAt(left_chest, left) == 1);
+    CHECK(BodyPlaces::SlotAt(right_chest, left) == 0);
+    // The middle of the chest is neither.
+    CHECK(BodyPlaces::SlotAt({0.0f, 1.40f, -0.02f}, right) == -1);
+    // They turn with the body: facing +X (a quarter turn to the right), slot 0 is to the north.
+    const Body east = Upright(true, -1.5707963f);
+    CHECK(Near(east.forward, {1.0f, 0.0f, 0.0f}));
+    CHECK(BodyPlaces::SlotAt(east.At(BodyPlaces::Slots[0]), east) == 0);
+    CHECK(east.At(BodyPlaces::Slots[0]).z - east.neck.z < -0.1f);
+    // The pistol at the gun hand's hip, the magazines at the other.
+    CHECK(right.At(BodyPlaces::Holster).x > 0.2f && left.At(BodyPlaces::Holster).x < -0.2f);
+    CHECK(right.At(BodyPlaces::Magazines).x < -0.2f && left.At(BodyPlaces::Magazines).x > 0.2f);
+}
+
+// The owner's rule: equipment slots never overlap the slung rifle, with either gun hand. Measured
+// in the room on each mirrored body, from each slot's ball to the rifle's rod and its magazine.
+void SlotsClearTheSlungRifle() {
+    for (const bool gun_right : {true, false}) {
+        const Body body = Upright(gun_right, 0.3f);
+        const Vec3 stock = body.At(BodyPlaces::RifleAt(BodyPlaces::RifleStock));
+        const Vec3 muzzle = body.At(BodyPlaces::RifleAt(BodyPlaces::RifleMuzzle));
+        const Vec3 well = body.At(BodyPlaces::RifleAt(BodyPlaces::RifleWell));
+        const Vec3 magazine = body.At(BodyPlaces::RifleMagazineEnd());
+        for (int slot = 0; slot < 2; ++slot) {
+            const Vec3 at = body.At(BodyPlaces::Slots[slot]);
+            const float rod = SegmentDistance(at, stock, muzzle) - BodyPlaces::RifleRadius;
+            const float mag = SegmentDistance(at, well, magazine) - BodyPlaces::RifleMagazineRadius;
+            const float gap = std::min(rod, mag) - BodyPlaces::SlotRadius;
+            CHECK(gap > 0.02f);
+            CHECK(Near(gap, BodyPlaces::RifleClearance(BodyPlaces::Slots[slot],
+                                                       BodyPlaces::SlotRadius)));
+        }
+        // The numbers anteprime-visore/operatore-posizioni.py prints: 17.1 and 4.7 cm.
+        CHECK(Near(BodyPlaces::RifleClearance(BodyPlaces::Slots[0], BodyPlaces::SlotRadius), 0.171f,
+                   0.002f));
+        CHECK(Near(BodyPlaces::RifleClearance(BodyPlaces::Slots[1], BodyPlaces::SlotRadius), 0.047f,
+                   0.002f));
+        // The two grabs of the gun hand, the slots and the magazines are apart.
+        CHECK(Distance(BodyPlaces::RifleAt(0.0f), BodyPlaces::Holster) > 0.25f);
+        CHECK(Distance(BodyPlaces::Slots[0], BodyPlaces::Slots[1]) >
+              2.0f * BodyPlaces::SlotRadius);
+        CHECK(Distance(BodyPlaces::Magazines, BodyPlaces::Holster) > 0.4f);
     }
-    // They turn with the body.
-    const Vec3 east{1.0f, 0.0f, 0.0f};
-    CHECK(places.SlotAt({0.05f, 1.27f, -0.21f}, head, east, true) == 0);
+}
+
+void SlungPoses() {
+    // A turn made from three axes gives them back.
+    const Vec3 x{0.0f, 0.0f, -1.0f}, y{0.0f, 1.0f, 0.0f}, z{1.0f, 0.0f, 0.0f};
+    const Quat q = FromAxes(x, y, z);
+    CHECK(Near(Rotate(q, {1.0f, 0.0f, 0.0f}), x) && Near(Rotate(q, {0.0f, 1.0f, 0.0f}), y) &&
+          Near(Rotate(q, {0.0f, 0.0f, 1.0f}), z));
+    for (const bool gun_right : {true, false}) {
+        const Body body = Upright(gun_right);
+        const float free_side = gun_right ? -1.0f : 1.0f;
+        const Pose rifle = BodyPlaces::Slung(BodyPlaces::Weapon::Rifle, body);
+        const Vec3 muzzle = Rotate(rifle.orientation, {0.0f, 0.0f, -1.0f});
+        CHECK(Near(rifle.position, body.At(BodyPlaces::RifleAt(0.0f))));
+        CHECK(muzzle.y < -0.4f && muzzle.x * free_side > 0.8f);
+        CHECK(Rotate(rifle.orientation, {0.0f, 1.0f, 0.0f}).y > 0.8f);
+        const Pose pistol = BodyPlaces::Slung(BodyPlaces::Weapon::Pistol, body);
+        CHECK(Near(pistol.position, body.At(BodyPlaces::Holster)));
+        CHECK(Rotate(pistol.orientation, {0.0f, 0.0f, -1.0f}).y < -0.95f);
+        CHECK(Rotate(pistol.orientation, {0.0f, 1.0f, 0.0f}).z < -0.95f);
+        // The rifle hangs in front of the belly, its grip on the gun hand's side.
+        CHECK(rifle.position.x * free_side < -0.05f && rifle.position.z < 0.0f);
+    }
+    // Looking down at the hip moves the eyes, not the neck the places hang from.
+    const Quat down{-0.5f, 0.0f, 0.0f, 0.8660254f};
+    const Vec3 eyes_down = Plus(Upright(true).neck, Rotate(down, Times(BodyPlaces::EyesToNeck, -1.0f)));
+    CHECK(Near(BodyPlaces::From(eyes_down, down, 0.0f, true).neck, Upright(true).neck));
+}
+
+void FacingFollowsTheHead() {
+    const auto yawed = [](float yaw) {
+        return Quat{0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
+    };
+    Facing facing;
+    CHECK(Near(facing.Update(0.0, {}), 0.0f));
+    CHECK(Near(HeadYaw(yawed(1.0f)), 1.0f));
+    // A glance aside does not turn the body at once...
+    CHECK(Near(facing.Update(0.01, yawed(0.5f)), 0.0f, 0.01f));
+    // ...a turn further than the lag drags it along...
+    CHECK(Near(facing.Update(0.02, yawed(1.5f)), 1.5f - Facing::Lag, 0.02f));
+    // ...and it settles on the head's way while the head stays level.
+    double t = 0.02;
+    for (int i = 0; i < 1200; ++i) {
+        t += 1.0 / 60.0;
+        facing.Update(t, yawed(1.5f));
+    }
+    CHECK(Near(facing.Update(t + 0.01, yawed(1.5f)), 1.5f, 0.01f));
+    // Looking far down at the body, a little aside, does not turn it.
+    const Quat look_down = Product(yawed(1.2f), Quat{-0.6427876f, 0.0f, 0.0f, 0.7660444f});
+    CHECK(Near(HeadYaw(look_down), 1.2f));
+    for (int i = 0; i < 300; ++i) {
+        t += 1.0 / 60.0;
+        facing.Update(t, look_down);
+    }
+    CHECK(Near(facing.Update(t + 0.01, look_down), 1.5f, 0.02f));
+}
+
+Game Armed(int weapon) {
+    Game game = Alive();
+    game.weapons = 2;
+    game.weapon = weapon;
+    game.pistol = 1;
+    return game;
+}
+
+void GunStartsSlungAndIsTakenAtItsPlace() {
+    for (const bool gun_right : {true, false}) {
+        GunHold hold;
+        const Body body = Upright(gun_right);
+        const Vec3 rifle_grip = body.At(BodyPlaces::RifleAt(0.0f));
+        const Vec3 away = body.At({0.5f, 0.0f, 0.4f});
+        Game game = Armed(0);
+        auto r = hold.Update(0.0, 0.0f, away, body, game);
+        CHECK(!r.held && r.blend == 0.0f && r.gun_free && r.hangs == GunHold::Weapon::Rifle);
+        // A squeeze away from it holds nothing (and leaves the hand free to interact).
+        r = hold.Update(0.1, 1.0f, away, body, game);
+        CHECK(!r.held && r.gun_free);
+        hold.Update(0.2, 0.0f, away, body, game);
+        // At the rifle's grip, before the squeeze: a tick, and no interacting there.
+        r = hold.Update(0.3, 0.0f, rifle_grip, body, game);
+        CHECK(r.place_entered && !r.gun_free && !r.held);
+        // 12 cm off the grip still takes it.
+        r = hold.Update(0.4, 1.0f, Plus(rifle_grip, {0.0f, 0.12f, 0.0f}), body, game);
+        CHECK(r.held && r.grabbed && !r.gun_free && !r.triangle);
+        r = hold.Update(0.6, 1.0f, away, body, game);
+        CHECK(r.held && r.blend == 1.0f);
+        // The grip eases off to half, or slips for a moment with the hand out of sight: held.
+        r = hold.Update(0.65, 0.45f, away, body, game);
+        CHECK(r.held);
+        r = hold.Update(0.7, 0.0f, std::nullopt, body, game);
+        CHECK(r.held);
+        r = hold.Update(0.8, 1.0f, away, body, game);
+        CHECK(r.held && r.blend == 1.0f);
+        // Let go for good: back where it hangs, over a quarter of a second.
+        hold.Update(1.0, 0.1f, away, body, game);
+        r = hold.Update(1.3, 0.1f, away, body, game);
+        CHECK(!r.held && r.let_go && r.blend > 0.0f);
+        r = hold.Update(1.4, 0.1f, away, body, game);
+        r = hold.Update(1.5, 0.1f, away, body, game);
+        r = hold.Update(1.6, 0.1f, away, body, game);
+        CHECK(r.blend == 0.0f);
+        // A squeeze already held when the hand comes to the gun is not a grab.
+        hold.Update(2.0, 1.0f, away, body, game);
+        CHECK(!hold.Update(2.1, 1.0f, rifle_grip, body, game).held);
+        hold.Update(2.2, 0.0f, rifle_grip, body, game);
+        CHECK(hold.Update(2.3, 1.0f, rifle_grip, body, game).held);
+        // A new character: slung again.
+        game.life = 1;
+        r = hold.Update(2.4, 1.0f, rifle_grip, body, game);
+        CHECK(!r.held && r.blend == 0.0f);
+        // Outside a match nothing is taken.
+        hold.Update(2.5, 0.0f, rifle_grip, body, Game{});
+        CHECK(!hold.Update(2.6, 1.0f, rifle_grip, body, Game{}).held);
+    }
+}
+
+void WeaponsAreSwappedAtTheirPlaces() {
+    for (const bool gun_right : {true, false}) {
+        GunHold hold;
+        const Body body = Upright(gun_right);
+        const Vec3 holster = body.At(BodyPlaces::Holster);
+        const Vec3 rifle_grip = body.At(BodyPlaces::RifleAt(0.0f));
+        Game game = Armed(0);
+        hold.Update(0.0, 0.0f, holster, body, game);
+        // The rifle is equipped: a squeeze at the holster asks the game for the next weapon once.
+        auto r = hold.Update(0.1, 1.0f, holster, body, game);
+        CHECK(r.triangle && !r.held && hold.Swapping());
+        r = hold.Update(0.2, 1.0f, holster, body, game);
+        CHECK(!r.held);
+        int presses = 0;
+        double t = 0.2;
+        bool was = r.triangle;
+        // A guest waits for the server: no second press meanwhile.
+        for (int i = 0; i < 60; ++i) {
+            t += 1.0 / 60.0;
+            r = hold.Update(t, 1.0f, holster, body, game);
+            presses += r.triangle && !was ? 1 : 0;
+            was = r.triangle;
+        }
+        CHECK(presses == 0 && !r.held);
+        game.weapon = 1;
+        r = hold.Update(t + 0.02, 1.0f, holster, body, game);
+        CHECK(r.held && r.grabbed && r.hangs == GunHold::Weapon::Pistol && !hold.Swapping());
+        // Let go, the pistol hangs at the holster; the rifle is taken at the chest the same way.
+        for (int i = 1; i <= 30; ++i) {
+            r = hold.Update(t + 0.02 + i * 0.02, 0.0f, holster, body, game);
+        }
+        CHECK(!r.held);
+        t += 1.0;
+        hold.Update(t, 0.0f, rifle_grip, body, game);
+        r = hold.Update(t + 0.02, 1.0f, rifle_grip, body, game);
+        CHECK(r.triangle && !r.held);
+        // Let go before the game swaps: the swap still goes through, the gun stays slung.
+        r = hold.Update(t + 0.1, 0.0f, rifle_grip, body, game);
+        game.weapon = 0;
+        r = hold.Update(t + 0.2, 0.0f, rifle_grip, body, game);
+        CHECK(!r.held && !hold.Swapping() && r.hangs == GunHold::Weapon::Rifle);
+        // A swap the game never makes is given up, and only one press was made.
+        t += 1.0;
+        hold.Update(t, 0.0f, holster, body, game);
+        r = hold.Update(t + 0.02, 1.0f, holster, body, game);
+        CHECK(r.triangle);
+        r = hold.Update(t + 0.02 + GunHold::SwapWait + 0.1, 1.0f, holster, body, game);
+        CHECK(!r.held && !r.triangle && !hold.Swapping());
+        // Never while equipment shows its arc or ghost (Triangle would cancel it).
+        hold.Update(t + 3.0, 0.0f, holster, body, game);
+        game.previewing = true;
+        r = hold.Update(t + 3.1, 1.0f, holster, body, game);
+        CHECK(!r.triangle && !hold.Swapping());
+        // Nor without a known pistol.
+        game.previewing = false;
+        game.pistol = -1;
+        hold.Update(t + 3.2, 0.0f, holster, body, game);
+        CHECK(!hold.Update(t + 3.3, 1.0f, holster, body, game).triangle);
+    }
+}
+
+void TriggerOnlyWithTheGunHeld() {
+    Mapper m;
+    Controls in;
+    in.gun_trigger = 1.0f;
+    Hands hands;
+    hands.gun_held = false;
+    CHECK(m.Update(0.0, in, Alive(), hands).r2 == 0.0f);
+    hands.gun_held = true;
+    CHECK(m.Update(0.1, in, Alive(), hands).r2 == 1.0f);
+    // The gun hand at its gun does not interact with its squeeze.
+    Game game = Alive();
+    game.interact_focus = true;
+    hands.gun_free = false;
+    in.gun_grip = 1.0f;
+    CHECK(!Has(m.Update(0.2, in, game, hands), Cross));
+}
+
+void SchemeOnlyInAMatch() {
+    CHECK(!SchemeApplies(Game{}));
+    CHECK(SchemeApplies(Alive()));
+    Game dead;
+    dead.death_cam = true;
+    CHECK(SchemeApplies(dead));
+    // Reset forgets a held item: nothing stays pressed when the scheme comes back.
+    Mapper m;
+    Controls in;
+    Hands hands;
+    hands.other_slot = 0;
+    in.other_grip = 1.0f;
+    CHECK(Has(m.Update(0.0, in, Alive(), hands), L1));
+    m.Reset();
+    in.other_grip = 0.0f;
+    hands.other_slot = -1;
+    CHECK(!Has(m.Update(1.0, in, Alive(), hands), L1) && m.OtherHold() == Mapper::Hold::None);
 }
 
 void EnteringAPlaceTicks() {
@@ -357,6 +621,13 @@ int FullVrControlsChecks() {
     NothingOutsideAMatch();
     PlacesAreMirrored();
     EnteringAPlaceTicks();
+    SlotsClearTheSlungRifle();
+    SlungPoses();
+    FacingFollowsTheHead();
+    GunStartsSlungAndIsTakenAtItsPlace();
+    WeaponsAreSwappedAtTheirPlaces();
+    TriggerOnlyWithTheGunHeld();
+    SchemeOnlyInAMatch();
     if (failures != 0) {
         std::printf("full VR controls: %d checks failed\n", failures);
         return 1;

@@ -156,8 +156,8 @@
       "fixed": "Controlli VR completi",
       "fixedNote": "I controlli VR completi sono accesi (schermata Mod), quindi la mappa dei tasti non vale. Arma nella mano destra. Equipaggiamento: stringi il grip sinistro sul lato sinistro del petto per il primo slot, sul lato destro per il secondo; lascia per lanciare o piazzare, lascia di nuovo nello stesso punto per annullare. Il C4 piazzato si fa esplodere con il grilletto sinistro mentre lo tieni lì. Da morto o in Eagle Eye la levetta destra cambia telecamera, giù esce e A mostra il prossimo obiettivo.",
       "fixedRows": [
-        ["Grilletto destro", "R2", "Spara. Solo mentre impugni l'arma (fase 2)."],
-        ["Grip destro", "Niente", "Tiene l'arma; lasciato, l'arma va sul petto (fase 2)."],
+        ["Grilletto destro", "R2", "Spara, solo con l'arma in mano."],
+        ["Grip destro", "Niente", "Tienilo stretto per avere l'arma in mano; lasciato, il fucile resta appeso al petto e la pistola nella fondina. Stringi al petto per il fucile, al fianco per la pistola."],
         ["Grip sinistro", "Niente da solo", "Afferra: impugnatura anteriore, caricatori, maniglia di armamento, equipaggiamento, detonatore, oggetti con cui interagire."],
         ["Grilletto sinistro", "L1", "Con la mano sinistra sull'impugnatura anteriore di un fucile con arma sottocanna, la fa sparare. È anche il grilletto del detonatore. Altrimenti niente."],
         ["B", "Quadrato", "Sgancio del caricatore."],

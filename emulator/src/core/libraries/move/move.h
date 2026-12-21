@@ -64,6 +64,10 @@ bool ArmHookWanted();
 Core::Vr::FullVr::Game ModeGame();
 /// The free hand holds a grenade or a placeable out (its slot's button held).
 void SetEquipmentHeld(bool held);
+/// How the chest is turned from the head along the ground (radians, positive to the left; see
+/// Core::Vr::FullVr::Facing), and which hand holds the gun: the spare magazines hang at the other
+/// hand's hip.
+void SetBodyTurn(float from_head, bool gun_right);
 
 /// For the full VR mode: what the pretend Move controller reports, from the headset's
 /// left controller. `accel` in g and `gyro` in radians a second, in the controller's own axes.

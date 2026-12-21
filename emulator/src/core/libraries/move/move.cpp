@@ -871,6 +871,12 @@ static std::atomic<bool> g_equipment_held{false};
 void SetEquipmentHeld(bool held) {
     g_equipment_held.store(held);
 }
+static std::atomic<float> g_body_turn{0.0f};
+static std::atomic<bool> g_gun_right{true};
+void SetBodyTurn(float from_head, bool gun_right) {
+    g_body_turn.store(from_head);
+    g_gun_right.store(gun_right);
+}
 // A game object kept from one frame to the next: its address, its class and (once the game has a
 // weak pointer to it) its serial number, so that a later look can tell whether it is still the
 // same live object (see StillThere).
@@ -1524,7 +1530,8 @@ static void PlaceRackPart() {
 // The spare magazines, seen on the chest (17 Dec, G: "the main thing after this test is the
 // magazines. On the chest."). Look-only copies of the held gun's magazine, made the way the
 // game makes one (SpawnActor with the gun's magazine class, fixed on with AttachToComponent,
-// collision off), one per spare up to 3, at the chest where the pouch reach takes one.
+// collision off), one per spare up to 3, where the pouch reach takes one (the free hand's hip since
+// the slung rifle took the chest).
 // They cost no ammo; with fewer spares the rest shrink to nothing.
 struct ChestMags {
     u64 cls{};
@@ -1795,6 +1802,14 @@ static void PlaceChestMags(u64 body) {
         }
     }
 
+    // At the free hand's hip (full VR mode, phase 2: the slung rifle is across the chest now), on
+    // the body as the mode's places are (Core::Vr::FullVr::BodyPlaces), along the belt front to
+    // back.
+    using Places = Core::Vr::FullVr::BodyPlaces;
+    const Core::Vr::FullVr::Body place_body = Places::From(
+        g_map.head, g_map.head_rot,
+        Core::Vr::FullVr::HeadYaw(g_map.head_rot) + g_body_turn.load(), g_gun_right.load());
+
     // Upright as in the gun: the magazine socket's turn (the gun's magazine place).
     Core::Vr::Quat rot = g_map.body.rot;
     const u64 mesh = *reinterpret_cast<const u64*>(gun + 0x3c8);
@@ -1820,10 +1835,9 @@ static void PlaceChestMags(u64 body) {
             const Core::Vr::Quat in_gun = Core::Vr::Multiply(inv, {xf[0], xf[1], xf[2], xf[3]});
             const Core::Vr::Vec3 f_local =
                 Core::Vr::Rotate(inv, {mz[4] - m.pos.x, mz[5] - m.pos.y, mz[6] - m.pos.z});
-            // The player's forward, in the game.
-            // (The room's forward, as for where they sit below.)
+            // The body's forward, in the game.
             const auto w0 = ToWorld(g_map.head);
-            const auto w1 = ToWorld({g_map.head.x, g_map.head.y, g_map.head.z - 1.0f});
+            const auto w1 = ToWorld(Core::Vr::FullVr::Plus(g_map.head, place_body.forward));
             if (w0 && w1 && (f_local.x * f_local.x + f_local.y * f_local.y) > 1.0f) {
                 const float yaw = std::atan2(w1->y - w0->y, w1->x - w0->x) -
                                   std::atan2(f_local.y, f_local.x);
@@ -1833,12 +1847,6 @@ static void PlaceChestMags(u64 body) {
             }
         }
     }
-
-    // Where: on the chest, 36 cm below the eyes, 7 cm in front (17 Dec: 15 cm floated 6 inches out; 2 cm was in the body and low), 8 cm apart.
-    // The chest faces the room's forward (G plays seated), not the head's way (17 Dec: turning
-    // the head swung them round in a circle).
-    const Core::Vr::Vec3 fwd{0.0f, 0.0f, -1.0f};
-    const Core::Vr::Vec3 side{-fwd.z, 0.0f, fwd.x};
 
     static u32 logged = 0;
     const bool log_now = (logged++ % 300) == 0;
@@ -1854,7 +1862,7 @@ static void PlaceChestMags(u64 body) {
                                          g_map.body.rot.w, g_map.body.pos.x, g_map.body.pos.y,
                                          g_map.body.pos.z, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f};
                 mag = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
-                LOG_INFO(Lib_Move, "Free arm: chest magazine {} made: {:#x}", i, mag);
+                LOG_INFO(Lib_Move, "Free arm: spare magazine {} made: {:#x}", i, mag);
                 if (mag == 0) {
                     continue;
                 }
@@ -1870,10 +1878,9 @@ static void PlaceChestMags(u64 body) {
                 mag = 0;
                 continue;
             }
-            const float across = (static_cast<float>(i) - 1.0f) * 0.08f;
-            const Core::Vr::Vec3 t{g_map.head.x + fwd.x * 0.07f + side.x * across,
-                                   g_map.head.y - 0.36f,
-                                   g_map.head.z + fwd.z * 0.07f + side.z * across};
+            const float along = (1.0f - static_cast<float>(i)) * 0.07f;
+            const Core::Vr::Vec3 t = place_body.At(
+                {Places::Magazines.x, Places::Magazines.y, Places::Magazines.z + along});
             const auto w = ToWorld(t);
             if (!w) {
                 continue;
@@ -1884,7 +1891,7 @@ static void PlaceChestMags(u64 body) {
             reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(mag, xf, 0, 0, 0);
             if (log_now && show && i == 0) {
                 LOG_INFO(Lib_Move,
-                         "Free arm: {} chest magazine(s) shown (pool spares), first at "
+                         "Free arm: {} spare magazine(s) shown at the hip (pool spares), first at "
                          "({:.0f} {:.0f} {:.0f}) in the game",
                          spares, w->x, w->y, w->z);
             }
@@ -2602,6 +2609,49 @@ static Core::Vr::FullVr::Dir UtilityDir(u64 weapon) {
 static std::mutex g_mode_game_mutex;
 static Core::Vr::FullVr::Game g_mode_game{};
 static s64 g_mode_game_ms = 0;
+static std::atomic<u32> g_mode_life{0};
+
+// Which of the character's weapons is the pistol. The loadout's secondary weapon is the second
+// entry of Weapons (pawn +0x1928); the guns' own models confirm it where they can: a pistol's
+// moving part is its slide (FindRackPart's name 3), a rifle's a charging handle or bolt. When
+// exactly one gun has a slide, that one is the pistol. Looked at again when the list changes.
+static s32 PistolIndex(const u64* weapons, s32 count) {
+    static std::array<u64, 16> seen{};
+    static s32 seen_count = -1;
+    static s32 pistol = -1;
+    if (count == seen_count && std::equal(weapons, weapons + count, seen.begin())) {
+        return pistol;
+    }
+    seen_count = count;
+    std::copy(weapons, weapons + count, seen.begin());
+    pistol = count >= 2 ? 1 : -1;
+    s32 slides = 0, slide = -1;
+    std::string kinds;
+    for (s32 k = 0; k < count; ++k) {
+        const u64 w = weapons[k];
+        s32 kind = -1;
+        if (w >= 0x1000000000ULL && Readable(w + 0x3c8, 8) &&
+            InTitleData(*reinterpret_cast<const u64*>(w))) {
+            const u64 mesh = *reinterpret_cast<const u64*>(w + 0x3c8);
+            if (mesh >= 0x1000000000ULL) {
+                if (const RackPart* part = FindRackPart(mesh); part != nullptr && part->found) {
+                    kind = part->kind;
+                }
+            }
+        }
+        if (kind == 3) {
+            ++slides;
+            slide = k;
+        }
+        kinds += fmt::format(" {}:{}", k, kind == 3 ? "slide" : kind >= 0 ? "handle" : "?");
+    }
+    if (slides == 1) {
+        pistol = slide;
+    }
+    LOG_INFO(Lib_Move, "VR mode: {} weapons, moving parts{}; the pistol is weapon {}", count,
+             kinds, pistol);
+    return pistol;
+}
 
 // Every frame on the game's thread: what the full VR mode needs from the game. Only through the
 // player's own controller and character as kept (see TendWeapon), each checked to be the same live
@@ -2612,6 +2662,7 @@ static void TendModeState() {
     using CallBool = u8(PS4_SYSV_ABI*)(u64);
     using CallBoolInt = u8(PS4_SYSV_ABI*)(u64, s32);
     Core::Vr::FullVr::Game game;
+    game.life = g_mode_life.load();
     Kept pawn_k, controller_k;
     {
         std::lock_guard lock{g_mode_mutex};
@@ -2649,9 +2700,14 @@ static void TendModeState() {
             const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1930);
             const s32 index = *reinterpret_cast<const s32*>(pawn + 0x1938);
             u64 weapon = 0;
-            if (list >= 0x1000000000ULL && index >= 0 && index < count && count < 16 &&
+            if (list >= 0x1000000000ULL && count > 0 && count < 16 &&
                 Readable(list, static_cast<u64>(count) * 8)) {
-                weapon = reinterpret_cast<const u64*>(list)[index];
+                game.weapons = count;
+                game.pistol = PistolIndex(reinterpret_cast<const u64*>(list), count);
+                if (index >= 0 && index < count) {
+                    game.weapon = index;
+                    weapon = reinterpret_cast<const u64*>(list)[index];
+                }
             }
             if (weapon >= 0x1000000000ULL && Readable(weapon, 0x700) &&
                 InTitleData(*reinterpret_cast<const u64*>(weapon))) {
@@ -2689,12 +2745,15 @@ static void TendModeState() {
     if (game.in_match != was.in_match || game.death_cam != was.death_cam ||
         game.eagle_eye != was.eagle_eye || game.detonator_slot != was.detonator_slot ||
         game.underbarrel != was.underbarrel || game.interact_focus != was.interact_focus ||
-        game.previewing != was.previewing) {
+        game.previewing != was.previewing || game.weapon != was.weapon ||
+        game.pistol != was.pistol || game.life != was.life) {
         LOG_INFO(Lib_Move,
                  "VR mode: in match {}, death cam {}, Eagle Eye {}, previewing {}, detonator slot "
-                 "{}, underbarrel {}, something to interact with {}",
+                 "{}, underbarrel {}, something to interact with {}, weapon {} of {} (pistol {}), "
+                 "character {}",
                  game.in_match, game.death_cam, game.eagle_eye, game.previewing,
-                 game.detonator_slot, game.underbarrel, game.interact_focus);
+                 game.detonator_slot, game.underbarrel, game.interact_focus, game.weapon,
+                 game.weapons, game.pistol, game.life);
     }
     g_mode_game = game;
     g_mode_game_ms = RackNowMs();
@@ -2734,6 +2793,7 @@ static void TendWeapon(u64 anim) {
             std::lock_guard lock{g_mode_mutex};
             if (g_mode_pawn.at != pawn_now) {
                 g_mode_pawn = Keep(pawn_now);
+                g_mode_life.fetch_add(1);
             }
             if (controller >= 0x1000000000ULL && g_mode_controller.at != controller) {
                 g_mode_controller = Keep(controller);
