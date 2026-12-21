@@ -35,6 +35,7 @@
 #include "core/vr/openxr_host.h"
 #include "core/libraries/move/move.h"
 #include "core/vr/reload_driver.h"
+#include "core/vr/two_hand_aim.h"
 #include "input/controller.h"
 #include "input/headset_bindings.h"
 #include "input/pad_gestures.h"
@@ -466,6 +467,16 @@ struct OpenXrHost::Impl {
     std::optional<Pose> gun_slung;
     // The gun hand's grip pose from its game pose (both of the right controller), last seen.
     std::optional<Pose> grip_from_pad;
+    // The equipment place each hand was in last update (they hold a hand a little further out).
+    int other_place{-1};
+    int gun_place{-1};
+    // Both hands on a long gun aim it (FullVr::TwoHandAim): the turn on the told gun, about the
+    // gun hand, this update.
+    FullVr::TwoHandAim two_hand;
+    Quat two_hand_turn{0.0f, 0.0f, 0.0f, 1.0f};
+    Vec3 two_hand_pivot{};
+    bool two_hand_on{};
+    bool two_hand_logged{};
     std::optional<float> chest_yaw;
     std::optional<ReloadDriver> manual_reload;
     Libraries::Pad::OrbisPadButtonDataOffset reload_button{
@@ -1397,6 +1408,12 @@ struct OpenXrHost::Impl {
         if (!mode_controls) {
             gun = {};
             gun_slung.reset();
+            other_place = gun_place = -1;
+            two_hand.Reset();
+            two_hand_on = false;
+            if (full_mode) {
+                Runtime::Instance().UpdateFreeGunHand({});
+            }
         }
         Input::HeadsetBindings::Result bound;
         FullVr::Output mode_out;
@@ -1443,13 +1460,23 @@ struct OpenXrHost::Impl {
             const auto at = [](const std::optional<XrVector3f>& p) -> std::optional<Vec3> {
                 return p ? std::optional<Vec3>{Vec3{p->x, p->y, p->z}} : std::nullopt;
             };
-            if (const auto hand = LocateGrip(other, time); hand && body) {
-                hands.other_slot = FullVr::BodyPlaces::SlotAt({hand->x, hand->y, hand->z}, *body);
-            }
+            const std::optional<Vec3> other_at = at(LocateGrip(other, time));
+            const std::optional<Vec3> gun_at = at(LocateGrip(pad_hand, time));
+            other_place = other_at && body
+                              ? FullVr::BodyPlaces::SlotAt(*other_at, *body, other_place)
+                              : -1;
+            hands.other_slot = other_place;
+            // The gun hand takes equipment too while the gun hangs (the places never reach a
+            // weapon's grab, so a hand is in one or the other).
+            gun_place = !gun.held && gun_at && body
+                            ? FullVr::BodyPlaces::SlotAt(*gun_at, *body, gun_place)
+                            : -1;
+            hands.gun_slot = gun_place;
             // The gun hand's grip holds the gun (GunHold): only then does it fire, reload, or
             // have the free hand on it.
             const bool was_held = gun.held;
-            gun = gun_hold.Update(seconds, in.gun_grip, at(LocateGrip(pad_hand, time)), body, game);
+            gun = gun_hold.Update(seconds, in.gun_grip, gun_place >= 0 ? std::nullopt : gun_at,
+                                  body, game);
             if (game.in_match && body) {
                 // Told the way a hand holding it there would tell it (the gun in the hand goes
                 // through SHADPS4_XR_PAD_OFFSET too, so that the game's grip lands in the hand).
@@ -1466,7 +1493,76 @@ struct OpenXrHost::Impl {
             hands.other_busy =
                 manual_reload &&
                 manual_reload->FreeHandBusy(ReloadFrame(time, seconds, game, 0.0f, false));
+            // The front grip is along the gun as the game shows it (the told gun's barrel from the
+            // gun hand), not along the controller's grip axis.
+            const bool pistol = game.weapon >= 0 && game.weapon == game.pistol;
+            const std::optional<Pose> raw_pad = LocateRawPad(time);
+            if (gun.held && other_at && gun_at && raw_pad) {
+                hands.other_front_distance = FullVr::FrontGrip::Distance(
+                    *other_at, *gun_at, Rotate(Steered(*raw_pad).orientation, {0.0f, 0.0f, -1.0f}),
+                    pistol);
+            }
+            // (On a pistol the support hand cups the grip round its magazine: the grip wins.)
+            if (float spot[3];
+                pad_hand == 1 && !pistol && other_at && Libraries::Move::MagazineSpot(spot)) {
+                if (const auto grip = LocateGripPose(pad_hand, time)) {
+                    hands.other_magazine_distance = FullVr::Distance(
+                        *other_at, FullVr::Plus(grip->position,
+                                                Rotate(grip->orientation,
+                                                       Vec3{spot[0], spot[1], spot[2]})));
+                }
+            }
             mode_out = full_vr.Update(seconds, in, game, hands);
+            if (mode_out.other_pressed || mode_out.gun_pressed) {
+                LogSqueeze(mode_out.other_pressed, game, hands, other_at, gun_at, body);
+            }
+            if (mode_out.front_taken) {
+                Pulse(other, 0.45f, 25'000'000);
+            } else if (mode_out.front_let_go) {
+                Pulse(other, 0.25f, 15'000'000);
+            }
+            if (mode_out.gun_place_entered) {
+                Pulse(pad_hand, 0.3f, 20'000'000);
+            }
+            if (mode_out.front_taken || mode_out.front_let_go) {
+                LOG_INFO(Core_Vr, "VR mode: the free hand {} the gun's front grip ({:.2f} m from it)",
+                         mode_out.front_taken ? "takes" : "lets go of",
+                         hands.other_front_distance);
+            }
+            Libraries::Move::SetFrontGripTaken(mode_out.front_grip);
+            // Both hands on a long gun aim it; on a pistol the support hand only holds.
+            {
+                const bool steer = mode_out.front_grip && gun.held && !pistol;
+                std::optional<FullVr::TwoHandAim::Result> two;
+                if (raw_pad && gun_at) {
+                    two = two_hand.Update(seconds, Pose{*gun_at, raw_pad->orientation}, other_at,
+                                          steer);
+                }
+                two_hand_on = two && two->blend > 0.0f;
+                two_hand_turn = two_hand_on ? two->turn : Quat{0.0f, 0.0f, 0.0f, 1.0f};
+                two_hand_pivot = gun_at.value_or(Vec3{});
+                const bool steering = two && two->steering;
+                if (steering != two_hand_logged) {
+                    two_hand_logged = steering;
+                    LOG_INFO(Core_Vr, "VR mode: two-hand aim {}{}", steering ? "on" : "off",
+                             steering && other_at && gun_at
+                                 ? fmt::format(" (hands {:.2f} m apart)",
+                                               FullVr::Distance(*other_at, *gun_at))
+                                 : std::string{});
+                }
+            }
+            // The gun hangs and the gun hand is free: the game's arm follows that hand (the
+            // arm hook draws it, see Libraries::Move).
+            {
+                DeviceState free_hand;
+                if (pad_hand == 1 && gun_slung && !gun.held && gun.blend <= 0.0f) {
+                    if (const auto pose = LocateGripPose(pad_hand, time)) {
+                        free_hand.pose = *pose;
+                        free_hand.tracked = true;
+                    }
+                }
+                Runtime::Instance().UpdateFreeGunHand(free_hand);
+            }
             if (gun.triangle) {
                 mode_out.buttons |= FullVr::Triangle;
             }
@@ -1489,8 +1585,10 @@ struct OpenXrHost::Impl {
             if (mode_out.place_entered) {
                 Pulse(other, 0.3f, 20'000'000);
             }
-            Libraries::Move::SetEquipmentHeld(full_vr.OtherHold() ==
-                                              FullVr::Mapper::Hold::Equipment);
+            Libraries::Move::SetEquipmentHeld(
+                full_vr.OtherHold() == FullVr::Mapper::Hold::Equipment ||
+                    full_vr.GunHandHold() == FullVr::Mapper::Hold::Equipment,
+                full_vr.HeldSlot(), mode_out.equipment_in_gun_hand);
             static constexpr std::array<std::pair<u32, Buttons>, 13> Map{{
                 {FullVr::Cross, Buttons::Cross},       {FullVr::Circle, Buttons::Circle},
                 {FullVr::Square, Buttons::Square},     {FullVr::Triangle, Buttons::Triangle},
@@ -1503,15 +1601,22 @@ struct OpenXrHost::Impl {
             for (const auto& [from, to] : Map) {
                 add((mode_out.buttons & from) != 0, to);
             }
+            static constexpr std::array<const char*, 8> Holds{
+                "nothing", "equipment", "cancelling", "detonator",
+                "nothing (slot 0 is the underbarrel's)", "interact", "Afterlife", "the front grip"};
             static FullVr::Mapper::Hold hold_logged = FullVr::Mapper::Hold::None;
             if (full_vr.OtherHold() != hold_logged) {
                 hold_logged = full_vr.OtherHold();
-                static constexpr std::array<const char*, 7> Holds{
-                    "nothing", "equipment", "cancelling", "detonator", "nothing (slot 0 is the "
-                    "underbarrel's)", "interact", "Afterlife"};
                 LOG_INFO(Core_Vr, "VR mode: the free hand holds {} (slot {}, place {})",
                          Holds[static_cast<size_t>(hold_logged)], full_vr.HeldSlot(),
                          hands.other_slot);
+            }
+            static FullVr::Mapper::Hold gun_hold_logged = FullVr::Mapper::Hold::None;
+            if (full_vr.GunHandHold() != gun_hold_logged) {
+                gun_hold_logged = full_vr.GunHandHold();
+                LOG_INFO(Core_Vr, "VR mode: the gun hand holds {} (slot {}, place {})",
+                         Holds[static_cast<size_t>(gun_hold_logged)], full_vr.HeldSlot(),
+                         hands.gun_slot);
             }
             static bool hand_logged = false;
             if (!right_gun && !hand_logged) {
@@ -1559,8 +1664,11 @@ struct OpenXrHost::Impl {
         }
         const auto given = [&](Out out) { return bound.out[static_cast<size_t>(out)]; };
         if (arm_hook) {
-            // The left grip button holds the free arm's hand on the front grip (of a gun in hand).
-            Libraries::Move::SetLeftGripHeld(left_grip >= 0.5f && (!mode_controls || gun.held));
+            // The left grip button holds the free arm's hand on the front grip (in the mode the
+            // controls take the front grip, see FullVr::Mapper).
+            if (!mode_controls) {
+                Libraries::Move::SetLeftGripHeld(left_grip >= 0.5f);
+            }
         }
         if (manual_reload && mode_controls) {
             // The reload button the player presses does nothing by itself: it is the magazine
@@ -1841,7 +1949,7 @@ struct OpenXrHost::Impl {
             (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0 &&
             (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
         if (located) {
-            const Pose pad = ToGamePad(location.pose);
+            const Pose pad = Steered(ToGamePad(location.pose));
             location.pose.orientation = {pad.orientation.x, pad.orientation.y, pad.orientation.z,
                                          pad.orientation.w};
             location.pose.position = {pad.position.x, pad.position.y, pad.position.z};
@@ -2575,7 +2683,56 @@ struct OpenXrHost::Impl {
                 held};
     }
 
+    /// The told gun turned by both hands when they hold a long gun (see FullVr::TwoHandAim).
+    Pose Steered(const Pose& pad) const {
+        return two_hand_on ? FullVr::TwoHandAim::TurnAbout(pad, two_hand_turn, two_hand_pivot)
+                           : pad;
+    }
+
     std::optional<Pose> LocatePad(XrTime time) {
+        const auto pad = LocateRawPad(time);
+        return pad ? std::optional<Pose>{Steered(*pad)} : std::nullopt;
+    }
+
+    /// One line per fresh squeeze in the full VR mode: what it became and why, with where the hand
+    /// was (the nearest equipment place, the front grip, the weapons' grabs).
+    void LogSqueeze(bool free_hand, const FullVr::Game& game, const FullVr::Hands& hands,
+                    const std::optional<Vec3>& other_at, const std::optional<Vec3>& gun_at,
+                    const std::optional<FullVr::Body>& body) {
+        static constexpr std::array<const char*, 8> Holds{
+            "nothing", "equipment", "cancelling", "detonator", "nothing", "interact", "Afterlife",
+            "the front grip"};
+        const std::optional<Vec3>& hand = free_hand ? other_at : gun_at;
+        std::string place = "the hand not seen";
+        if (hand && body) {
+            const auto [slot, distance] = FullVr::BodyPlaces::NearestSlot(*hand, *body);
+            place = fmt::format("nearest place {} at {:.2f} m (taken within {:.2f})", slot,
+                                distance, FullVr::BodyPlaces::SlotRadius);
+            if (!free_hand) {
+                place += fmt::format(
+                    ", rifle grab {:.2f} m, holster {:.2f} m",
+                    FullVr::Distance(*hand, body->At(FullVr::BodyPlaces::RifleAt(0.0f))),
+                    FullVr::Distance(*hand, body->At(FullVr::BodyPlaces::Holster)));
+            }
+        } else if (!body) {
+            place = "the head not seen";
+        }
+        const auto hold = free_hand ? full_vr.OtherHold() : full_vr.GunHandHold();
+        const auto why = free_hand ? full_vr.OtherWhy() : full_vr.GunHandWhy();
+        LOG_INFO(Core_Vr,
+                 "VR mode: {} hand squeeze -> {} ({}); {}{}; gun {}, something to interact with "
+                 "{}, reload has the hand {}",
+                 free_hand ? "free" : "gun", Holds[static_cast<size_t>(hold)],
+                 FullVr::WhyText(why), place,
+                 free_hand && hands.gun_held
+                     ? fmt::format(", front grip {:.2f} m (taken within {:.2f}), magazine {:.2f} m",
+                                   hands.other_front_distance, FullVr::Mapper::FrontTake,
+                                   hands.other_magazine_distance)
+                     : std::string{},
+                 hands.gun_held ? "in the hand" : "slung", game.interact_focus, hands.other_busy);
+    }
+
+    std::optional<Pose> LocateRawPad(XrTime time) {
         XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
         static constexpr XrSpaceLocationFlags Valid =
             XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;

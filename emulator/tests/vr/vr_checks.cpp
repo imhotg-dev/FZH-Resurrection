@@ -8,11 +8,13 @@ int TitleFovChecks();
 int MoveDirectionChecks();
 int FullVrControlsChecks();
 int ManualReloadChecks();
+int TwoHandAimChecks();
 
 int main() {
     const int title_fov = TitleFovChecks();
     const int move_direction = MoveDirectionChecks();
     const int full_vr = FullVrControlsChecks();
     const int manual_reload = ManualReloadChecks();
-    return title_fov | move_direction | full_vr | manual_reload;
+    const int two_hand_aim = TwoHandAimChecks();
+    return title_fov | move_direction | full_vr | manual_reload | two_hand_aim;
 }

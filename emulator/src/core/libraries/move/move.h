@@ -62,8 +62,12 @@ bool ArmHookWanted();
 /// The full VR mode's view of the game this frame, read on the game's own thread; nothing (not in
 /// a match) when it has not been read lately.
 Core::Vr::FullVr::Game ModeGame();
-/// The free hand holds a grenade or a placeable out (its slot's button held).
-void SetEquipmentHeld(bool held);
+/// A hand holds a grenade or a placeable out (its slot's button held): which slot, and whether
+/// it is the gun hand (the gun hanging) rather than the free hand; it is thrown from that hand.
+void SetEquipmentHeld(bool held, int slot = -1, bool gun_hand = false);
+/// The full VR mode's controls have the free hand on the gun's front grip (FullVr::Mapper): the
+/// free arm draws it there.
+void SetFrontGripTaken(bool taken);
 /// How the chest is turned from the head along the ground (radians, positive to the left; see
 /// Core::Vr::FullVr::Facing), and which hand holds the gun: the spare magazines hang at the other
 /// hand's hip.

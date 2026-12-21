@@ -281,6 +281,10 @@ public:
     /// The gun hand's own controller, as it is (no gamepad offset or turn).
     void UpdateMainHand(const DeviceState& host_state);
     DeviceState GetMainHand();
+    /// The full VR mode: the gun hand's own controller while the gun hangs on the body, for the
+    /// arm hook to draw that arm from (`tracked` false while the gun is in the hand).
+    void UpdateFreeGunHand(const DeviceState& host_state);
+    DeviceState GetFreeGunHand();
 
     /// Converts a tracker-space pose handed back by the guest into host space.
     Pose ToHostSpace(const Pose& tracker_pose) const;
@@ -335,6 +339,7 @@ private:
     DeviceState pad;
     DeviceState off_hand;
     DeviceState main_hand;
+    DeviceState free_gun_hand;
     bool pad_position_tracked{};
     // When a host last said where the controller is and how it is turned (UpdatePad).
     std::chrono::steady_clock::time_point pad_host_pose_time;

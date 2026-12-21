@@ -288,11 +288,14 @@ void InteractByGrip() {
     in.other_grip = 1.0f;
     const Output out = m.Update(1.2, in, game, hands);
     CHECK(!Has(out, Cross) && !out.other_grip_owned);
-    // The gun hand's grip too.
+    // The gun hand's grip too, with the gun hanging.
     Mapper g;
     Controls gun;
     gun.gun_grip = 1.0f;
-    CHECK(Has(g.Update(0.0, gun, game, {}), Cross));
+    Hands slung;
+    slung.gun_held = false;
+    CHECK(Has(g.Update(0.0, gun, game, slung), Cross));
+    CHECK(g.GunHandWhy() == Why::Interact);
 }
 
 void NothingOutsideAMatch() {
@@ -362,11 +365,23 @@ void SlotsClearTheSlungRifle() {
             CHECK(Near(gap, BodyPlaces::RifleClearance(BodyPlaces::Slots[slot],
                                                        BodyPlaces::SlotRadius)));
         }
-        // The numbers anteprime-visore/operatore-posizioni.py prints: 17.1 and 4.7 cm.
-        CHECK(Near(BodyPlaces::RifleClearance(BodyPlaces::Slots[0], BodyPlaces::SlotRadius), 0.171f,
+        // 19.2 and 4.9 cm (phase 2's smaller places: 17.1 and 4.7 cm).
+        CHECK(Near(BodyPlaces::RifleClearance(BodyPlaces::Slots[0], BodyPlaces::SlotRadius), 0.192f,
                    0.002f));
-        CHECK(Near(BodyPlaces::RifleClearance(BodyPlaces::Slots[1], BodyPlaces::SlotRadius), 0.047f,
+        CHECK(Near(BodyPlaces::RifleClearance(BodyPlaces::Slots[1], BodyPlaces::SlotRadius), 0.049f,
                    0.002f));
+        // Nor the gun hand's grabs of the slung rifle and the pistol, nor the magazines: a hand is
+        // never in an equipment place and at a weapon at once, whichever hand holds the gun.
+        for (int slot = 0; slot < 2; ++slot) {
+            const Vec3 at = body.At(BodyPlaces::Slots[slot]);
+            CHECK(Distance(at, body.At(BodyPlaces::RifleAt(0.0f))) >
+                  BodyPlaces::SlotRadius + BodyPlaces::RifleGrab);
+            CHECK(Distance(at, body.At(BodyPlaces::Holster)) >
+                  BodyPlaces::SlotRadius + BodyPlaces::HolsterGrab);
+            CHECK(Distance(at, body.At(BodyPlaces::Magazines)) >
+                  BodyPlaces::SlotRadius + BodyPlaces::MagazinesRadius);
+            CHECK(!BodyPlaces::GrabAt(at, body));
+        }
         // The two grabs of the gun hand, the slots and the magazines are apart.
         CHECK(Distance(BodyPlaces::RifleAt(0.0f), BodyPlaces::Holster) > 0.25f);
         CHECK(Distance(BodyPlaces::Slots[0], BodyPlaces::Slots[1]) >
@@ -567,6 +582,182 @@ void TriggerOnlyWithTheGunHeld() {
     CHECK(!Has(m.Update(0.2, in, game, hands), Cross));
 }
 
+void SlotsHoldTheHandALittleFurther() {
+    const Body body = Upright(true);
+    const Vec3 centre = body.At(BodyPlaces::Slots[0]);
+    const Vec3 out{0.0f, 0.0f, -1.0f};
+    const Vec3 edge = Plus(centre, Times(out, BodyPlaces::SlotRadius + 0.02f));
+    CHECK(BodyPlaces::SlotAt(edge, body) == -1);
+    CHECK(BodyPlaces::SlotAt(edge, body, 0) == 0);
+    CHECK(BodyPlaces::SlotAt(Plus(centre, Times(out, BodyPlaces::SlotRadius + 0.05f)), body, 0) ==
+          -1);
+    const auto [slot, distance] = BodyPlaces::NearestSlot(edge, body);
+    CHECK(slot == 0 && Near(distance, BodyPlaces::SlotRadius + 0.02f));
+}
+
+// The owner's case (21 Dec): the rifle stays in the gun hand, the free hand takes and throws
+// equipment from both places, with something to interact with in focus all the while.
+void FreeHandTakesEquipmentWithTheRifleHeld() {
+    Mapper m;
+    Controls in;
+    Game game = Alive();
+    game.interact_focus = true;
+    Hands hands;
+    hands.gun_held = true;
+    in.gun_grip = 1.0f;
+    in.gun_trigger = 1.0f;
+    for (int slot = 0; slot < 2; ++slot) {
+        const double t = slot * 10.0;
+        hands.other_slot = slot;
+        in.other_grip = 1.0f;
+        Output out = m.Update(t, in, game, hands);
+        CHECK(Has(out, slot == 0 ? L1 : L2) && !Has(out, Cross) && out.other_grip_owned);
+        CHECK(m.OtherWhy() == Why::Place && out.r2 == 1.0f && !out.equipment_in_gun_hand);
+        hands.other_slot = -1;
+        game.previewing = true;
+        CHECK(Has(m.Update(t + 1.0, in, game, hands), slot == 0 ? L1 : L2));
+        in.other_grip = 0.0f;
+        out = m.Update(t + 1.1, in, game, hands);
+        CHECK(!Has(out, L1) && !Has(out, L2) && !Has(out, Triangle) && out.r2 == 1.0f);
+        game.previewing = false;
+    }
+    // A detonator in slot 1 with the rifle held: grabbed, set off by the free hand's trigger.
+    game.detonator_slot = 1;
+    hands.other_slot = 1;
+    in.other_grip = 1.0f;
+    m.Update(30.0, in, game, hands);
+    CHECK(m.OtherHold() == Mapper::Hold::Detonator && m.OtherWhy() == Why::Detonator);
+    in.other_trigger = 1.0f;
+    const Output out = m.Update(30.1, in, game, hands);
+    CHECK(Has(out, L2) && out.r2 == 1.0f);
+}
+
+void FrontGripBeforeInteract() {
+    Mapper m;
+    Controls in;
+    Game game = Alive();
+    game.interact_focus = true;
+    Hands hands;
+    hands.other_front_distance = 0.08f;
+    in.other_grip = 1.0f;
+    Output out = m.Update(0.0, in, game, hands);
+    CHECK(out.front_grip && out.front_taken && !Has(out, Cross) && out.other_grip_owned);
+    CHECK(m.OtherWhy() == Why::FrontGrip);
+    // Kept while squeezed as the hand slides along, let go past FrontKeep or when let go.
+    hands.other_front_distance = 0.25f;
+    out = m.Update(0.1, in, game, hands);
+    CHECK(out.front_grip && !out.front_taken);
+    hands.other_front_distance = 0.35f;
+    out = m.Update(0.2, in, game, hands);
+    CHECK(!out.front_grip && out.front_let_go);
+    in.other_grip = 0.0f;
+    m.Update(0.3, in, game, hands);
+    hands.other_front_distance = 0.05f;
+    in.other_grip = 1.0f;
+    CHECK(m.Update(0.4, in, game, hands).front_grip);
+    in.other_grip = 0.0f;
+    out = m.Update(0.5, in, game, hands);
+    CHECK(!out.front_grip && out.front_let_go);
+    // Letting the gun go lets go of its front grip.
+    in.other_grip = 1.0f;
+    CHECK(m.Update(0.6, in, game, hands).front_grip);
+    hands.gun_held = false;
+    CHECK(!m.Update(0.7, in, game, hands).front_grip);
+    // By the magazine it is the reload's; in a place, the place's.
+    in.other_grip = 0.0f;
+    hands.gun_held = true;
+    m.Update(0.8, in, game, hands);
+    hands.other_magazine_distance = 0.03f;
+    hands.other_on_gun = true;
+    in.other_grip = 1.0f;
+    out = m.Update(0.9, in, game, hands);
+    CHECK(!out.front_grip && !Has(out, Cross) && m.OtherWhy() == Why::Magazine);
+    in.other_grip = 0.0f;
+    m.Update(1.0, in, game, hands);
+    hands.other_magazine_distance = 1e9f;
+    hands.other_slot = 0;
+    in.other_grip = 1.0f;
+    out = m.Update(1.1, in, game, hands);
+    CHECK(!out.front_grip && Has(out, L1));
+    // The underbarrel fires from the front grip.
+    in.other_grip = 0.0f;
+    m.Update(1.2, in, game, hands);
+    hands.other_slot = -1;
+    game.underbarrel = true;
+    in.other_grip = 1.0f;
+    m.Update(1.3, in, game, hands);
+    in.other_trigger = 1.0f;
+    CHECK(Has(m.Update(1.4, in, game, hands), L1));
+}
+
+void GunHandTakesEquipmentWhileSlung() {
+    Mapper m;
+    Controls in;
+    Game game = Alive();
+    Hands hands;
+    hands.gun_held = false;
+    hands.gun_free = false;
+    hands.gun_slot = 1;
+    Output out = m.Update(0.0, in, game, hands);
+    CHECK(out.gun_place_entered && !out.place_entered);
+    in.gun_grip = 1.0f;
+    out = m.Update(0.1, in, game, hands);
+    CHECK(Has(out, L2) && out.equipment_in_gun_hand && m.GunHandWhy() == Why::Place);
+    CHECK(m.HeldSlot() == 1 && out.r2 == 0.0f);
+    // The free hand cannot take one meanwhile.
+    hands.other_slot = 0;
+    in.other_grip = 1.0f;
+    out = m.Update(0.2, in, game, hands);
+    CHECK(!Has(out, L1) && m.OtherWhy() == Why::OtherHandHasEquipment);
+    // Let go away from the place: thrown.
+    hands.gun_slot = -1;
+    in.gun_grip = 0.0f;
+    out = m.Update(0.3, in, game, hands);
+    CHECK(!Has(out, L2) && !out.equipment_in_gun_hand);
+    // With the gun in the hand, its grip takes nothing.
+    in.other_grip = 0.0f;
+    hands.other_slot = -1;
+    m.Update(0.4, in, game, hands);
+    hands.gun_held = true;
+    hands.gun_slot = 1;
+    in.gun_grip = 1.0f;
+    out = m.Update(0.5, in, game, hands);
+    CHECK(!Has(out, L2) && m.GunHandWhy() == Why::GunInHand && !out.gun_place_entered);
+    // Each hand in turn, with the gun hanging.
+    in.gun_grip = 0.0f;
+    hands.gun_held = false;
+    hands.gun_slot = -1;
+    m.Update(0.6, in, game, hands);
+    hands.other_slot = 1;
+    in.other_grip = 1.0f;
+    CHECK(Has(m.Update(0.7, in, game, hands), L2));
+}
+
+void WhyANothingSqueeze() {
+    Mapper m;
+    Controls in;
+    in.other_grip = 1.0f;
+    m.Update(0.0, in, Alive(), {});
+    CHECK(m.OtherWhy() == Why::NothingToInteract);
+    Hands busy;
+    busy.other_busy = true;
+    in.other_grip = 0.0f;
+    m.Update(0.1, in, Alive(), busy);
+    in.other_grip = 1.0f;
+    m.Update(0.2, in, Alive(), busy);
+    CHECK(m.OtherWhy() == Why::Reload);
+}
+
+void FrontGripStretch() {
+    const Vec3 hand{0.0f, 1.2f, 0.0f};
+    const Vec3 barrel{0.0f, 0.0f, -1.0f};
+    CHECK(Near(FrontGrip::Distance({0.0f, 1.2f, -0.30f}, hand, barrel, false), 0.0f));
+    CHECK(Near(FrontGrip::Distance({0.0f, 1.1f, -0.30f}, hand, barrel, false), 0.1f));
+    // Not at the gun hand itself on a rifle; there on a pistol.
+    CHECK(FrontGrip::Distance(hand, hand, barrel, false) > Mapper::FrontTake);
+    CHECK(FrontGrip::Distance({0.0f, 1.13f, -0.02f}, hand, barrel, true) <= Mapper::FrontTake);
+}
+
 void SchemeOnlyInAMatch() {
     CHECK(!SchemeApplies(Game{}));
     CHECK(SchemeApplies(Alive()));
@@ -628,6 +819,12 @@ int FullVrControlsChecks() {
     WeaponsAreSwappedAtTheirPlaces();
     TriggerOnlyWithTheGunHeld();
     SchemeOnlyInAMatch();
+    SlotsHoldTheHandALittleFurther();
+    FreeHandTakesEquipmentWithTheRifleHeld();
+    FrontGripBeforeInteract();
+    GunHandTakesEquipmentWhileSlung();
+    WhyANothingSqueeze();
+    FrontGripStretch();
     if (failures != 0) {
         std::printf("full VR controls: %d checks failed\n", failures);
         return 1;

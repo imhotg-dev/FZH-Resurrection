@@ -57,12 +57,13 @@ const CONTROLLER_INPUTS: &[&str] =
     &["a", "b", "x", "y", "lgrip", "rgrip", "ltrigger", "rtrigger", "lstick", "rstick", "menu", "none"];
 /// The input held while the right stick gives the directional buttons.
 const DPAD_SHIFTS: &[&str] = &["rgrip", "lgrip", "menu", "rstick"];
-/// The controller icons of the full VR mode's fixed controls (the emulator's `FullVr`): cross on A
-/// (and the grips), square on B, triangle on Y, R1 on X, the equipment's L1 and L2 on the left
-/// grip, circle and the death cam's directions on the right stick. Its d-pad down is A, which has
-/// no d-pad icon, so that one keeps the game's picture.
+/// The controller icons of the full VR mode's fixed controls in a match (the emulator's `FullVr`):
+/// cross on A, interacting on the free (left) hand's grip, square on B, triangle on Y, R1 on X, the
+/// equipment's L1 and L2 on the left grip, circle and the death cam's directions on the right
+/// stick, its d-pad down (the next objective's camera) on A. The menus' icons are added by
+/// `icons_spec`: there the bindings play.
 const FULL_VR_ICONS: &str =
-    "cross=a,circle=rstick,square=b,triangle=y,l1=lgrip,r1=x,l2=lgrip,r2=rtrigger,l3=lstick,r3=rstick,options=menu,dpaddown=none;rstick";
+    "cross=a,interact=lgrip,circle=rstick,square=b,triangle=y,l1=lgrip,r1=x,l2=lgrip,r2=rtrigger,l3=lstick,r3=rstick,options=menu,dpaddown=a;rstick";
 /// Where the left stick walks: where the weapon points, as the game has it, or where the head faces.
 const WALK_DIRECTIONS: &[&str] = &["weapon", "head"];
 /// Whose field of view the game draws: the host headset's own or a PlayStation VR's.
@@ -650,10 +651,11 @@ impl Settings {
     }
 
     /// What the controller icons show: the bindings and the input held for the directional buttons,
-    /// or the full VR mode's fixed controls.
+    /// or the full VR mode's fixed controls, with the bound cross and circle in the menus.
     pub fn icons_spec(&self) -> String {
         if self.mod_manual_reload {
-            FULL_VR_ICONS.to_string()
+            let (bindings, shift) = FULL_VR_ICONS.split_once(';').unwrap_or((FULL_VR_ICONS, ""));
+            format!("{bindings},menucross={},menucircle={};{shift}", self.bind_cross, self.bind_circle)
         } else {
             format!("{};{}", self.bindings(), self.dpad_shift)
         }
@@ -1114,12 +1116,16 @@ mod tests {
     }
 
     #[test]
-    fn the_full_vr_mode_icons_ignore_the_bindings() {
+    fn the_full_vr_mode_icons_ignore_the_bindings_but_in_the_menus() {
         let mode = Settings { mod_manual_reload: true, mod_controller_icons: true, ..Settings::default() };
-        let rebound = Settings { bind_cross: "b".into(), dpad_shift: "menu".into(), ..mode.clone() };
+        let rebound = Settings { bind_square: "a".into(), bind_r1: "y".into(), dpad_shift: "menu".into(), ..mode.clone() };
         assert_eq!(mode.pak_inputs(), rebound.pak_inputs());
         assert!(mode.icons_spec().contains("r1=x") && mode.icons_spec().ends_with(";rstick"));
+        assert!(mode.icons_spec().contains(",menucross=a,menucircle=x;"));
         assert_ne!(mode.icons_spec(), Settings::default().icons_spec());
+        // The menus' cross and circle are the bound ones, as the emulator plays them there.
+        let menus = Settings { bind_cross: "b".into(), bind_circle: "y".into(), ..mode.clone() };
+        assert!(menus.icons_spec().contains("cross=a,") && menus.icons_spec().contains(",menucross=b,menucircle=y;"));
     }
 
     #[test]

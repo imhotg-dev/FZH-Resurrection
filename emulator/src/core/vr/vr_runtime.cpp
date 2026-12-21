@@ -991,6 +991,21 @@ void Runtime::UpdateMainHand(const DeviceState& host_state) {
     main_hand.tracked = true;
 }
 
+void Runtime::UpdateFreeGunHand(const DeviceState& host_state) {
+    std::scoped_lock lock{mutex};
+    const u64 sequence = free_gun_hand.sequence + 1;
+    free_gun_hand = host_state;
+    free_gun_hand.pose.position = PositionToTracker(host_state.pose.position);
+    free_gun_hand.pose.orientation =
+        Normalize(Multiply(Conjugate(seat_yaw), host_state.pose.orientation));
+    free_gun_hand.sequence = sequence;
+}
+
+DeviceState Runtime::GetFreeGunHand() {
+    std::scoped_lock lock{mutex};
+    return free_gun_hand.sequence != 0 && free_gun_hand.tracked ? free_gun_hand : DeviceState{};
+}
+
 DeviceState Runtime::GetMainHand() {
     std::scoped_lock lock{mutex};
     return main_hand.sequence != 0 ? main_hand : DeviceState{};

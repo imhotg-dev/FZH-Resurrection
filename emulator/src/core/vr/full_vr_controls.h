@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 #include "core/vr/vr_runtime.h"
 
@@ -109,8 +110,16 @@ inline bool SchemeApplies(const Game& game) {
 struct Hands {
     /// The equipment slot whose place on the body the free hand is in, -1 for none.
     int other_slot{-1};
+    /// The same for the gun hand, while the gun hangs (it can take equipment then too).
+    int gun_slot{-1};
     /// The free hand is on the gun (its front grip, or right by it).
     bool other_on_gun{};
+    /// How far the free hand is from where the gun in the hand is held with the other hand (its
+    /// handguard, see FrontGrip), metres: a squeeze within Mapper::FrontTake takes the front grip.
+    float other_front_distance{1e9f};
+    /// How far the free hand is from the middle of the gun's magazine, metres: nearer it than the
+    /// front grip, the squeeze is the reload's (a magazine pulled out by hand).
+    float other_magazine_distance{1e9f};
     /// The manual reload has the free hand (a magazine out of the gun or in the hand, or the hand
     /// at the charging handle while a rack is wanted).
     bool other_busy{};
@@ -131,7 +140,73 @@ struct Output {
     bool other_grip_owned{};
     /// The free hand has just come into a usable place on the body (a tick in that hand).
     bool place_entered{};
+    /// The same for the gun hand.
+    bool gun_place_entered{};
+    /// The free hand holds the gun's front grip (taken this update: `front_taken`, let go:
+    /// `front_let_go`).
+    bool front_grip{};
+    bool front_taken{};
+    bool front_let_go{};
+    /// The hand that holds equipment out (or the detonator) is the gun hand.
+    bool equipment_in_gun_hand{};
+    /// A fresh squeeze of that hand this update (see Mapper::OtherWhy, GunHandWhy).
+    bool other_pressed{};
+    bool gun_pressed{};
 };
+
+/// Why a squeeze went where it went, for the log: one per fresh squeeze of either hand.
+enum class Why {
+    None,
+    NotInMatch,
+    Reload,
+    Place,
+    Underbarrel,
+    Detonator,
+    OtherHandHasEquipment,
+    FrontGrip,
+    Interact,
+    NothingToInteract,
+    OnTheGun,
+    Magazine,
+    GunInHand,
+    Weapon,
+    Afterlife,
+};
+
+inline const char* WhyText(Why why) {
+    switch (why) {
+    case Why::NotInMatch:
+        return "not in a match";
+    case Why::Reload:
+        return "the reload has the hand";
+    case Why::Place:
+        return "in an equipment place";
+    case Why::Underbarrel:
+        return "slot 0 is the underbarrel's";
+    case Why::Detonator:
+        return "the slot holds the detonator";
+    case Why::OtherHandHasEquipment:
+        return "the other hand holds equipment";
+    case Why::FrontGrip:
+        return "on the gun's front grip";
+    case Why::Interact:
+        return "something to interact with";
+    case Why::NothingToInteract:
+        return "nothing there (no place, nothing to interact with)";
+    case Why::OnTheGun:
+        return "by the gun, not at its front grip";
+    case Why::Magazine:
+        return "by the gun's magazine (the reload's)";
+    case Why::Weapon:
+        return "at a weapon (the gun hold's)";
+    case Why::GunInHand:
+        return "the grip holds the gun";
+    case Why::Afterlife:
+        return "dead (Afterlife)";
+    default:
+        return "-";
+    }
+}
 
 inline Vec3 Plus(const Vec3& a, const Vec3& b) {
     return {a.x + b.x, a.y + b.y, a.z + b.z};
@@ -260,9 +335,11 @@ struct BodyPlaces {
     /// The spare magazines at the free hand's hip.
     static constexpr Vec3 Magazines{-0.21f, -0.56f, 0.06f};
     static constexpr float MagazinesRadius = 0.12f;
-    /// Equipment slot 0 high on the chest on the free hand's side, slot 1 on the gun hand's.
-    static constexpr Vec3 Slots[2]{{-0.15f, -0.12f, 0.13f}, {0.15f, -0.12f, 0.13f}};
-    static constexpr float SlotRadius = 0.10f;
+    /// Equipment slot 0 high on the chest on the free hand's side, slot 1 on the gun hand's: taken
+    /// within SlotRadius, and a hand already in one stays in it to SlotRadius + SlotKeep.
+    static constexpr Vec3 Slots[2]{{-0.17f, -0.08f, 0.16f}, {0.17f, -0.08f, 0.16f}};
+    static constexpr float SlotRadius = 0.12f;
+    static constexpr float SlotKeep = 0.04f;
 
     /// The body from the eyes, the head's turn and the chest's heading (see Facing).
     static Body From(const Vec3& eyes, const Quat& head, float facing_yaw, bool gun_right) {
@@ -296,14 +373,18 @@ struct BodyPlaces {
         return std::min(rod, magazine) - radius;
     }
 
-    /// The slot whose place `hand` is in, -1 for none.
-    static int SlotAt(const Vec3& hand, const Body& body) {
-        for (int slot = 0; slot < 2; ++slot) {
-            if (Distance(hand, body.At(Slots[slot])) <= SlotRadius) {
-                return slot;
-            }
-        }
-        return -1;
+    /// The slot nearer `hand` and how far its place is.
+    static std::pair<int, float> NearestSlot(const Vec3& hand, const Body& body) {
+        const float d0 = Distance(hand, body.At(Slots[0]));
+        const float d1 = Distance(hand, body.At(Slots[1]));
+        return d0 <= d1 ? std::pair{0, d0} : std::pair{1, d1};
+    }
+
+    /// The slot whose place `hand` is in, -1 for none; `was`, the slot it was in, holds it a
+    /// little further out.
+    static int SlotAt(const Vec3& hand, const Body& body, int was = -1) {
+        const auto [slot, distance] = NearestSlot(hand, body);
+        return distance <= SlotRadius + (slot == was ? SlotKeep : 0.0f) ? slot : -1;
     }
 
     /// The weapon whose place the gun hand is at (the nearer one where both reach), none if neither.
@@ -336,6 +417,24 @@ struct BodyPlaces {
         const Vec3 z = Times(body.Way(muzzle), -1.0f);
         const Vec3 y = body.Way(top);
         return {body.At(grip), FromAxes(CrossProduct(y, z), y, z)};
+    }
+};
+
+/// Where the free hand holds the gun in the gun hand: along a rifle's handguard, from `RifleFrom`
+/// to `RifleTo` ahead of the gun hand along the barrel the game shows; round a pistol's grip.
+struct FrontGrip {
+    static constexpr float RifleFrom = 0.15f;
+    static constexpr float RifleTo = 0.60f;
+    static constexpr float PistolFrom = -0.05f;
+    static constexpr float PistolTo = 0.10f;
+
+    /// How far `free` is from that stretch: `gun_hand` is the gun hand, `barrel` the unit way the
+    /// gun points.
+    static float Distance(const Vec3& free, const Vec3& gun_hand, const Vec3& barrel, bool pistol) {
+        const float from = pistol ? PistolFrom : RifleFrom;
+        const float to = pistol ? PistolTo : RifleTo;
+        return SegmentDistance(free, Plus(gun_hand, Times(barrel, from)),
+                               Plus(gun_hand, Times(barrel, to)));
     }
 };
 
@@ -407,7 +506,21 @@ public:
     /// cancel before the release (a release first would throw it).
     static constexpr double CancelHold = 0.4;
 
-    enum class Hold { None, Equipment, Cancelling, Detonator, Blocked, Interact, Afterlife };
+    /// The free hand takes the front grip within `FrontTake` of it (see Hands) and keeps it while
+    /// squeezed up to `FrontKeep` away.
+    static constexpr float FrontTake = 0.12f;
+    static constexpr float FrontKeep = 0.30f;
+
+    enum class Hold {
+        None,
+        Equipment,
+        Cancelling,
+        Detonator,
+        Blocked,
+        Interact,
+        Afterlife,
+        FrontGrip
+    };
 
     Output Update(double now, const Controls& in, const Game& game, const Hands& hands) {
         Output out;
@@ -449,7 +562,8 @@ public:
 
         Stick(now, in, game, camera, out);
         OtherHand(now, in, game, hands, out);
-        GunHand(in, game, hands, camera, out);
+        GunHand(now, in, game, hands, camera, out);
+        Buttons(now, out);
         return out;
     }
 
@@ -459,15 +573,41 @@ public:
     }
 
     Hold OtherHold() const {
-        return hold;
+        return other.hold;
     }
+    Hold GunHandHold() const {
+        return gun.hold;
+    }
+    /// The slot of the equipment held out (by either hand), or of the last one.
     int HeldSlot() const {
-        return slot;
+        return HoldsItem(gun.hold) ? gun.slot : other.slot;
+    }
+    /// Why the last fresh squeeze of each hand went where it went.
+    Why OtherWhy() const {
+        return other.why;
+    }
+    Why GunHandWhy() const {
+        return gun.why;
     }
 
 private:
+    struct HandState {
+        bool grip_was{};
+        bool trigger_was{};
+        bool owned{};
+        int last_place{-1};
+        Hold hold{Hold::None};
+        int slot{0};
+        double cancel_from{};
+        double detonate_until{};
+        Why why{Why::None};
+    };
+
     static bool Squeezed(float value, bool was) {
         return was ? value >= Open : value >= Held;
+    }
+    static bool HoldsItem(Hold hold) {
+        return hold == Hold::Equipment || hold == Hold::Cancelling || hold == Hold::Detonator;
     }
 
     void Stick(double now, const Controls& in, const Game& game, bool camera, Output& out) {
@@ -512,133 +652,212 @@ private:
         out.stick_y = 0.0f;
     }
 
-    void OtherHand(double now, const Controls& in, const Game& game, const Hands& hands,
-                   Output& out) {
-        const bool squeezed = Squeezed(in.other_grip, grip_was);
-        const bool pressed = squeezed && !grip_was;
-        const bool let_go = !squeezed && grip_was;
-        grip_was = squeezed;
-        const bool trigger = Squeezed(in.other_trigger, trigger_was);
-        const bool trigger_pressed = trigger && !trigger_was;
-        trigger_was = trigger;
-
-        const int usable_slot =
-            hands.other_slot == 0 && game.underbarrel ? -1 : hands.other_slot;
-        if (usable_slot >= 0 && usable_slot != last_place && hold == Hold::None &&
-            game.in_match && !hands.other_busy) {
-            out.place_entered = true;
+    /// A squeeze in an equipment place: the slot's item, unless the game has given that slot to
+    /// something else.
+    static void TakeFromPlace(HandState& hand, int place, const Game& game) {
+        hand.slot = place;
+        if (place == 0 && game.underbarrel) {
+            hand.hold = Hold::Blocked;
+            hand.why = Why::Underbarrel;
+        } else if (game.detonator_slot == place) {
+            hand.hold = Hold::Detonator;
+            hand.detonate_until = 0.0;
+            hand.why = Why::Detonator;
+        } else {
+            hand.hold = Hold::Equipment;
+            hand.why = Why::Place;
         }
-        last_place = usable_slot;
+    }
 
-        if (pressed && hold == Hold::None) {
-            if (game.death_cam) {
-                hold = Hold::Afterlife;
-            } else if (!game.in_match || hands.other_busy) {
-                // The reload's, or nothing of ours.
-            } else if (hands.other_slot >= 0) {
-                slot = hands.other_slot;
-                if (slot == 0 && game.underbarrel) {
-                    hold = Hold::Blocked;
-                } else if (game.detonator_slot == slot) {
-                    hold = Hold::Detonator;
-                    detonate_until = 0.0;
-                } else {
-                    hold = Hold::Equipment;
-                }
-            } else if (!hands.other_on_gun && game.interact_focus) {
-                hold = Hold::Interact;
-            }
-        }
-
-        switch (hold) {
+    /// What a hand that holds something does this update: let go, cancel, set off.
+    static void Tend(HandState& hand, double now, bool let_go, bool trigger_pressed, int place,
+                     const Game& game) {
+        switch (hand.hold) {
         case Hold::Equipment:
             if (let_go) {
-                if (hands.other_slot == slot && game.previewing) {
-                    hold = Hold::Cancelling;
-                    cancel_from = now;
+                if (place == hand.slot && game.previewing) {
+                    hand.hold = Hold::Cancelling;
+                    hand.cancel_from = now;
                 } else {
-                    hold = Hold::None;
+                    hand.hold = Hold::None;
                 }
             } else if (!game.in_match || game.death_cam) {
-                hold = Hold::None;
+                hand.hold = Hold::None;
             }
             break;
         case Hold::Cancelling:
-            if (now - cancel_from >= CancelHold) {
-                hold = Hold::None;
+            if (now - hand.cancel_from >= CancelHold) {
+                hand.hold = Hold::None;
             }
             break;
         case Hold::Detonator:
             if (let_go || !game.in_match || game.death_cam) {
-                hold = Hold::None;
-            } else if (trigger_pressed && now >= detonate_until && game.detonator_slot == slot) {
-                detonate_until = now + Detonate;
+                hand.hold = Hold::None;
+            } else if (trigger_pressed && now >= hand.detonate_until &&
+                       game.detonator_slot == hand.slot) {
+                hand.detonate_until = now + Detonate;
             }
             break;
         case Hold::Blocked:
         case Hold::Interact:
         case Hold::Afterlife:
+        case Hold::FrontGrip:
             if (let_go) {
-                hold = Hold::None;
+                hand.hold = Hold::None;
             }
             break;
         case Hold::None:
             break;
         }
-
-        const std::uint32_t slot_button = slot == 0 ? L1 : L2;
-        switch (hold) {
-        case Hold::Equipment:
-            out.buttons |= slot_button;
-            break;
-        case Hold::Cancelling:
-            out.buttons |= slot_button;
-            if (now - cancel_from < Pulse) {
-                out.buttons |= Triangle;
-            }
-            break;
-        case Hold::Detonator:
-            if (now < detonate_until) {
-                out.buttons |= slot_button;
-            }
-            break;
-        case Hold::Interact:
-            out.buttons |= Cross;
-            break;
-        case Hold::Afterlife:
-            out.buttons |= L1;
-            break;
-        default:
-            break;
-        }
-        // The underbarrel: the free hand's trigger with that hand on the gun.
-        if (hold == Hold::None && game.in_match && game.underbarrel && hands.other_on_gun &&
-            trigger) {
-            out.buttons |= L1;
-        }
-        // A squeeze this layer took stays its own until let go, whatever it became meanwhile.
-        if (pressed) {
-            owned_squeeze = hold != Hold::None;
-        }
-        if (!squeezed) {
-            owned_squeeze = false;
-        }
-        out.other_grip_owned = hold != Hold::None || owned_squeeze;
     }
 
-    void GunHand(const Controls& in, const Game& game, const Hands& hands, bool camera,
-                 Output& out) {
-        const bool squeezed = Squeezed(in.gun_grip, gun_grip_was);
-        if (squeezed && !gun_grip_was) {
-            gun_interact = game.in_match && !camera && hands.gun_free && game.interact_focus;
+    void OtherHand(double now, const Controls& in, const Game& game, const Hands& hands,
+                   Output& out) {
+        HandState& hand = other;
+        const bool squeezed = Squeezed(in.other_grip, hand.grip_was);
+        const bool pressed = squeezed && !hand.grip_was;
+        const bool let_go = !squeezed && hand.grip_was;
+        hand.grip_was = squeezed;
+        const bool trigger = Squeezed(in.other_trigger, hand.trigger_was);
+        const bool trigger_pressed = trigger && !hand.trigger_was;
+        hand.trigger_was = trigger;
+        out.other_pressed = pressed;
+
+        const int usable_slot =
+            hands.other_slot == 0 && game.underbarrel ? -1 : hands.other_slot;
+        if (usable_slot >= 0 && usable_slot != hand.last_place && hand.hold == Hold::None &&
+            game.in_match && !hands.other_busy) {
+            out.place_entered = true;
+        }
+        hand.last_place = usable_slot;
+
+        const bool was_front = hand.hold == Hold::FrontGrip;
+        if (pressed && hand.hold == Hold::None) {
+            if (game.death_cam) {
+                hand.hold = Hold::Afterlife;
+                hand.why = Why::Afterlife;
+            } else if (!game.in_match) {
+                hand.why = Why::NotInMatch;
+            } else if (hands.other_busy) {
+                hand.why = Why::Reload;
+            } else if (hands.other_slot >= 0) {
+                if (HoldsItem(gun.hold)) {
+                    hand.why = Why::OtherHandHasEquipment;
+                } else {
+                    TakeFromPlace(hand, hands.other_slot, game);
+                }
+            } else if (hands.gun_held && hands.other_front_distance <= FrontTake &&
+                       hands.other_front_distance <= hands.other_magazine_distance) {
+                hand.hold = Hold::FrontGrip;
+                hand.why = Why::FrontGrip;
+            } else if (hands.other_on_gun) {
+                hand.why = hands.other_magazine_distance < hands.other_front_distance
+                               ? Why::Magazine
+                               : Why::OnTheGun;
+            } else if (game.interact_focus) {
+                hand.hold = Hold::Interact;
+                hand.why = Why::Interact;
+            } else {
+                hand.why = Why::NothingToInteract;
+            }
+        }
+        Tend(hand, now, let_go, trigger_pressed, hands.other_slot, game);
+        if (hand.hold == Hold::FrontGrip &&
+            (!hands.gun_held || !game.in_match || hands.other_front_distance > FrontKeep)) {
+            hand.hold = Hold::None;
+        }
+        out.front_grip = hand.hold == Hold::FrontGrip;
+        out.front_taken = out.front_grip && !was_front;
+        out.front_let_go = was_front && !out.front_grip;
+
+        // The underbarrel: the free hand's trigger with that hand on the gun.
+        if (game.in_match && game.underbarrel && trigger &&
+            (out.front_grip || (hand.hold == Hold::None && hands.other_on_gun))) {
+            out.buttons |= L1;
+        }
+        // A squeeze this layer took stays its own until let go, whatever it became meanwhile (a
+        // hand on the front grip pulls no magazine out).
+        if (pressed) {
+            hand.owned = hand.hold != Hold::None;
         }
         if (!squeezed) {
-            gun_interact = false;
+            hand.owned = false;
         }
-        gun_grip_was = squeezed;
-        if (gun_interact) {
-            out.buttons |= Cross;
+        out.other_grip_owned = hand.hold != Hold::None || hand.owned;
+    }
+
+    void GunHand(double now, const Controls& in, const Game& game, const Hands& hands,
+                 bool camera, Output& out) {
+        HandState& hand = gun;
+        const bool squeezed = Squeezed(in.gun_grip, hand.grip_was);
+        const bool pressed = squeezed && !hand.grip_was;
+        const bool let_go = !squeezed && hand.grip_was;
+        hand.grip_was = squeezed;
+        const bool trigger = Squeezed(in.gun_trigger, hand.trigger_was);
+        const bool trigger_pressed = trigger && !hand.trigger_was;
+        hand.trigger_was = trigger;
+        out.gun_pressed = pressed;
+
+        const int place = hands.gun_held ? -1 : hands.gun_slot;
+        const int usable_slot = place == 0 && game.underbarrel ? -1 : place;
+        if (usable_slot >= 0 && usable_slot != hand.last_place && hand.hold == Hold::None &&
+            game.in_match) {
+            out.gun_place_entered = true;
         }
+        hand.last_place = usable_slot;
+
+        if (pressed && hand.hold == Hold::None) {
+            if (!game.in_match || camera) {
+                hand.why = Why::NotInMatch;
+            } else if (hands.gun_held) {
+                hand.why = Why::GunInHand;
+            } else if (place >= 0) {
+                if (HoldsItem(other.hold)) {
+                    hand.why = Why::OtherHandHasEquipment;
+                } else {
+                    TakeFromPlace(hand, place, game);
+                }
+            } else if (!hands.gun_free) {
+                hand.why = Why::Weapon;
+            } else if (game.interact_focus) {
+                hand.hold = Hold::Interact;
+                hand.why = Why::Interact;
+            } else {
+                hand.why = Why::NothingToInteract;
+            }
+        }
+        Tend(hand, now, let_go, trigger_pressed, place, game);
+    }
+
+    void Buttons(double now, Output& out) {
+        for (const HandState* hand : {&other, &gun}) {
+            const std::uint32_t slot_button = hand->slot == 0 ? L1 : L2;
+            switch (hand->hold) {
+            case Hold::Equipment:
+                out.buttons |= slot_button;
+                break;
+            case Hold::Cancelling:
+                out.buttons |= slot_button;
+                if (now - hand->cancel_from < Pulse) {
+                    out.buttons |= Triangle;
+                }
+                break;
+            case Hold::Detonator:
+                if (now < hand->detonate_until) {
+                    out.buttons |= slot_button;
+                }
+                break;
+            case Hold::Interact:
+                out.buttons |= Cross;
+                break;
+            case Hold::Afterlife:
+                out.buttons |= L1;
+                break;
+            default:
+                break;
+            }
+        }
+        out.equipment_in_gun_hand = HoldsItem(gun.hold);
     }
 
     Dir stick_dir{Dir::None};
@@ -646,16 +865,8 @@ private:
     std::uint32_t pulse_buttons{};
     bool was_camera{};
     bool a_spent{};
-    bool grip_was{};
-    bool trigger_was{};
-    bool owned_squeeze{};
-    int last_place{-1};
-    Hold hold{Hold::None};
-    int slot{0};
-    double cancel_from{};
-    double detonate_until{};
-    bool gun_grip_was{};
-    bool gun_interact{};
+    HandState other;
+    HandState gun;
 };
 
 /// The gun hand's grip holds the gun. Let go, the gun hangs where it belongs (the rifle across

@@ -20,21 +20,24 @@ const PIXEL_FORMAT: &[u8] = b"PF_B8G8R8A8\0";
 const FIRST_CONTACT: &str = "Firewall/Content/FirstContact/Art/UI/Global/Textures/";
 const MAIN: &str = "Firewall/Content/Main/Art/UI/Textures/";
 
-/// What a texture shows: a gamepad button, the directional buttons, or the down one alone.
+/// What a texture shows: a gamepad button, the same in the menus, the interact prompt's button,
+/// the directional buttons, or the down one alone.
 #[derive(Clone, Copy)]
 enum Shows {
     Button(&'static str),
+    Menu(&'static str),
+    Interact,
     Dpad,
     DpadDown,
 }
 
 /// The game's textures replaced: folder, name, the style of the icon and what it shows.
 const TARGETS: &[(&str, &str, &str, Shows)] = &[
-    (FIRST_CONTACT, "T_PlayStation_Cross_Button_256", "menu", Shows::Button("cross")),
-    (FIRST_CONTACT, "T_PlayStation_Cross_Button_Select_256", "menu-select", Shows::Button("cross")),
-    (FIRST_CONTACT, "T_PlayStation_Circle_Button_256", "menu", Shows::Button("circle")),
-    (FIRST_CONTACT, "T_PlayStation_Circle_Button_Select_256", "menu-select", Shows::Button("circle")),
-    (MAIN, "Icons/Interact/Playstation4/T_InteractPS4X_01_01_Icon", "interact", Shows::Button("cross")),
+    (FIRST_CONTACT, "T_PlayStation_Cross_Button_256", "menu", Shows::Menu("cross")),
+    (FIRST_CONTACT, "T_PlayStation_Cross_Button_Select_256", "menu-select", Shows::Menu("cross")),
+    (FIRST_CONTACT, "T_PlayStation_Circle_Button_256", "menu", Shows::Menu("circle")),
+    (FIRST_CONTACT, "T_PlayStation_Circle_Button_Select_256", "menu-select", Shows::Menu("circle")),
+    (MAIN, "Icons/Interact/Playstation4/T_InteractPS4X_01_01_Icon", "interact", Shows::Interact),
     (MAIN, "Icons/Locator/Controllers/Dualshock/T_Dualshock_Cross_01_Icon", "hud", Shows::Button("cross")),
     (MAIN, "Icons/Locator/Controllers/Dualshock/T_Dualshock_Circle_01_Icon", "hud", Shows::Button("circle")),
     (MAIN, "Icons/Locator/Controllers/Dualshock/T_Dualshock_Square_01_Icon", "hud", Shows::Button("square")),
@@ -109,23 +112,64 @@ fn pixels(uexp: &[u8], width: usize) -> Option<std::ops::Range<usize>> {
     (fits && width % 8 == 0 && start + len <= uexp.len()).then_some(start..start + len)
 }
 
-/// `uexp` with the pixels of the icon, or none when the texture or the icon is not as expected.
-fn replaced(uexp: &[u8], icon: &Icon) -> Option<Vec<u8>> {
-    let range = pixels(uexp, icon.width)?;
-    let mut rows = Vec::with_capacity(range.len());
-    ZlibDecoder::new(icon.packed).take(range.len() as u64 + 1).read_to_end(&mut rows).ok()?;
+/// The icon's pixels, rows of four bytes a pixel, and its width.
+fn picture(icon: &Icon) -> Option<(Vec<u8>, usize)> {
+    let len = icon.width * icon.width * 4;
+    let mut rows = Vec::with_capacity(len);
+    ZlibDecoder::new(icon.packed).take(len as u64 + 1).read_to_end(&mut rows).ok()?;
+    (rows.len() == len).then_some((rows, icon.width))
+}
+
+/// A picture half as wide: each pixel the four it covers, their colours weighted by their alpha.
+fn halved(rows: &[u8], width: usize) -> Vec<u8> {
+    let half = width / 2;
+    let mut out = vec![0u8; half * half * 4];
+    for y in 0..half {
+        for x in 0..half {
+            let at = |dx: usize, dy: usize| ((2 * y + dy) * width + 2 * x + dx) * 4;
+            let four = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
+            let alpha: u32 = four.iter().map(|&p| rows[p + 3] as u32).sum();
+            let to = (y * half + x) * 4;
+            for c in 0..3 {
+                let sum: u32 = four.iter().map(|&p| rows[p + c] as u32 * rows[p + 3] as u32).sum();
+                out[to + c] = if alpha == 0 { 0 } else { ((sum + alpha / 2) / alpha) as u8 };
+            }
+            out[to + 3] = ((alpha + 2) / 4) as u8;
+        }
+    }
+    out
+}
+
+/// The picture of the icon named "<style>/<input>": the file's own, or for a directional-button
+/// style without that input, the HUD's button at half its size.
+fn picture_of(icons: &HashMap<&'static str, Icon>, name: &str) -> Option<(Vec<u8>, usize)> {
+    if let Some(icon) = icons.get(name) {
+        return picture(icon);
+    }
+    let (style, input) = name.split_once('/')?;
+    if !style.starts_with("dpad") {
+        return None;
+    }
+    let (rows, width) = picture(icons.get(format!("hud/{input}").as_str())?)?;
+    Some((halved(&rows, width), width / 2))
+}
+
+/// `uexp` with the pixels of the picture, or none when the texture is not as expected.
+fn replaced(uexp: &[u8], rows: &[u8], width: usize) -> Option<Vec<u8>> {
+    let range = pixels(uexp, width)?;
     if rows.len() != range.len() {
         return None;
     }
     let mut out = uexp.to_vec();
-    out[range].copy_from_slice(&tiled(&rows, icon.width));
+    out[range].copy_from_slice(&tiled(rows, width));
     Some(out)
 }
 
 /// The icon of each texture for `spec` ("<button>=<input>,...;<shift input>", as
-/// `Settings::icons_spec` writes it; "dpaddown=<input>" among the bindings gives d-pad down an input
-/// of its own): the texture's name in the pak without its extension, and the name of the icon. A
-/// button bound to nothing keeps the game's own picture.
+/// `Settings::icons_spec` writes it): the texture's name in the pak without its extension, and the
+/// name of the icon. Among the bindings, "dpaddown=<input>" gives d-pad down an input of its own,
+/// "interact=<input>" the interact prompt, and "menucross=" / "menucircle=" the menus' buttons; each
+/// falls back to the plain binding. A button bound to nothing keeps the game's own picture.
 fn chosen(spec: &str) -> Vec<(String, String)> {
     let (bindings, shift) = spec.split_once(';').unwrap_or((spec, ""));
     let bound: HashMap<&str, &str> = bindings.split(',').filter_map(|b| b.split_once('=')).collect();
@@ -134,6 +178,8 @@ fn chosen(spec: &str) -> Vec<(String, String)> {
         .filter_map(|(folder, name, style, shows)| {
             let input = match shows {
                 Shows::Button(button) => *bound.get(button)?,
+                Shows::Menu(button) => *bound.get(format!("menu{button}").as_str()).or_else(|| bound.get(button))?,
+                Shows::Interact => *bound.get("interact").or_else(|| bound.get("cross"))?,
                 Shows::Dpad => shift,
                 Shows::DpadDown => bound.get("dpaddown").copied().unwrap_or(shift),
             };
@@ -158,10 +204,10 @@ pub fn files(game_pak: &Path, spec: &str) -> Result<Vec<(String, Vec<u8>)>, Stri
     };
     let mut out = Vec::new();
     for (texture, icon) in wanted {
-        let Some(icon) = icons.get(icon.as_str()) else { continue };
+        let Some((rows, width)) = picture_of(&icons, &icon) else { continue };
         let (asset, data) = (format!("{texture}.uasset"), format!("{texture}.uexp"));
         let (Some(header), Some(uexp)) = (read(&asset), read(&data)) else { continue };
-        let Some(uexp) = replaced(&uexp, icon) else { continue };
+        let Some(uexp) = replaced(&uexp, &rows, width) else { continue };
         out.push((asset, header));
         out.push((data, uexp));
     }
@@ -202,13 +248,27 @@ mod tests {
         let inputs = ["a", "b", "x", "y", "lgrip", "rgrip", "ltrigger", "rtrigger", "lstick", "rstick", "menu"];
         for (_, _, style, shows) in TARGETS {
             let names: &[&str] = match shows {
-                Shows::Button(_) => &inputs,
+                Shows::Button(_) | Shows::Menu(_) | Shows::Interact => &inputs,
                 Shows::Dpad | Shows::DpadDown => &["rgrip", "lgrip", "menu", "rstick"],
             };
             for input in names {
                 assert!(all.contains_key(format!("{style}/{input}").as_str()), "{style}/{input}");
             }
         }
+    }
+
+    #[test]
+    fn a_directional_style_without_the_input_takes_the_hud_button_at_half_size() {
+        let all = icons();
+        let (own, width) = picture_of(&all, "dpad-down/rgrip").unwrap();
+        assert_eq!((own.len(), width), (128 * 128 * 4, 128));
+        let (a, width) = picture_of(&all, "dpad-down/a").unwrap();
+        let (hud, _) = picture(&all["hud/a"]).unwrap();
+        assert_eq!((a.len(), width, a), (128 * 128 * 4, 128, halved(&hud, 256)));
+        assert!(picture_of(&all, "label/pedal").is_none() && picture_of(&all, "menu/none").is_none());
+        // Four pixels to one: colour weighted by alpha, alpha the mean.
+        let rows = [10, 20, 30, 255, 0, 0, 0, 0, 30, 40, 50, 255, 99, 99, 99, 0];
+        assert_eq!(halved(&rows, 2), vec![20, 30, 40, 128]);
     }
 
     #[test]
@@ -228,19 +288,19 @@ mod tests {
     #[test]
     fn only_the_pixels_of_a_fitting_texture_change() {
         let all = icons();
-        let icon = &all["menu/a"];
-        let len = icon.width * icon.width * 4;
-        let before = texture(icon.width as i32, 1, &vec![0x33u8; len]);
-        let after = replaced(&before, icon).unwrap();
-        let range = pixels(&before, icon.width).unwrap();
+        let (rows, width) = picture(&all["menu/a"]).unwrap();
+        let len = width * width * 4;
+        let before = texture(width as i32, 1, &vec![0x33u8; len]);
+        let after = replaced(&before, &rows, width).unwrap();
+        let range = pixels(&before, width).unwrap();
         assert_eq!(after.len(), before.len());
         assert_eq!((&after[..range.start], &after[range.end..]), (&before[..range.start], &before[range.end..]));
         assert_ne!(after[range.clone()], before[range]);
         // Another size, more mips, or pixels kept elsewhere: left as it is.
-        assert!(replaced(&texture(128, 1, &vec![0u8; 128 * 128 * 4]), icon).is_none());
-        assert!(replaced(&texture(icon.width as i32, 2, &vec![0u8; len]), icon).is_none());
-        assert!(replaced(&texture(icon.width as i32, 1, &vec![0u8; len - 4]), icon).is_none());
-        assert!(replaced(b"not a texture", icon).is_none());
+        assert!(replaced(&texture(128, 1, &vec![0u8; 128 * 128 * 4]), &rows, width).is_none());
+        assert!(replaced(&texture(width as i32, 2, &vec![0u8; len]), &rows, width).is_none());
+        assert!(replaced(&texture(width as i32, 1, &vec![0u8; len - 4]), &rows, width).is_none());
+        assert!(replaced(b"not a texture", &rows, width).is_none());
     }
 
     #[test]
@@ -258,6 +318,11 @@ mod tests {
         // Bound to nothing or not named: the game's own picture stays.
         assert!(!swapped.contains_key("T_PlayStation_Circle_Button_256") && !swapped.contains_key("T_L2_01_ui"));
         assert!(of("").is_empty());
+        // The menus and the interact prompt may have inputs of their own.
+        let own = of("cross=a,circle=rstick,interact=lgrip,menucircle=x;rstick");
+        assert_eq!((own["T_InteractPS4X_01_01_Icon"].as_str(), own["T_Dualshock_Cross_01_Icon"].as_str()), ("interact/lgrip", "hud/a"));
+        assert_eq!((own["T_PlayStation_Circle_Button_256"].as_str(), own["T_Dualshock_Circle_01_Icon"].as_str()), ("menu/x", "hud/rstick"));
+        assert_eq!(own["T_PlayStation_Cross_Button_256"], "menu/a");
     }
 
     #[test]
@@ -267,17 +332,38 @@ mod tests {
         };
         let mode = crate::settings::Settings { mod_manual_reload: true, ..Default::default() }.icons_spec();
         let m = of(&mode);
-        assert_eq!(m["T_PlayStation_Circle_Button_256"], "menu/rstick");
+        // In a match: crouch on the stick, interacting with the free hand's grip, equipment on it.
+        assert_eq!((m["T_Dualshock_Circle_01_Icon"].as_str(), m["T_InteractPS4X_01_01_Icon"].as_str()), ("hud/rstick", "interact/lgrip"));
         assert_eq!((m["T_L1_01_ui"].as_str(), m["T_L2_01_ui"].as_str()), ("label/lgrip", "label/lgrip"));
         assert_eq!((m["T_Dualshock_Cross_01_Icon"].as_str(), m["T_Dualshock_Triangle_01_Icon"].as_str()), ("hud/a", "hud/y"));
         assert_eq!(m["FW_Spectator-Cam_Parts-Button_D-Pad"], "dpad/rstick");
-        // D-pad down is A in the mode, which has no d-pad icon: the game's own picture stays.
-        assert!(!m.contains_key("T_DPad_Down_01"));
-        assert_eq!(m.len(), TARGETS.len() - 1);
-        // Every icon the mode names is in the file.
+        // The menus keep the bindings, as the emulator does there.
+        assert_eq!((m["T_PlayStation_Circle_Button_256"].as_str(), m["T_PlayStation_Cross_Button_Select_256"].as_str()), ("menu/x", "menu-select/a"));
+        // D-pad down is A in the death cam: the HUD's A at half size.
+        assert_eq!(m["T_DPad_Down_01"], "dpad-down/a");
+        assert_eq!(m.len(), TARGETS.len());
         let all = icons();
-        assert!(m.values().all(|i| all.contains_key(i.as_str())));
+        assert!(m.values().all(|i| picture_of(&all, i).is_some()));
         // Without the mode the bindings decide, d-pad down with the others.
         assert_eq!(of(DEFAULTS)["T_DPad_Down_01"], "dpad-down/rgrip");
+    }
+
+    /// The icons alone in a pak, the full VR mode's unless `FZH_MOD_ICONS` gives a spec, from the
+    /// game pak of a real dump: for a bench run that builds its own mod pak, as a second pak in the
+    /// same folder (the game loads every pak there).
+    ///
+    ///   set FZH_MOD_GAME_PAK=<...\firewall\content\paks\firewall-ps4.pak>
+    ///   set FZH_MOD_OUT=<...\CUSA11182-mods\firewall\content\paks\zz-fzh-icons_P.pak>
+    ///   cargo test --lib live_icons_alone -- --ignored
+    #[test]
+    #[ignore]
+    fn live_icons_alone() {
+        let game_pak = std::path::PathBuf::from(std::env::var("FZH_MOD_GAME_PAK").expect("set FZH_MOD_GAME_PAK"));
+        let out = std::env::var("FZH_MOD_OUT").expect("set FZH_MOD_OUT");
+        let spec = std::env::var("FZH_MOD_ICONS")
+            .unwrap_or_else(|_| crate::settings::Settings { mod_manual_reload: true, ..Default::default() }.icons_spec());
+        let files = files(&game_pak, &spec).unwrap();
+        assert_eq!(files.len(), chosen(&spec).len() * 2, "every texture the spec names is replaced");
+        std::fs::write(out, pak::write(&files)).unwrap();
     }
 }
