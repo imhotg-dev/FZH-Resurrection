@@ -442,7 +442,7 @@ void FacingFollowsTheHead() {
     CHECK(Near(facing.Update(0.0, {}), 0.0f));
     CHECK(Near(HeadYaw(yawed(1.0f)), 1.0f));
     // A glance aside does not turn the body at once...
-    CHECK(Near(facing.Update(0.01, yawed(0.5f)), 0.0f, 0.01f));
+    CHECK(Near(facing.Update(0.01, yawed(0.4f)), 0.0f, 0.01f));
     // ...a turn further than the lag drags it along...
     CHECK(Near(facing.Update(0.02, yawed(1.5f)), 1.5f - Facing::Lag, 0.02f));
     // ...and it settles on the head's way while the head stays level.

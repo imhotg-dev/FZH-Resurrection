@@ -531,8 +531,10 @@ struct FrontGrip {
 /// head looking down at the body, to take something, does not turn it).
 class Facing {
 public:
-    static constexpr float Lag = 0.70f;
-    static constexpr double Settle = 3.0;
+    // (Live, 21 Dec, a player who stands and turns on their feet: with 40 degrees of lag and 3 s
+    // to settle the places stayed behind the body after each turn.)
+    static constexpr float Lag = 0.45f;
+    static constexpr double Settle = 1.0;
     static constexpr float Level = 0.42f;
 
     float Update(double now, const Quat& head) {
