@@ -2972,7 +2972,7 @@ static std::string ObjectName(u64 object);
 }
 static bool PauseMenuOpen(u64 controller);
 static void LogWalking(u64 pawn);
-static void ShellInHand(u64 world, u64 pawn);
+static void ShellInHand(u64 world, u64 pawn, u64 body);
 static std::atomic<bool> g_tube_gun{false};
 
 static void TendModeState() {
@@ -4072,6 +4072,30 @@ static constexpr EquipmentModel EquipmentModels[]{
 // Models are shrunk to fit a ball of this radius, cm.
 static constexpr float EquipmentFit = 6.5f;
 
+// A bone of the body's mesh in the world (its place and turn), if it can be read.
+static std::optional<WorldPlace> BoneInTheWorld(u64 body, const char16_t* bone) {
+    using SocketFn = void(PS4_SYSV_ABI*)(float*, u64, u64, u32);
+    if (body < 0x1000000000ULL || !Readable(body, 8)) {
+        return std::nullopt;
+    }
+    const u64 vt = *reinterpret_cast<const u64*>(body);
+    const u64 fn = Readable(vt + 0x3f8, 8) ? *reinterpret_cast<const u64*>(vt + 0x3f8) : 0;
+    if (!InTitleCode(fn)) {
+        return std::nullopt;
+    }
+    alignas(16) float xf[12]{0.0f, 0.0f, 0.0f, 1.0f};
+    reinterpret_cast<SocketFn>(fn)(xf, body, Pieces::Name(bone), 0);
+    const Core::Vr::Quat rot = Core::Vr::Normalize({xf[0], xf[1], xf[2], xf[3]});
+    if (!std::isfinite(xf[4]) || !std::isfinite(rot.w)) {
+        return std::nullopt;
+    }
+    return WorldPlace{rot, {xf[4], xf[5], xf[6]}, {1.0f, 1.0f, 1.0f}};
+}
+// The bone a hand holds things by (the weapon bone in its palm), for the free hand or the gun hand.
+static const char16_t* HandPropBone(bool gun_hand) {
+    return GunHandRight() == gun_hand ? u"r_weapon_ue" : u"l_weapon_ue";
+}
+
 struct SlotPiece {
     u64 item_class{};
     Kept piece{};
@@ -4177,10 +4201,16 @@ static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
                         }
                     }
                 }
-                if (const auto at = ToWorld(spot)) {
-                    Pieces::Place(s.detonator, level, *at,
-                                  s.detonator_model ? Core::Vr::Vec3{1.0f, 1.0f, 1.0f}
-                                                    : Core::Vr::Vec3{0.03f, 0.05f, 0.02f});
+                const Core::Vr::Vec3 size = s.detonator_model ? Core::Vr::Vec3{1.0f, 1.0f, 1.0f}
+                                                              : Core::Vr::Vec3{0.03f, 0.05f, 0.02f};
+                // In a hand it lies in the palm and turns with the hand.
+                const auto palm = g_detonator_slot.load() == slot
+                                      ? BoneInTheWorld(body, HandPropBone(g_detonator_gun_hand.load()))
+                                      : std::nullopt;
+                if (palm) {
+                    Pieces::Place(s.detonator, palm->rot, palm->pos, size);
+                } else if (const auto at = ToWorld(spot)) {
+                    Pieces::Place(s.detonator, level, *at, size);
                 }
             }
             if (s.detonator.at != 0 && waits != s.detonator_shown) {
@@ -4676,7 +4706,7 @@ static bool PauseMenuOpen(u64 controller) {
 // not know what they held or where it went (live, 21 Dec: 12 of 15 let go 30 to 70 cm from the
 // gun). A 12 gauge shell of the game's props is shown where that magazine is; the game fills the
 // gun from the one shell.
-static void ShellInHand(u64 world, u64 pawn) {
+static void ShellInHand(u64 world, u64 pawn, u64 body) {
     static u64 done_world = 0;
     static u32 done_gen = 0;
     static Kept shell{};
@@ -4714,8 +4744,10 @@ static void ShellInHand(u64 world, u64 pawn) {
                                            : "a white block (the shell did not load)");
     }
     if (want && shell.at != 0) {
-        const WorldPlace w = ReadWorld(root);
-        Pieces::Place(shell, w.rot, w.pos, {1.0f, 1.0f, 1.0f});
+        // In the palm, turning with the hand, twice its size (live, 22 Dec: at its own size where
+        // the magazine sits it could hardly be seen and lay oddly in the hand).
+        const WorldPlace w = BoneInTheWorld(body, HandPropBone(false)).value_or(ReadWorld(root));
+        Pieces::Place(shell, w.rot, w.pos, {2.0f, 2.0f, 2.0f});
     }
     if (shell.at != 0 && want != shown) {
         Pieces::Show(shell, want);
@@ -4777,6 +4809,13 @@ static void LogWalking(u64 pawn) {
         return;
     }
     told_ms = now;
+    float off = 0.0f;
+    if (const u64 root = Readable(pawn, 0x160) ? *reinterpret_cast<const u64*>(pawn + 0x158) : 0;
+        root >= 0x1000000000ULL && Readable(root, 0x1b0)) {
+        const Core::Vr::Vec3 ahead = Core::Vr::Rotate(ReadWorld(root).rot, {1.0f, 0.0f, 0.0f});
+        off = (std::atan2(v[1], v[0]) - std::atan2(ahead.y, ahead.x)) * 57.29578f;
+        off -= 360.0f * std::round(off / 360.0f);
+    }
     const auto number = [](u64 base, u32 at) {
         return at != 0 && Readable(base + at, 4) ? *reinterpret_cast<const float*>(base + at)
                                                  : -1.0f;
@@ -4787,11 +4826,12 @@ static void LogWalking(u64 pawn) {
     LOG_INFO(Lib_Move,
              "VR mode: walking at {:.0f} cm/s (max walk {:.0f}, crouched {:.0f}; the character's "
              "multipliers {:.2f} {:.2f}, its max walk {:.0f}, crouch walk {:.0f}; sprinting {}; "
-             "head at {:.0f} cm; gun arm free {:.0f}%)",
+             "head at {:.0f} cm; gun arm free {:.0f}%; moving {:.0f} degrees off the way the "
+             "character faces)",
              speed, number(comp, max_at), number(comp, crouched_at), number(pawn, pawn_floats[0]),
              number(pawn, pawn_floats[1]), number(pawn, pawn_floats[2]),
              number(pawn, pawn_floats[3]), sprinting, g_game_head_z.load(),
-             g_arm_free.load() * 100.0f);
+             g_arm_free.load() * 100.0f, off);
 }
 
 void PlayGunSound(Core::Vr::GunSound sound) {
@@ -4980,7 +5020,7 @@ static void TendWeapon(u64 anim) {
         SlungGunCopy(world_now, pawn_now, body);
         OtherWeaponOnBody(world_now, pawn_now);
         EquipmentOnBody(world_now, pawn_now, body);
-        ShellInHand(world_now, pawn_now);
+        ShellInHand(world_now, pawn_now, body);
         SoftenLeftHandSwitch(anim);
         TendArmReach(pawn_now);
     }

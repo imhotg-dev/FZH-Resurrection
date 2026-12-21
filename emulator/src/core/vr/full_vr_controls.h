@@ -157,6 +157,9 @@ inline bool SchemeApplies(const Game& game) {
 struct Hands {
     /// The equipment slot whose place on the body the free hand is in, -1 for none.
     int other_slot{-1};
+    /// The slot the free hand is in by the places' own size (its reach to take is wider): only
+    /// let go there is equipment put back, so that it can be placed or thrown close to the chest.
+    int other_cancel_slot{-1};
     /// The same for the gun hand, while the gun hangs (it can take equipment then too).
     int gun_slot{-1};
     /// The free hand is on the gun (its front grip, or right by it).
@@ -852,7 +855,7 @@ private:
                 hand.why = game.interact_focus ? Why::Interact : Why::NothingToInteract;
             }
         }
-        Tend(hand, now, let_go, trigger_pressed, hands.other_slot, game);
+        Tend(hand, now, let_go, trigger_pressed, hands.other_cancel_slot, game);
         if (hand.hold == Hold::FrontGrip &&
             (!hands.gun_held || !game.in_match || hands.other_front_distance > FrontKeep)) {
             hand.hold = Hold::None;

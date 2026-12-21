@@ -180,6 +180,7 @@ void EquipmentHeldThrownOrCancelled() {
     // the button let go.
     in.other_grip = 1.0f;
     hands.other_slot = 0;
+    hands.other_cancel_slot = 0;
     game.previewing = false;
     CHECK(Has(m.Update(2.0, in, game, hands), L1));
     game.previewing = true;

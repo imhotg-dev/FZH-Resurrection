@@ -1491,6 +1491,8 @@ struct OpenXrHost::Impl {
                                                            FullVr::BodyPlaces::FreeHandSlotRadius)
                               : -1;
             hands.other_slot = other_place;
+            hands.other_cancel_slot =
+                other_seen && body ? FullVr::BodyPlaces::SlotAt(*other_seen, *body) : -1;
             // The gun hand takes equipment too while the gun hangs (the places never reach a
             // weapon's grab, so a hand is in one or the other).
             gun_place = !gun.held && gun_at && body
