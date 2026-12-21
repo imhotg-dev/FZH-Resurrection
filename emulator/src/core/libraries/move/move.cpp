@@ -952,6 +952,12 @@ void SetEquipmentHeld(bool held, int slot, bool gun_hand) {
     g_equipment_slot.store(held ? slot : -1);
     g_equipment_gun_hand.store(held && gun_hand);
 }
+static std::atomic<int> g_detonator_slot{-1};
+static std::atomic<bool> g_detonator_gun_hand{false};
+void SetDetonatorHeld(int slot, bool gun_hand) {
+    g_detonator_slot.store(slot);
+    g_detonator_gun_hand.store(gun_hand);
+}
 void SetFrontGripTaken(bool taken) {
     g_left_grip_held.store(taken);
     g_grip_forced.store(taken);
@@ -2958,6 +2964,11 @@ static void KeepDominantHand(u64 pawn, bool setter_known) {
 // player's own controller and character as kept (see TendWeapon), each checked to be the same live
 // object first: the controller with no character is the death cam; the character it has must be
 // the kept one, or nothing is read from it.
+namespace GunSounds {
+static std::string ObjectName(u64 object);
+}
+static bool PauseMenuOpen(u64 controller);
+
 static void TendModeState() {
     using WeakGet = u64(PS4_SYSV_ABI*)(u64);
     using CallBool = u8(PS4_SYSV_ABI*)(u64);
@@ -2983,6 +2994,7 @@ static void TendModeState() {
                 return Readable(vt + at, 8) && *reinterpret_cast<const u64*>(vt + at) == want;
             };
             const bool knocked = p[0x1a79] != 0;
+            game.menu_open = PauseMenuOpen(controller_k.at);
             KeepDominantHand(pawn, slot(0xc90, 0x803813bd0ULL));
             game.in_match = true;
             game.eagle_eye = *reinterpret_cast<const u64*>(pawn + 0x1e00) != 0 && !knocked;
@@ -3097,14 +3109,14 @@ static void TendModeState() {
         game.eagle_eye != was.eagle_eye || game.detonator_slot != was.detonator_slot ||
         game.underbarrel != was.underbarrel || game.interact_focus != was.interact_focus ||
         game.previewing != was.previewing || game.weapon != was.weapon ||
-        game.pistol != was.pistol || game.life != was.life) {
+        game.pistol != was.pistol || game.life != was.life || game.menu_open != was.menu_open) {
         LOG_INFO(Lib_Move,
                  "VR mode: in match {}, death cam {}, Eagle Eye {}, previewing {}, detonator slot "
                  "{}, underbarrel {}, something to interact with {}, weapon {} of {} (pistol {}), "
-                 "character {}",
+                 "character {}, pause menu {}",
                  game.in_match, game.death_cam, game.eagle_eye, game.previewing,
                  game.detonator_slot, game.underbarrel, game.interact_focus, game.weapon,
-                 game.weapons, game.pistol, game.life);
+                 game.weapons, game.pistol, game.life, game.menu_open);
     }
     g_mode_game = game;
     g_mode_game_ms = RackNowMs();
@@ -4061,6 +4073,10 @@ struct SlotPiece {
     bool shown{};
     bool failed{};
     s64 let_go_at{-100000};
+    // The block that stands for the detonator while this slot's C4 waits.
+    Kept detonator{};
+    bool detonator_shown{};
+    bool detonator_failed{};
 };
 static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
     static u64 done_world = 0;
@@ -4070,6 +4086,7 @@ static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
         done_world = world;
         done_gen = g_world_gen;
         slots = {}; // the old world's pieces went with it
+        LOG_INFO(Lib_Move, "VR mode: the map is {}", GunSounds::ObjectName(world));
     }
     if (pawn < 0x1000000000ULL || !Readable(pawn, 0x1ea0) || body < 0x1000000000ULL ||
         !g_map.ok) {
@@ -4112,7 +4129,44 @@ static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
                          item_class == 0 ? "is empty now: its piece is gone" : "holds something else");
             }
             Pieces::Destroy(s.piece);
+            Pieces::Destroy(s.detonator);
             s = SlotPiece{.item_class = item_class};
+        }
+        {
+            // The detonator: at the slot's place while its C4 waits, in the hand that took it.
+            const bool waits = game.in_match && game.detonator_slot == slot;
+            if (waits && s.detonator.at == 0 && !s.detonator_failed) {
+                s.detonator = Pieces::Make(world, pawn, false, 0, "detonator block");
+                s.detonator_failed = s.detonator.at == 0;
+                LOG_INFO(Lib_Move, "Equipment on the body: slot {}'s C4 waits: its detonator {}",
+                         slot, s.detonator_failed ? "could not be shown" : "is shown at the place");
+            }
+            if (waits && s.detonator.at != 0) {
+                Core::Vr::Vec3 spot = place_body.At({Places::Slots[slot].x, Places::Slots[slot].y,
+                                                     Places::Slots[slot].z + 0.03f});
+                if (g_detonator_slot.load() == slot) {
+                    auto& runtime = Core::Vr::Runtime::Instance();
+                    const Core::Vr::DeviceState free_gun = runtime.GetFreeGunHand();
+                    if (g_detonator_gun_hand.load()) {
+                        if (free_gun.tracked) {
+                            spot = free_gun.pose.position;
+                        }
+                    } else if (const Core::Vr::DeviceState hand = runtime.GetOffHand();
+                               hand.tracked) {
+                        spot = hand.pose.position;
+                        if (float shift[3]; SeenFreeHandShift(shift)) {
+                            spot = Core::Vr::FullVr::Plus(spot, {shift[0], shift[1], shift[2]});
+                        }
+                    }
+                }
+                if (const auto at = ToWorld(spot)) {
+                    Pieces::Place(s.detonator, level, *at, {0.03f, 0.05f, 0.02f});
+                }
+            }
+            if (s.detonator.at != 0 && waits != s.detonator_shown) {
+                Pieces::Show(s.detonator, waits);
+                s.detonator_shown = waits;
+            }
         }
         if (item_class == 0) {
             continue;
@@ -4573,6 +4627,29 @@ static void Tend(u64 gun) {
 }
 
 } // namespace GunSounds
+
+// The pause menu is open over the match: the player controller's bPaused (AFWPlayerController,
+// next to its PauseMenuClass and PauseMenu in the 1.83 records; TogglePauseMenu sets it), found
+// by name once per controller class.
+static bool PauseMenuOpen(u64 controller) {
+    static u64 for_class = 0;
+    static u32 at = 0;
+    static u8 mask = 0;
+    if (controller < 0x1000000000ULL || !Readable(controller, 0x20)) {
+        return false;
+    }
+    const u64 cls = *reinterpret_cast<const u64*>(controller + 0x10);
+    if (cls != for_class) {
+        for_class = cls;
+        const u64 prop = GunSounds::FindProperty(cls, u"bPaused", Pieces::Name(u"BoolProperty"));
+        at = prop != 0 ? GunSounds::OffsetOf(prop) + *reinterpret_cast<const u8*>(prop + 0x71) : 0;
+        mask = prop != 0 ? *reinterpret_cast<const u8*>(prop + 0x73) : 0;
+        LOG_INFO(Lib_Move, "VR mode: the pause menu's switch (bPaused) is {} (+{:#x}, mask {:#x})",
+                 mask != 0 ? "found" : "not found: the menu keeps the mode's controls", at, mask);
+    }
+    return mask != 0 && Readable(controller + at, 1) &&
+           (*reinterpret_cast<const u8*>(controller + at) & mask) != 0;
+}
 
 void PlayGunSound(Core::Vr::GunSound sound) {
     GunSounds::g_wanted_ms.store(RackNowMs());

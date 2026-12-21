@@ -1414,6 +1414,7 @@ struct OpenXrHost::Impl {
             if (full_mode) {
                 Runtime::Instance().UpdateFreeGunHand({});
                 Libraries::Move::SetHandSqueeze(0.0f, 0.0f);
+                Libraries::Move::SetDetonatorHeld(-1, false);
             }
         }
         Input::HeadsetBindings::Result bound;
@@ -1482,7 +1483,8 @@ struct OpenXrHost::Impl {
                 other_seen = FullVr::Plus(*other_at, Vec3{shift[0], shift[1], shift[2]});
             }
             other_place = other_seen && body
-                              ? FullVr::BodyPlaces::SlotAt(*other_seen, *body, other_place)
+                              ? FullVr::BodyPlaces::SlotAt(*other_seen, *body, other_place,
+                                                           FullVr::BodyPlaces::FreeHandSlotRadius)
                               : -1;
             hands.other_slot = other_place;
             // The gun hand takes equipment too while the gun hangs (the places never reach a
@@ -1522,6 +1524,15 @@ struct OpenXrHost::Impl {
                 hands.other_front_distance = FullVr::FrontGrip::Distance(
                     *other_at, *gun_at, Rotate(Steered(*raw_pad).orientation, {0.0f, 0.0f, -1.0f}),
                     pistol);
+            }
+            // (In the free hand's wider reach into a slot, the gun's front grip under the hand
+            // wins.)
+            if (other_place >= 0 && other_seen && body &&
+                hands.other_front_distance <= FullVr::Mapper::FrontTake &&
+                FullVr::BodyPlaces::NearestSlot(*other_seen, *body).second >
+                    FullVr::BodyPlaces::SlotRadius) {
+                other_place = -1;
+                hands.other_slot = -1;
             }
             // (On a pistol the support hand cups the grip round its magazine: the grip wins.)
             if (float spot[3]; !pistol && other_at && Libraries::Move::MagazineSpot(spot)) {
@@ -1609,6 +1620,12 @@ struct OpenXrHost::Impl {
                 full_vr.OtherHold() == FullVr::Mapper::Hold::Equipment ||
                     full_vr.GunHandHold() == FullVr::Mapper::Hold::Equipment,
                 full_vr.HeldSlot(), mode_out.equipment_in_gun_hand);
+            {
+                const bool by_gun_hand = full_vr.GunHandHold() == FullVr::Mapper::Hold::Detonator;
+                const bool held =
+                    by_gun_hand || full_vr.OtherHold() == FullVr::Mapper::Hold::Detonator;
+                Libraries::Move::SetDetonatorHeld(held ? full_vr.HeldSlot() : -1, by_gun_hand);
+            }
             static constexpr std::array<std::pair<u32, Buttons>, 13> Map{{
                 {FullVr::Cross, Buttons::Cross},       {FullVr::Circle, Buttons::Circle},
                 {FullVr::Square, Buttons::Square},     {FullVr::Triangle, Buttons::Triangle},

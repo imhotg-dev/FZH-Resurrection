@@ -135,6 +135,8 @@ struct Game {
     bool underbarrel{};
     /// One of the character's interact components has something in focus.
     bool interact_focus{};
+    /// The pause menu is open over the match: it takes the classic bindings, as every menu does.
+    bool menu_open{};
     /// The d-pad direction that toggles the gun's attachment.
     Dir utility{Dir::Up};
     /// The character's weapons, the equipped one and the pistol among them (-1: not known).
@@ -148,7 +150,7 @@ struct Game {
 /// The scheme is the mode's in a match and in the death cam. Elsewhere (menus, the lobby, the
 /// loadout, loading) the classic bindings and the d-pad shift play, exactly as with the mode off.
 inline bool SchemeApplies(const Game& game) {
-    return game.in_match || game.death_cam;
+    return (game.in_match || game.death_cam) && !game.menu_open;
 }
 
 /// Where the hands are this frame.
@@ -421,6 +423,9 @@ struct BodyPlaces {
     /// within SlotRadius, and a hand already in one stays in it to SlotRadius + SlotKeep.
     static constexpr Vec3 Slots[2]{{-0.17f, -0.08f, 0.16f}, {0.17f, -0.08f, 0.16f}};
     static constexpr float SlotRadius = 0.12f;
+    /// The free hand takes no weapon from the body, so its reach into a slot is wider (live, 21
+    /// Dec: 25 of its squeezes landed 12 to 20 cm from a slot, against 22 inside).
+    static constexpr float FreeHandSlotRadius = 0.18f;
     static constexpr float SlotKeep = 0.04f;
 
     /// The body from the eyes, the head's turn and the chest's heading (see Facing).
@@ -464,9 +469,10 @@ struct BodyPlaces {
 
     /// The slot whose place `hand` is in, -1 for none; `was`, the slot it was in, holds it a
     /// little further out.
-    static int SlotAt(const Vec3& hand, const Body& body, int was = -1) {
+    static int SlotAt(const Vec3& hand, const Body& body, int was = -1,
+                      float radius = SlotRadius) {
         const auto [slot, distance] = NearestSlot(hand, body);
-        return distance <= SlotRadius + (slot == was ? SlotKeep : 0.0f) ? slot : -1;
+        return distance <= radius + (slot == was ? SlotKeep : 0.0f) ? slot : -1;
     }
 
     /// The weapon whose place the gun hand is at (the nearer one where both reach), none if neither.

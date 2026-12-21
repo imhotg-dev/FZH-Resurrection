@@ -69,6 +69,10 @@ Core::Vr::FullVr::Game ModeGame();
 /// A hand holds a grenade or a placeable out (its slot's button held): which slot, and whether
 /// it is the gun hand (the gun hanging) rather than the free hand; it is thrown from that hand.
 void SetEquipmentHeld(bool held, int slot = -1, bool gun_hand = false);
+/// The detonator of the C4 placed from `slot` is in a hand (-1: in none), the gun hand or the
+/// free one: the game has no model for it, so a small lit block stands for it, at the slot's place
+/// on the chest while the C4 waits and in that hand while held.
+void SetDetonatorHeld(int slot, bool gun_hand);
 /// The full VR mode's controls have the free hand on the gun's front grip (FullVr::Mapper): the
 /// free arm draws it there.
 void SetFrontGripTaken(bool taken);
