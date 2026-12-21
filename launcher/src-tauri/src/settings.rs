@@ -60,10 +60,11 @@ const DPAD_SHIFTS: &[&str] = &["rgrip", "lgrip", "menu", "rstick"];
 /// The controller icons of the full VR mode's fixed controls in a match (the emulator's `FullVr`):
 /// cross on A, interacting on the free (left) hand's grip, square on B, triangle on Y, R1 on X, the
 /// equipment's L1 and L2 on the left grip, circle on the right stick pushed down, the death cam's
-/// directions on the right stick, its d-pad down (the next objective's camera) on A. The menus' icons are added by
+/// directions on the right stick, its d-pad down (the next objective's camera) on A, and the
+/// tutorial's directions (the weapon's attachment up) on the right stick pushed alone. The menus' icons are added by
 /// `icons_spec`: there the bindings play.
 const FULL_VR_ICONS: &str =
-    "cross=a,interact=lgrip,circle=rstickdown,square=b,triangle=y,l1=lgrip,r1=x,l2=lgrip,r2=rtrigger,l3=lstick,r3=rstick,options=menu,dpaddown=a;rstick";
+    "cross=a,interact=lgrip,circle=rstickdown,square=b,triangle=y,l1=lgrip,r1=x,l2=lgrip,r2=rtrigger,l3=lstick,r3=rstick,options=menu,dpaddown=a,dpad=rstick;rstick";
 /// Where the left stick walks: where the weapon points, as the game has it, or where the head faces.
 const WALK_DIRECTIONS: &[&str] = &["weapon", "head"];
 /// Whose field of view the game draws: the host headset's own or a PlayStation VR's.

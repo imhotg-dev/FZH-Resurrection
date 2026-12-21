@@ -9,16 +9,23 @@ Needs Pillow and the launcher's font (run `npm install` in launcher/ first). The
 and the data: zlib of the rows, top to bottom, four bytes a pixel (blue, green, red, alpha).
 
 Styles, after the game textures they replace: `menu` and `menu-select` (the confirm and cancel hints
-of the menus), `interact` (the prompt in a match), `hud` (the spectator hints), `label` (the equipment
-labels of the weapon HUD) and `dpad`, `dpad-right`, `dpad-down` (the directional buttons of the
-spectator cameras, named after the input held while the right stick is pushed).
+of the menus), `interact` (the prompt in a match), `hud` (the spectator hints and the tutorial's
+buttons) and `hud-large` (the same, twice as wide), `label` (the equipment labels of the weapon HUD)
+and `dpad`, `dpad-right`, `dpad-down` (the directional buttons of the spectator cameras, named after
+the input held while the right stick is pushed).
+
+The tutorial's directional buttons are `direction` (the right stick pushed that way, named after it)
+or `pad-up`, `pad-down`, `pad-left`, `pad-right` (the input held and the right stick pushed). Its
+controller diagram is `diagram/touch` (the two controllers in lines) with `highlight` and
+`highlight-half` (half as wide, drawn over the same square) lighting one input's control, or none.
 """
 import argparse
 import struct
 import zlib
+from functools import cache, reduce
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 FONT = ROOT / "launcher/node_modules/@fontsource/barlow/files/barlow-latin-800-normal.woff"
@@ -43,8 +50,27 @@ INPUTS = {
 # A stick pushed one way: its letter and the way (down the picture is +1).
 PUSHED = {"rstickdown": ("R", 1), "rstickup": ("R", -1)}
 SHIFTS = ("rgrip", "lgrip", "menu", "rstick")
+WAYS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
+# Where each input is on the controllers: the side (+1 the right one) and the control.
+CONTROLS = {
+    "a": (1, "low"),
+    "b": (1, "high"),
+    "x": (-1, "low"),
+    "y": (-1, "high"),
+    "lgrip": (-1, "grip"),
+    "rgrip": (1, "grip"),
+    "ltrigger": (-1, "trigger"),
+    "rtrigger": (1, "trigger"),
+    "lstick": (-1, "stick"),
+    "rstick": (1, "stick"),
+    "menu": (-1, "menu"),
+    "rstickdown": (1, "stick"),
+    "rstickup": (1, "stick"),
+}
 
 WHITE = (248, 248, 248, 255)
+GREY = (190, 190, 190, 255)
+BLUE = (184, 208, 248, 255)
 CLEAR = (0, 0, 0, 0)
 
 
@@ -123,11 +149,73 @@ def menu(name, selected):
 
 def interact(name):
     grey = (96, 96, 96, 255)
-    return disc(512, name, 0.391, grey, grey, (184, 208, 248, 255), (184, 208, 248, 255), ring_width=0)
+    return disc(512, name, 0.391, grey, grey, BLUE, BLUE, ring_width=0)
 
 
-def hud(name):
-    return disc(256, name, 0.447, (24, 24, 24, 255), (64, 64, 64, 255), WHITE, (190, 190, 190, 255), ring_width=0.12)
+def hud(name, size=256):
+    return disc(size, name, 0.447, (24, 24, 24, 255), (64, 64, 64, 255), WHITE, GREY, ring_width=0.12)
+
+
+def direction(way):
+    """The right stick in the interact prompt's colours, its cap pushed `way` with an arrow."""
+    size = 256
+    dx, dy = WAYS[way]
+    image = canvas(size)
+    draw = ImageDraw.Draw(image)
+    x = y = size / 2
+    ring, cap = 62, 32
+    draw.ellipse(scaled(x - ring, y - ring, x + ring, y + ring), outline=(96, 96, 96, 255), width=8 * SCALE)
+    at = (x + dx * 26, y + dy * 26)
+    draw.ellipse(scaled(at[0] - cap, at[1] - cap, at[0] + cap, at[1] + cap), fill=BLUE)
+    text(draw, at[0], at[1] - 1, "R", 40, CLEAR)
+    arrow(draw, x + dx * 92, y + dy * 92, dx, dy, 16, BLUE)
+    return shrink(image, size)
+
+
+def touch(draw, cx, cy, s, side, lit=None):
+    """One controller seen from above in lines (side +1 is the right one), with the control `lit`
+    filled. Each shape clears what it covers, so the handle does not show through the face."""
+    width = round(s * 0.022 * SCALE)
+
+    def shape(kind, box, key=None, **kw):
+        on = key is not None and key == lit
+        getattr(draw, kind)(scaled(*box), fill=WHITE if on else CLEAR, outline=WHITE if on else GREY, width=width, **kw)
+
+    def dot(x, y, r, key):
+        shape("ellipse", (x - r, y - r, x + r, y + r), key)
+
+    shape("rounded_rectangle", (cx - s * 0.06, cy - s * 0.50, cx + s * 0.06, cy - s * 0.36), "trigger", radius=s * 0.05 * SCALE)
+    shape("rounded_rectangle", (cx - s * 0.14, cy, cx + s * 0.14, cy + s * 0.50), radius=s * 0.13 * SCALE)
+    gx = cx - side * s * 0.15
+    shape("rounded_rectangle", (gx - s * 0.045, cy + s * 0.20, gx + s * 0.045, cy + s * 0.40), "grip", radius=s * 0.04 * SCALE)
+    shape("ellipse", (cx - s * 0.27, cy - s * 0.40, cx + s * 0.27, cy + s * 0.14))
+    dot(cx - side * s * 0.10, cy - s * 0.22, s * 0.085, "stick")
+    dot(cx + side * s * 0.05, cy - s * 0.02, s * 0.052, "low")
+    dot(cx + side * s * 0.15, cy - s * 0.16, s * 0.052, "high")
+    dot(cx - side * s * 0.13, cy + s * 0.02, s * 0.03, "menu")
+
+
+@cache
+def pair(name=None):
+    """The two controllers, 1024 wide, with the control of input `name` lit."""
+    size, k = 1024, 2
+    side, lit = CONTROLS[name] if name else (0, None)
+    image = canvas(size)
+    draw = ImageDraw.Draw(image)
+    touch(draw, 128 * k, 250 * k, 400 * k, -1, lit if side < 0 else None)
+    touch(draw, 384 * k, 250 * k, 400 * k, 1, lit if side > 0 else None)
+    return shrink(image, size)
+
+
+def highlight(name, size):
+    """What lighting the control of `name` changes in the diagram, alone: drawn over the diagram at
+    the same square, it gives the diagram with that control lit."""
+    base, lit = pair(), pair(name if name in CONTROLS else None)
+    changed = [ImageChops.difference(a, b) for a, b in zip(base.split(), lit.split())]
+    mask = reduce(ImageChops.lighter, changed).point(lambda v: 255 if v else 0)
+    out = Image.new("RGBA", base.size, CLEAR)
+    out.paste(lit, mask=mask)
+    return out if size == base.size[0] else out.resize((size, size), Image.LANCZOS)
 
 
 def label(name):
@@ -153,22 +241,22 @@ def arrow(draw, x, y, dx, dy, size, fill):
     )
 
 
-def dpad(shift, direction):
+def dpad(shift, direction, size=128):
     """The input held, a plus, and the right stick with the way it is pushed."""
-    size = 128
+    k = size / 128
     image = canvas(size)
     draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle(scaled(3, 40, 55, 88), radius=12 * SCALE, fill=WHITE)
-    sign(draw, shift, 29, 64, 44, CLEAR, CLEAR)
-    text(draw, 64, 63, "+", 24, WHITE)
-    x, y, r = 99, 64, 26
-    draw.ellipse(scaled(x - r, y - r, x + r, y + r), outline=WHITE, width=4 * SCALE)
+    draw.rounded_rectangle(scaled(3 * k, 40 * k, 55 * k, 88 * k), radius=12 * k * SCALE, fill=WHITE)
+    sign(draw, shift, 29 * k, 64 * k, 44 * k, CLEAR, CLEAR)
+    text(draw, 64 * k, 63 * k, "+", 24 * k, WHITE)
+    x, y, r = 99 * k, 64 * k, 26 * k
+    draw.ellipse(scaled(x - r, y - r, x + r, y + r), outline=WHITE, width=round(4 * k * SCALE))
     if direction == "all":
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            arrow(draw, x + dx * 13, y + dy * 13, dx, dy, 7, WHITE)
+            arrow(draw, x + dx * 13 * k, y + dy * 13 * k, dx, dy, 7 * k, WHITE)
     else:
-        dx, dy = {"right": (1, 0), "down": (0, 1)}[direction]
-        arrow(draw, x + dx * 2, y + dy * 2, dx, dy, 14, WHITE)
+        dx, dy = WAYS[direction]
+        arrow(draw, x + dx * 2 * k, y + dy * 2 * k, dx, dy, 14 * k, WHITE)
     return shrink(image, size)
 
 
@@ -179,11 +267,21 @@ def icons():
         out[f"menu-select/{name}"] = menu(name, True)
         out[f"interact/{name}"] = interact(name)
         out[f"hud/{name}"] = hud(name)
+        out[f"hud-large/{name}"] = hud(name, 512)
         out[f"label/{name}"] = label(name)
+        out[f"highlight/{name}"] = highlight(name, 1024)
+        out[f"highlight-half/{name}"] = highlight(name, 512)
+    out["highlight/none"] = highlight(None, 1024)
+    out["highlight-half/none"] = highlight(None, 512)
+    out["diagram/touch"] = pair()
     for shift in SHIFTS:
         out[f"dpad/{shift}"] = dpad(shift, "all")
         out[f"dpad-right/{shift}"] = dpad(shift, "right")
         out[f"dpad-down/{shift}"] = dpad(shift, "down")
+        for way in WAYS:
+            out[f"pad-{way}/{shift}"] = dpad(shift, way, 256)
+    for way in WAYS:
+        out[f"direction/rstick{way}"] = direction(way)
     return out
 
 

@@ -19,9 +19,13 @@ const PIXEL_FORMAT: &[u8] = b"PF_B8G8R8A8\0";
 
 const FIRST_CONTACT: &str = "Firewall/Content/FirstContact/Art/UI/Global/Textures/";
 const MAIN: &str = "Firewall/Content/Main/Art/UI/Textures/";
+const AIM: &str = "Firewall/Content/Main/Art/UI/Textures/Icons/Locator/Controllers/AIM/";
+const DUALSHOCK: &str = "Firewall/Content/Main/Art/UI/Textures/Icons/Locator/Controllers/Dualshock/";
+const DIRECTIONS: &str = "Firewall/Content/Main/Art/UI/Textures/Icons/Interact/Playstation4/";
 
 /// What a texture shows: a gamepad button, the same in the menus, the interact prompt's button,
-/// the directional buttons, or the down one alone.
+/// the directional buttons, the down one alone, or one of them in the tutorial; the tutorial's
+/// controller diagram, a button lit over it, or a directional button lit over it.
 #[derive(Clone, Copy)]
 enum Shows {
     Button(&'static str),
@@ -29,9 +33,15 @@ enum Shows {
     Interact,
     Dpad,
     DpadDown,
+    Direction(&'static str),
+    Diagram,
+    Lit(&'static str),
+    DpadLit,
 }
 
-/// The game's textures replaced: folder, name, the style of the icon and what it shows.
+/// The game's textures replaced: folder, name, the style of the icon and what it shows. The
+/// tutorial draws a diagram and its lit buttons over the same square, the Aim's lit buttons at
+/// half the diagram's width.
 const TARGETS: &[(&str, &str, &str, Shows)] = &[
     (FIRST_CONTACT, "T_PlayStation_Cross_Button_256", "menu", Shows::Menu("cross")),
     (FIRST_CONTACT, "T_PlayStation_Cross_Button_Select_256", "menu-select", Shows::Menu("cross")),
@@ -47,6 +57,52 @@ const TARGETS: &[(&str, &str, &str, Shows)] = &[
     (MAIN, "Icons/SpectateIcons/FW_Spectator-Cam_Parts-Button_D-Pad", "dpad", Shows::Dpad),
     (MAIN, "Icons/SpectateIcons/T_DPad_Right_01", "dpad-right", Shows::Dpad),
     (MAIN, "Icons/SpectateIcons/T_DPad_Down_01", "dpad-down", Shows::DpadDown),
+    (AIM, "T_AIM_Cross_01_Icon", "hud", Shows::Button("cross")),
+    (AIM, "T_AIM_Circle_01_Icon", "hud", Shows::Button("circle")),
+    (AIM, "T_AIM_Square_01_Icon", "hud", Shows::Button("square")),
+    (AIM, "T_AIM_Triangle_01_Icon", "hud", Shows::Button("triangle")),
+    (AIM, "T_AIM_L1_01_Icon", "hud-large", Shows::Button("l1")),
+    (AIM, "T_AIM_L2_01_Icon", "hud-large", Shows::Button("l2")),
+    (AIM, "T_AIM_R2_01_Icon", "hud-large", Shows::Button("r2")),
+    (DUALSHOCK, "T_Dualshock_L1_01_Icon", "hud", Shows::Button("l1")),
+    (DUALSHOCK, "T_Dualshock_L2_01_Icon", "hud", Shows::Button("l2")),
+    (DUALSHOCK, "T_Dualshock_R1_01_Icon", "hud", Shows::Button("r1")),
+    (DUALSHOCK, "T_Dualshock_R2_01_Icon", "hud", Shows::Button("r2")),
+    (DUALSHOCK, "T_Dualshock_LS_04_Icon", "hud", Shows::Button("l3")),
+    (DUALSHOCK, "T_Dualshock_RS_04_Icon", "hud", Shows::Button("r3")),
+    (DIRECTIONS, "T_InteractPS4Up_01_01_Icon", "direction", Shows::Direction("up")),
+    (DIRECTIONS, "T_InteractPS4Down_01_01_Icon", "direction", Shows::Direction("down")),
+    (DIRECTIONS, "T_InteractPS4Left_01_01_Icon", "direction", Shows::Direction("left")),
+    (DIRECTIONS, "T_InteractPS4Right_01_01_Icon", "direction", Shows::Direction("right")),
+    (AIM, "T_AIM_Complete_01_Icon", "diagram", Shows::Diagram),
+    (AIM, "T_AIM_Cross_Highlight_01_Icon", "highlight-half", Shows::Lit("cross")),
+    (AIM, "T_AIM_Circle_Highlight_01_Icon", "highlight-half", Shows::Lit("circle")),
+    (AIM, "T_AIM_Square_Highlight_01_Icon", "highlight-half", Shows::Lit("square")),
+    (AIM, "T_AIM_Triangle_Highlight_01_Icon", "highlight-half", Shows::Lit("triangle")),
+    (AIM, "T_AIM_L1_Highlight_01_Icon", "highlight-half", Shows::Lit("l1")),
+    (AIM, "T_AIM_L2_Highlight_01_Icon", "highlight-half", Shows::Lit("l2")),
+    (AIM, "T_AIM_R2_Highlight_01_Icon", "highlight-half", Shows::Lit("r2")),
+    (AIM, "T_AIM_FrontStick_Highlight_01_Icon", "highlight-half", Shows::Lit("l3")),
+    (AIM, "T_AIM_RearStick_Highlight_01_Icon", "highlight-half", Shows::Lit("r3")),
+    (AIM, "T_AIM_DpadUp_Highlight_01_Icon", "highlight-half", Shows::DpadLit),
+    (AIM, "T_AIM_DpadDown_Highlight_01_Icon", "highlight-half", Shows::DpadLit),
+    (AIM, "T_AIM_DpadLeft_Highlight_01_Icon", "highlight-half", Shows::DpadLit),
+    (AIM, "T_AIM_DpadRight_Highlight_01_Icon", "highlight-half", Shows::DpadLit),
+    (DUALSHOCK, "T_Dualshock_Complete_01", "diagram", Shows::Diagram),
+    (DUALSHOCK, "T_Dualshock_Highlight_Cross_01", "highlight", Shows::Lit("cross")),
+    (DUALSHOCK, "T_Dualshock_Highlight_Circle_01", "highlight", Shows::Lit("circle")),
+    (DUALSHOCK, "T_Dualshock_Highlight_Square_01", "highlight", Shows::Lit("square")),
+    (DUALSHOCK, "T_Dualshock_Highlight_Triangle_01", "highlight", Shows::Lit("triangle")),
+    (DUALSHOCK, "T_Dualshock_Highlight_L1_01", "highlight", Shows::Lit("l1")),
+    (DUALSHOCK, "T_Dualshock_Highlight_L2_01", "highlight", Shows::Lit("l2")),
+    (DUALSHOCK, "T_Dualshock_Highlight_R1_01", "highlight", Shows::Lit("r1")),
+    (DUALSHOCK, "T_Dualshock_Highlight_R2_01", "highlight", Shows::Lit("r2")),
+    (DUALSHOCK, "T_Dualshock_Highlight_LS_01", "highlight", Shows::Lit("l3")),
+    (DUALSHOCK, "T_Dualshock_Highlight_RS_01", "highlight", Shows::Lit("r3")),
+    (DUALSHOCK, "T_Dualshock_Highlight_DpadUp_01", "highlight", Shows::DpadLit),
+    (DUALSHOCK, "T_Dualshock_Highlight_DpadDown_01", "highlight", Shows::DpadLit),
+    (DUALSHOCK, "T_Dualshock_Highlight_DpadLeft_01", "highlight", Shows::DpadLit),
+    (DUALSHOCK, "T_Dualshock_Highlight_DpadRight_01", "highlight", Shows::DpadLit),
 ];
 
 struct Icon {
@@ -169,21 +225,43 @@ fn replaced(uexp: &[u8], rows: &[u8], width: usize) -> Option<Vec<u8>> {
 /// `Settings::icons_spec` writes it): the texture's name in the pak without its extension, and the
 /// name of the icon. Among the bindings, "dpaddown=<input>" gives d-pad down an input of its own,
 /// "interact=<input>" the interact prompt, and "menucross=" / "menucircle=" the menus' buttons; each
-/// falls back to the plain binding. A button bound to nothing keeps the game's own picture.
+/// falls back to the plain binding. "dpad=<stick>" says the stick alone gives the directional
+/// buttons, without the input held. A button bound to nothing keeps the game's own picture, but in
+/// the controller diagram it is lit nowhere; the diagram's directional buttons light the right stick.
 fn chosen(spec: &str) -> Vec<(String, String)> {
     let (bindings, shift) = spec.split_once(';').unwrap_or((spec, ""));
     let bound: HashMap<&str, &str> = bindings.split(',').filter_map(|b| b.split_once('=')).collect();
+    fn given(input: Option<&str>) -> Option<&str> {
+        input.filter(|i| !i.is_empty() && *i != "none")
+    }
+    let get = |key: &str| given(bound.get(key).copied());
+    let (stick, shift) = (get("dpad"), given(Some(shift)));
     TARGETS
         .iter()
         .filter_map(|(folder, name, style, shows)| {
-            let input = match shows {
-                Shows::Button(button) => *bound.get(button)?,
-                Shows::Menu(button) => *bound.get(format!("menu{button}").as_str()).or_else(|| bound.get(button))?,
-                Shows::Interact => *bound.get("interact").or_else(|| bound.get("cross"))?,
-                Shows::Dpad => shift,
-                Shows::DpadDown => bound.get("dpaddown").copied().unwrap_or(shift),
+            let icon = match shows {
+                Shows::Button(button) => format!("{style}/{}", get(button)?),
+                Shows::Menu(button) => {
+                    let input = bound.get(format!("menu{button}").as_str()).or_else(|| bound.get(button));
+                    format!("{style}/{}", given(input.copied())?)
+                }
+                Shows::Interact => format!("{style}/{}", given(bound.get("interact").or_else(|| bound.get("cross")).copied())?),
+                Shows::Dpad => format!("{style}/{}", shift?),
+                Shows::DpadDown => {
+                    format!("{style}/{}", if bound.contains_key("dpaddown") { get("dpaddown") } else { shift }?)
+                }
+                Shows::Direction(way) => match stick {
+                    Some(stick) => format!("{style}/{stick}{way}"),
+                    None => format!("pad-{way}/{}", shift?),
+                },
+                Shows::Diagram if !bound.is_empty() => format!("{style}/touch"),
+                Shows::Lit(button) if !bound.is_empty() => format!("{style}/{}", get(button).unwrap_or("none")),
+                Shows::DpadLit if !bound.is_empty() => {
+                    format!("{style}/{}", stick.or(shift.map(|_| "rstick")).unwrap_or("none"))
+                }
+                Shows::Diagram | Shows::Lit(_) | Shows::DpadLit => return None,
             };
-            (!input.is_empty() && input != "none").then(|| (format!("{folder}{name}"), format!("{style}/{input}")))
+            Some((format!("{folder}{name}"), icon))
         })
         .collect()
 }
@@ -239,22 +317,76 @@ mod tests {
     #[test]
     fn every_icon_of_the_file_reads_and_every_target_has_its_icons() {
         let all = icons();
-        assert_eq!(all.len(), 77);
+        assert_eq!(all.len(), 139);
         for (name, icon) in &all {
             let mut rows = Vec::new();
             ZlibDecoder::new(icon.packed).read_to_end(&mut rows).unwrap();
             assert_eq!(rows.len(), icon.width * icon.width * 4, "{name}");
         }
         let inputs = ["a", "b", "x", "y", "lgrip", "rgrip", "ltrigger", "rtrigger", "lstick", "rstick", "menu", "rstickdown", "rstickup"];
+        let shifts = ["rgrip", "lgrip", "menu", "rstick"];
+        let lit: Vec<&str> = inputs.iter().copied().chain(["none"]).collect();
         for (_, _, style, shows) in TARGETS {
-            let names: &[&str] = match shows {
-                Shows::Button(_) | Shows::Menu(_) | Shows::Interact => &inputs,
-                Shows::Dpad | Shows::DpadDown => &["rgrip", "lgrip", "menu", "rstick"],
+            let names: Vec<String> = match shows {
+                Shows::Button(_) | Shows::Menu(_) | Shows::Interact => inputs.iter().map(|i| format!("{style}/{i}")).collect(),
+                Shows::Dpad | Shows::DpadDown => shifts.iter().map(|i| format!("{style}/{i}")).collect(),
+                Shows::Direction(way) => {
+                    shifts.iter().map(|i| format!("pad-{way}/{i}")).chain([format!("{style}/rstick{way}")]).collect()
+                }
+                Shows::Diagram => vec![format!("{style}/touch")],
+                Shows::Lit(_) | Shows::DpadLit => lit.iter().map(|i| format!("{style}/{i}")).collect(),
             };
-            for input in names {
-                assert!(all.contains_key(format!("{style}/{input}").as_str()), "{style}/{input}");
+            for name in names {
+                assert!(all.contains_key(name.as_str()), "{name}");
             }
         }
+    }
+
+    /// The bounds of the pixels that show something.
+    fn shown(rows: &[u8], width: usize) -> Option<(usize, usize, usize, usize)> {
+        let mut bounds: Option<(usize, usize, usize, usize)> = None;
+        for (at, pixel) in rows.chunks(4).enumerate() {
+            if pixel[3] > 0 {
+                let (x, y) = (at % width, at / width);
+                let (l, t, r, b) = bounds.unwrap_or((x, y, x, y));
+                bounds = Some((l.min(x), t.min(y), r.max(x), b.max(y)));
+            }
+        }
+        bounds
+    }
+
+    /// The middle of what shows, each pixel weighted by its alpha.
+    fn middle(rows: &[u8], width: usize) -> (f64, f64) {
+        let (mut x, mut y, mut sum) = (0.0, 0.0, 0.0);
+        for (at, pixel) in rows.chunks(4).enumerate() {
+            let a = pixel[3] as f64;
+            (x, y, sum) = (x + a * (at % width) as f64, y + a * (at / width) as f64, sum + a);
+        }
+        (x / sum, y / sum)
+    }
+
+    #[test]
+    fn a_lit_control_lands_on_the_diagram_at_either_width() {
+        let all = icons();
+        let (diagram, width) = picture(&all["diagram/touch"]).unwrap();
+        assert_eq!(width, 1024);
+        let drawn = shown(&diagram, width).unwrap();
+        assert_eq!(shown(&picture(&all["highlight/none"]).unwrap().0, 1024), None);
+        assert_eq!(shown(&picture(&all["highlight-half/none"]).unwrap().0, 512), None);
+        for input in ["a", "b", "x", "y", "lgrip", "rgrip", "ltrigger", "rtrigger", "lstick", "rstick", "menu"] {
+            let (full, w) = picture(&all[format!("highlight/{input}").as_str()]).unwrap();
+            let (half, h) = picture(&all[format!("highlight-half/{input}").as_str()]).unwrap();
+            assert_eq!((w, h), (1024, 512));
+            let (l, t, r, b) = shown(&full, w).unwrap();
+            // Within the drawing, and a single control, not the whole controller.
+            assert!(l >= drawn.0 && t >= drawn.1 && r <= drawn.2 && b <= drawn.3, "{input}");
+            assert!(r - l < 200 && b - t < 200, "{input}");
+            // Drawn at half the width, it covers the same place once stretched over the same square.
+            let ((fx, fy), (hx, hy)) = (middle(&full, w), middle(&half, h));
+            assert!((fx - hx * 2.0).abs() < 1.5 && (fy - hy * 2.0).abs() < 1.5, "{input}: ({fx} {fy}) against ({hx} {hy})");
+        }
+        // The right stick lights the same control whichever way it is pushed.
+        assert_eq!(picture(&all["highlight/rstickup"]).unwrap(), picture(&all["highlight/rstick"]).unwrap());
     }
 
     #[test]
@@ -323,6 +455,22 @@ mod tests {
         assert_eq!((own["T_InteractPS4X_01_01_Icon"].as_str(), own["T_Dualshock_Cross_01_Icon"].as_str()), ("interact/lgrip", "hud/a"));
         assert_eq!((own["T_PlayStation_Circle_Button_256"].as_str(), own["T_Dualshock_Circle_01_Icon"].as_str()), ("menu/x", "hud/rstick"));
         assert_eq!(own["T_PlayStation_Cross_Button_256"], "menu/a");
+        // The tutorial: its buttons, the held input and the stick for the directions, and the
+        // diagram with the bound control lit; a button bound to nothing is lit nowhere.
+        assert_eq!((d["T_AIM_Cross_01_Icon"].as_str(), d["T_AIM_L1_01_Icon"].as_str()), ("hud/a", "hud-large/lgrip"));
+        assert_eq!((d["T_Dualshock_R1_01_Icon"].as_str(), d["T_Dualshock_LS_04_Icon"].as_str()), ("hud/rgrip", "hud/lstick"));
+        assert_eq!((d["T_InteractPS4Up_01_01_Icon"].as_str(), d["T_InteractPS4Left_01_01_Icon"].as_str()), ("pad-up/rgrip", "pad-left/rgrip"));
+        assert_eq!((d["T_AIM_Complete_01_Icon"].as_str(), d["T_Dualshock_Complete_01"].as_str()), ("diagram/touch", "diagram/touch"));
+        assert_eq!((d["T_AIM_Circle_Highlight_01_Icon"].as_str(), d["T_Dualshock_Highlight_R2_01"].as_str()), ("highlight-half/x", "highlight/rtrigger"));
+        assert_eq!((d["T_AIM_FrontStick_Highlight_01_Icon"].as_str(), d["T_Dualshock_Highlight_DpadUp_01"].as_str()), ("highlight-half/lstick", "highlight/rstick"));
+        assert_eq!((swapped["T_Dualshock_Highlight_Circle_01"].as_str(), swapped["T_AIM_L2_Highlight_01_Icon"].as_str()), ("highlight/none", "highlight-half/none"));
+        assert!(!swapped.contains_key("T_AIM_Circle_01_Icon") && !swapped.contains_key("T_Dualshock_R1_01_Icon"));
+        let all = icons();
+        assert!(d.values().chain(swapped.values()).all(|i| picture_of(&all, i).is_some()));
+        // No input held for the directions: the game's own d-pad stays, and the diagram's is unlit.
+        let unshifted = of("cross=a;");
+        assert!(!unshifted.contains_key("T_InteractPS4Down_01_01_Icon"));
+        assert_eq!(unshifted["T_AIM_DpadDown_Highlight_01_Icon"], "highlight-half/none");
     }
 
     #[test]
@@ -341,6 +489,16 @@ mod tests {
         assert_eq!((m["T_PlayStation_Circle_Button_256"].as_str(), m["T_PlayStation_Cross_Button_Select_256"].as_str()), ("menu/x", "menu-select/a"));
         // D-pad down is A in the death cam: the HUD's A at half size.
         assert_eq!(m["T_DPad_Down_01"], "dpad-down/a");
+        // The tutorial: the fixed controls, the directions on the right stick alone (the weapon's
+        // attachment pushed up), and the diagram lighting the control each button is on.
+        assert_eq!((m["T_AIM_Circle_01_Icon"].as_str(), m["T_AIM_Square_01_Icon"].as_str()), ("hud/rstickdown", "hud/b"));
+        assert_eq!((m["T_AIM_L2_01_Icon"].as_str(), m["T_AIM_R2_01_Icon"].as_str()), ("hud-large/lgrip", "hud-large/rtrigger"));
+        assert_eq!((m["T_Dualshock_R1_01_Icon"].as_str(), m["T_Dualshock_RS_04_Icon"].as_str()), ("hud/x", "hud/rstick"));
+        assert_eq!((m["T_InteractPS4Up_01_01_Icon"].as_str(), m["T_InteractPS4Right_01_01_Icon"].as_str()), ("direction/rstickup", "direction/rstickright"));
+        assert_eq!((m["T_AIM_Cross_Highlight_01_Icon"].as_str(), m["T_AIM_RearStick_Highlight_01_Icon"].as_str()), ("highlight-half/a", "highlight-half/rstick"));
+        assert_eq!((m["T_Dualshock_Highlight_Circle_01"].as_str(), m["T_Dualshock_Highlight_R1_01"].as_str()), ("highlight/rstickdown", "highlight/x"));
+        assert_eq!((m["T_Dualshock_Highlight_DpadUp_01"].as_str(), m["T_AIM_DpadDown_Highlight_01_Icon"].as_str()), ("highlight/rstick", "highlight-half/rstick"));
+        assert_eq!(of(DEFAULTS)["T_InteractPS4Down_01_01_Icon"], "pad-down/rgrip");
         assert_eq!(m.len(), TARGETS.len());
         let all = icons();
         assert!(m.values().all(|i| picture_of(&all, i).is_some()));
