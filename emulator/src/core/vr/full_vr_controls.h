@@ -284,6 +284,17 @@ struct Squeeze {
         return closed;
     }
 };
+/// How much a free arm of the body is stretched so that it reaches as far as the male body's: the
+/// game's DefaultMeshArmLength is 58 on the male body and 56 on the female one (cm; their meshes'
+/// arms measure 60.3 and 57.9 from shoulder to wrist). Never shortened, at most 10% longer; 1 for
+/// a length that is not a body's.
+inline float ArmReach(float arm_length) {
+    constexpr float Male = 58.0f;
+    if (!(arm_length > 30.0f && arm_length < 120.0f)) {
+        return 1.0f;
+    }
+    return std::clamp(Male / arm_length, 1.0f, 1.1f);
+}
 /// Between two poses: `t` 0 is `a`, 1 is `b`.
 inline Pose Between(const Pose& a, const Pose& b, float t) {
     Quat q = b.orientation;

@@ -818,11 +818,25 @@ void SqueezeClosesAndOpensWithGive() {
     CHECK(s.Update(1.0f));
 }
 
+// A free arm reaches as far on the female body (DefaultMeshArmLength 56) as on the male one (58,
+// left as it is); a longer arm is never shortened, and nothing sensible is not a body's length.
+void ArmsReachAsFarOnEveryBody() {
+    CHECK(Near(ArmReach(58.0f), 1.0f));
+    CHECK(Near(ArmReach(56.0f), 58.0f / 56.0f));
+    CHECK(Near(ArmReach(56.0f) * 57.9f, 60.0f, 0.1f));
+    CHECK(Near(ArmReach(70.0f), 1.0f));
+    CHECK(Near(ArmReach(40.0f), 1.1f));
+    CHECK(Near(ArmReach(0.0f), 1.0f));
+    CHECK(Near(ArmReach(-56.0f), 1.0f));
+    CHECK(Near(ArmReach(std::nanf("")), 1.0f));
+}
+
 } // namespace
 
 int FullVrControlsChecks() {
     AlignTurnTakesForwardAndUp();
     SqueezeClosesAndOpensWithGive();
+    ArmsReachAsFarOnEveryBody();
     ButtonsAreFixed();
     StickDownCrouchesOnce();
     StickUpTogglesTheAttachment();

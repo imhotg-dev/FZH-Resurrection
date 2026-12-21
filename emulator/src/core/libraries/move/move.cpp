@@ -183,6 +183,7 @@ static bool g_grip_known = false;        // the gun's front grip, learnt from th
 static Core::Vr::Vec3 g_grip_local{};    // in the right hand's own axes
 static Core::Vr::Quat g_grip_rot_local{};
 static bool g_snapped = false;
+static std::atomic<float> g_arm_reach{1.0f}; // the free left arm's stretch (see TendArmReach)
 static u64 g_hand_mag = 0; // the magazine in the left hand (see HandleMagazineEvents)
 static std::atomic<float> g_hand_to_mag_m{-1.0f}; // the left hand to the gun's magazine
 static std::atomic<bool> g_for_mag{false};        // the left hand is nearer the magazine
@@ -837,10 +838,11 @@ static void HoldLeftBlend(u8* anim) {
             }
             // On the front grip the game's own stretch of the arm stays: it is what it works out to
             // reach this same spot in its own hold (bench 21 Dec: 1.2-1.7 and 1.05-1.2; held at 1.0
-            // the hand stopped 5-10 cm short of the gun). Anywhere else, full reach: no stretching.
+            // the hand stopped 5-10 cm short of the gun). Anywhere else, full reach: no stretching
+            // beyond the male body's reach (a female body's shorter arms are made as long).
             if (!g_snapped) {
-                *amount_a = 1.0f;
-                *amount_b = 1.0f;
+                *amount_a = g_arm_reach.load();
+                *amount_b = g_arm_reach.load();
             }
         }
     }
@@ -4078,6 +4080,43 @@ static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
     }
 }
 
+// The free left arm reaches as far on every body: a female body's arms are shorter (the
+// character's DefaultMeshArmLength, found by name: 58 on the male body, 56 on the female one), so
+// away from the front grip the arm is stretched by FullVr::ArmReach. The property is found once in
+// the character's class or the classes it comes from; its value is read every frame.
+static void TendArmReach(u64 pawn) {
+    static u64 told_for = 0;
+    static u32 offset = 0;
+    if (pawn < 0x1000000000ULL || !Readable(pawn, 0x20)) {
+        return;
+    }
+    if (offset == 0) {
+        const u64 name = Pieces::Name(u"DefaultMeshArmLength");
+        u64 prop = 0;
+        for (u64 cls = *reinterpret_cast<const u64*>(pawn + 0x10);
+             cls >= 0x1000000000ULL && prop == 0 && Readable(cls, 0x40);
+             cls = *reinterpret_cast<const u64*>(cls + 0x30)) {
+            prop = reinterpret_cast<Pieces::FindFast>(0x8007e89e0ULL)(0, cls, name, false, false, 0, 0);
+        }
+        offset = prop >= 0x1000000000ULL && Readable(prop, 0x48) &&
+                         *reinterpret_cast<const u32*>(prop + 0x34) == 4
+                     ? *reinterpret_cast<const u32*>(prop + 0x44)
+                     : 0xffffffffu;
+    }
+    const float length = offset < 0x4000 && Readable(pawn + offset, 4)
+                             ? *reinterpret_cast<const float*>(pawn + offset)
+                             : 0.0f;
+    const float reach = Core::Vr::FullVr::ArmReach(length);
+    if (pawn != told_for || reach != g_arm_reach.load()) {
+        told_for = pawn;
+        g_arm_reach.store(reach);
+        LOG_INFO(Lib_Move,
+                 "Free arm: this body's arm length is {:.1f}: away from the grip the left arm is "
+                 "stretched {:.3f}x",
+                 length, reach);
+    }
+}
+
 // The character's anim graph switches the left hand between open and closed at once (its
 // BlendListByBool on bLeftHandHoldingObject has blend times of 0; the right hand's has 0.1 s): it
 // is given the right hand's 0.1 s, in this machine's anim instance only. Found by its node's name
@@ -4220,6 +4259,7 @@ static void TendWeapon(u64 anim) {
         OtherWeaponOnBody(world_now, pawn_now);
         EquipmentOnBody(world_now, pawn_now, body);
         SoftenLeftHandSwitch(anim);
+        TendArmReach(pawn_now);
     }
     if (!eject && !events && n % 60 != 0) {
         return;
