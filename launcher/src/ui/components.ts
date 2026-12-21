@@ -38,6 +38,7 @@ export function lab(v: string, k?: SettingKey): string {
   if (k === "dpadShift") return t(`dpadShift.${v}`);
   if (k === "fovSource") return t(`fovSource.${v}`);
   if (k === "walkDirection") return t(`walkDirection.${v}`);
+  if (k === "gunHand") return t(`gunHand.${v}`);
   if (k?.startsWith("bind") && v !== "none") return t(`input.${v}`);
   return has(`option.${v}`) ? t(`option.${v}`) : v;
 }

@@ -170,6 +170,23 @@
         ["Levetta destra giù", "Cerchio", "Accovacciati: una pressione per ogni spinta."],
         ["Levetta destra su", "Croce direzionale", "Accessorio dell'arma acceso e spento."],
         ["Menu", "Options", "Come prima."]
+      ],
+      "fixedNoteLeft": "I controlli VR completi sono accesi (schermata Mod), quindi la mappa dei tasti non vale. Arma nella mano sinistra. Equipaggiamento: stringi il grip destro sul lato destro del petto per il primo slot, sul lato sinistro per il secondo; lascia per lanciare o piazzare, lascia di nuovo nello stesso punto per annullare. Il C4 piazzato si fa esplodere con il grilletto destro mentre lo tieni lì. Da morto o in Eagle Eye la levetta sinistra cambia telecamera, giù esce e X mostra il prossimo obiettivo.",
+      "fixedRowsLeft": [
+        ["Grilletto sinistro", "R2", "Spara, solo con l'arma in mano."],
+        ["Grip sinistro", "Niente", "Tienilo stretto per avere l'arma in mano; lasciato, il fucile resta appeso al petto e la pistola nella fondina. Stringi al petto per il fucile, al fianco per la pistola."],
+        ["Grip destro", "Niente da solo", "Afferra: impugnatura anteriore, caricatori, maniglia di armamento, equipaggiamento, detonatore, oggetti con cui interagire."],
+        ["Grilletto destro", "L1", "Con la mano destra sull'impugnatura anteriore di un fucile con arma sottocanna, la fa sparare. È anche il grilletto del detonatore. Altrimenti niente."],
+        ["Y", "Quadrato", "Sgancio del caricatore."],
+        ["X", "Croce", "Interagisci, sempre disponibile."],
+        ["B", "Triangolo", "Arma successiva."],
+        ["A", "R1", "Pagine del tablet da polso."],
+        ["Levetta destra e clic", "Movimento, L3", "Clic per correre."],
+        ["Levetta sinistra a sinistra o a destra", "Rotazione", "Ruota la visuale."],
+        ["Clic della levetta sinistra", "R3", "Corpo a corpo."],
+        ["Levetta sinistra giù", "Cerchio", "Accovacciati: una pressione per ogni spinta."],
+        ["Levetta sinistra su", "Croce direzionale", "Accessorio dell'arma acceso e spento."],
+        ["Menu", "Options", "Come prima."]
       ]
     },
     "advanced": {
@@ -343,6 +360,7 @@
     "bindR3": { "label": "R3", "note": "Corpo a corpo." },
     "bindOptions": { "label": "OPTIONS", "note": "Menu di pausa." },
     "dpadShift": { "label": "Frecce direzionali", "note": "Tieni premuto questo tasto e spingi la levetta destra per gli accessori dell'arma; da abbattuto, per le telecamere. Una pressione breve da sola fa ancora ciò a cui quel tasto è assegnato." },
+    "gunHand": { "label": "Mano dell'arma", "note": "La mano che tiene l'arma. Sinistra rispecchia tutti i comandi e il gioco diventa per mancini. Vale dal prossimo avvio." },
     "walkDirection": { "label": "Direzione di camminata", "note": "Con Arma cammini dove punta l'arma, come nel gioco originale; con Testa cammini dove guardi. Vale dal prossimo avvio del gioco." },
     "frameRate": { "label": "Frequenza fotogrammi", "note": "Regolala sulla frequenza del visore. 90 consigliati." },
     "asyncShaders": { "label": "Compilazione shader in sottofondo", "note": "Evita gli scatti. Alcuni oggetti possono comparire con qualche fotogramma di ritardo." },
@@ -474,6 +492,7 @@
   "input": { "a": "A destro", "b": "B destro", "x": "X sinistro", "y": "Y sinistro", "lgrip": "Grip sinistro", "rgrip": "Grip destro", "ltrigger": "Grilletto sinistro", "rtrigger": "Grilletto destro", "lstick": "Levetta sinistra premuta", "rstick": "Levetta destra premuta", "menu": "Menu sinistro" },
   "dpadShift": { "rgrip": "Grip destro + levetta destra", "lgrip": "Grip sinistro + levetta destra", "menu": "Menu sinistro + levetta destra", "rstick": "Levetta destra premuta + direzione" },
   "walkDirection": { "weapon": "Arma", "head": "Testa" },
+  "gunHand": { "right": "Destra", "left": "Sinistra" },
   "fovSource": { "headset": "Native PCVR", "psvr": "PlayStationVR" },
   "cache": {
     "title": "Cache degli shader",

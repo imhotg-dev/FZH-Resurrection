@@ -66,13 +66,58 @@ struct Controls {
     float other_grip{};
     float gun_trigger{};
     float other_trigger{};
+    /// The walking stick's click (L3): the left stick's, the right one's for a left gun hand.
     bool left_stick_click{};
+    /// The turning stick's click (R3): the right stick's, or the left one's.
     bool right_stick_click{};
     bool menu{};
-    /// The right stick (it is not mirrored): -1 left to 1 right, 1 pushed away.
+    /// The turning stick (the right one, the left one for a left gun hand; its directions are not
+    /// mirrored): -1 left to 1 right, 1 pushed away.
     float stick_x{};
     float stick_y{};
 };
+
+/// The two controllers as the headset has them, before the hands are given their roles.
+struct Headset {
+    bool a{}, b{}, x{}, y{};
+    float left_grip{}, right_grip{}, left_trigger{}, right_trigger{};
+    bool left_stick_click{}, right_stick_click{}, menu{};
+    float left_x{}, left_y{}, right_x{}, right_y{};
+};
+
+/// The headset's controllers by the hand that holds the gun, and the stick that walks (in a match
+/// with the mode's controls). A right gun hand: A Cross, B the magazine release, X R1, Y Triangle,
+/// the right trigger fires, the right grip holds the gun; the left stick walks and its click runs,
+/// the right stick turns. A left gun hand is its mirror image: X and Y are the gun hand's, A and B
+/// the free hand's, the left trigger and grip are the gun's, the right stick walks and the left one
+/// turns (the player's free hand moves, as in the other hand's case).
+struct ByHand {
+    Controls controls;
+    float walk_x{};
+    float walk_y{};
+    bool walk_click{};
+};
+inline ByHand ToHands(const Headset& h, bool right_gun) {
+    ByHand out;
+    Controls& c = out.controls;
+    c.gun_lower = right_gun ? h.a : h.x;
+    c.gun_upper = right_gun ? h.b : h.y;
+    c.other_lower = right_gun ? h.x : h.a;
+    c.other_upper = right_gun ? h.y : h.b;
+    c.gun_grip = right_gun ? h.right_grip : h.left_grip;
+    c.other_grip = right_gun ? h.left_grip : h.right_grip;
+    c.gun_trigger = right_gun ? h.right_trigger : h.left_trigger;
+    c.other_trigger = right_gun ? h.left_trigger : h.right_trigger;
+    c.left_stick_click = right_gun ? h.left_stick_click : h.right_stick_click;
+    c.right_stick_click = right_gun ? h.right_stick_click : h.left_stick_click;
+    c.menu = h.menu;
+    c.stick_x = right_gun ? h.right_x : h.left_x;
+    c.stick_y = right_gun ? h.right_y : h.left_y;
+    out.walk_x = right_gun ? h.left_x : h.right_x;
+    out.walk_y = right_gun ? h.left_y : h.right_y;
+    out.walk_click = c.left_stick_click;
+    return out;
+}
 
 /// What the game says this frame (read from the player's own character and controller).
 struct Game {

@@ -72,7 +72,7 @@ void ReloadDriver::PlaceHandle(const Frame& frame) {
                        Distance(frame.gun_hand->position, *gun_was) < Still;
     gun_was = frame.gun_hand ? std::optional<Vec3>{frame.gun_hand->position} : std::nullopt;
     float at[3], axis[3];
-    if (frame.right_gun && still && Libraries::Move::RackPartSpot(at, axis)) {
+    if (still && Libraries::Move::RackPartSpot(at, axis)) {
         const Vec3 a{at[0], at[1], at[2]};
         const Vec3 b{axis[0], axis[1], axis[2]};
         if (std::sqrt(FullVr::Dot(a, a)) <= Near && std::abs(FullVr::Dot(b, b) - 1.0f) < 0.1f) {
@@ -121,16 +121,9 @@ ReloadDriver::Output ReloadDriver::Update(const Frame& frame) {
         release_was = frame.release;
         return out;
     }
-    if (!frame.right_gun && !left_logged) {
-        left_logged = true;
-        LOG_INFO(Core_Vr, "Manual reload: the gun is in the left hand; the handle's and the "
-                          "magazine's places are guessed, not taken from the game's model (that "
-                          "is made for a right gun hand)");
-    }
-    const bool other_left = frame.right_gun;
     const auto magazine_at = [&]() -> std::optional<Vec3> {
         float spot[3];
-        if (!frame.right_gun || !frame.gun_hand || !Libraries::Move::MagazineSpot(spot)) {
+        if (!frame.gun_hand || !Libraries::Move::MagazineSpot(spot)) {
             return std::nullopt;
         }
         return Plus(frame.gun_hand->position,
@@ -176,7 +169,7 @@ ReloadDriver::Output ReloadDriver::Update(const Frame& frame) {
         float to_mag = -1.0f;
         if (const auto mag = magazine_at(); mag && frame.other_hand) {
             to_mag = Distance(*frame.other_hand, *mag);
-            by_mag = !Libraries::Move::LeftHandOnFrontGrip() &&
+            by_mag = !Libraries::Move::FreeHandOnFrontGrip() &&
                      Libraries::Move::HandNearerMagazine() && to_mag <= 0.18f;
         }
         Libraries::Move::SetHandToMagazine(to_mag);
@@ -186,7 +179,7 @@ ReloadDriver::Output ReloadDriver::Update(const Frame& frame) {
                      "Manual reload: squeeze {:.2f} m from the magazine's middle ({}; on the "
                      "front grip: {})",
                      to_mag, by_mag ? "can pull it" : "not for pulling",
-                     Libraries::Move::LeftHandOnFrontGrip());
+                     Libraries::Move::FreeHandOnFrontGrip());
         }
     }
     const float game_cm = Libraries::Move::MagazineToWellCm();
@@ -314,8 +307,7 @@ ReloadDriver::Output ReloadDriver::Update(const Frame& frame) {
         Libraries::Move::SendMagazineEvent(Mag::Drop);
         held_dropped = true;
     }
-    if (stage == ManualReload::Stage::Pulling && last_stage == ManualReload::Stage::Loaded &&
-        other_left) {
+    if (stage == ManualReload::Stage::Pulling && last_stage == ManualReload::Stage::Loaded) {
         Libraries::Move::LearnMagazineHere();
     }
     last_stage = stage;

@@ -758,6 +758,102 @@ void FrontGripStretch() {
     CHECK(FrontGrip::Distance({0.0f, 1.13f, -0.02f}, hand, barrel, true) <= Mapper::FrontTake);
 }
 
+// A left gun hand is the right one's mirror image: each input of the other controller takes the
+// role its twin had, the sticks swap (the free hand's walks), and the mode then presses the same
+// buttons for the same roles.
+void HandsSwapForALeftGunHand() {
+    Headset right_handed;
+    right_handed.a = true;
+    right_handed.y = true;
+    right_handed.right_grip = 0.9f;
+    right_handed.left_grip = 0.2f;
+    right_handed.right_trigger = 0.7f;
+    right_handed.left_trigger = 0.1f;
+    right_handed.left_stick_click = true;
+    right_handed.menu = true;
+    right_handed.left_x = 0.3f;
+    right_handed.left_y = 0.6f;
+    right_handed.right_x = -0.8f;
+    right_handed.right_y = 0.0f;
+    // The same hands in a mirror: A and X, B and Y, left and right swapped.
+    Headset left_handed;
+    left_handed.x = true;
+    left_handed.b = true;
+    left_handed.left_grip = 0.9f;
+    left_handed.right_grip = 0.2f;
+    left_handed.left_trigger = 0.7f;
+    left_handed.right_trigger = 0.1f;
+    left_handed.right_stick_click = true;
+    left_handed.menu = true;
+    left_handed.right_x = 0.3f;
+    left_handed.right_y = 0.6f;
+    left_handed.left_x = -0.8f;
+    left_handed.left_y = 0.0f;
+    const ByHand r = ToHands(right_handed, true);
+    const ByHand l = ToHands(left_handed, false);
+    for (const ByHand* h : {&r, &l}) {
+        const Controls& c = h->controls;
+        CHECK(c.gun_lower && !c.gun_upper && !c.other_lower && c.other_upper);
+        CHECK(c.gun_grip == 0.9f && c.other_grip == 0.2f);
+        CHECK(c.gun_trigger == 0.7f && c.other_trigger == 0.1f);
+        CHECK(c.left_stick_click && !c.right_stick_click && h->walk_click && c.menu);
+        CHECK(h->walk_x == 0.3f && h->walk_y == 0.6f);
+        CHECK(c.stick_x == -0.8f && c.stick_y == 0.0f);
+    }
+    // So the mode presses the same: Cross (A, or X), Triangle (Y, or B), L3, fire.
+    for (const ByHand* h : {&r, &l}) {
+        Mapper m;
+        const Output out = m.Update(0.0, h->controls, Alive(), {});
+        CHECK(out.buttons == (Cross | Triangle | L3 | Options));
+        CHECK(out.r2 == 0.7f && out.stick_x == -0.8f);
+    }
+    // A left gun hand's X is never R1, its A never Cross.
+    Headset only_a;
+    only_a.a = true;
+    CHECK(ToHands(only_a, false).controls.other_lower && !ToHands(only_a, false).controls.gun_lower);
+    // The turning stick's directions are not mirrored: pushed left it turns left with either hand.
+    Headset left_push;
+    left_push.left_x = -0.9f;
+    CHECK(ToHands(left_push, false).controls.stick_x == -0.9f && ToHands(left_push, false).walk_x == 0.0f);
+    // Each hand's drawn grip follows its own controller: the gun hand's grip is the left one.
+    Squeeze gun_hand, free_hand;
+    const ByHand squeezed = ToHands(left_handed, false);
+    CHECK(gun_hand.Update(squeezed.controls.gun_grip) && !free_hand.Update(squeezed.controls.other_grip));
+}
+
+// Every place of a left gun hand is where the right gun hand's is, seen in a mirror (left and right
+// swapped), and a weapon hangs there turned as the mirrored hand would hold it: its muzzle and its
+// top mirrored, its turn a proper turn (no mirrored gun model is asked of the game).
+void LeftPlacesAreTheMirrorImage() {
+    const auto mirrored = [](const Vec3& v) { return Vec3{-v.x, v.y, v.z}; };
+    const Body right = Upright(true);
+    const Body left = Upright(false);
+    for (const Vec3& place :
+         {BodyPlaces::Slots[0], BodyPlaces::Slots[1], BodyPlaces::Holster, BodyPlaces::Magazines,
+          BodyPlaces::RifleAt(0.0f), BodyPlaces::RifleAt(BodyPlaces::RifleMuzzle),
+          BodyPlaces::RifleMagazineEnd()}) {
+        CHECK(Near(left.At(place), mirrored(right.At(place))));
+    }
+    for (const auto weapon : {BodyPlaces::Weapon::Rifle, BodyPlaces::Weapon::Pistol}) {
+        const Pose r = BodyPlaces::Slung(weapon, right);
+        const Pose l = BodyPlaces::Slung(weapon, left);
+        CHECK(Near(l.position, mirrored(r.position)));
+        CHECK(Near(Rotate(l.orientation, {0.0f, 0.0f, -1.0f}),
+                   mirrored(Rotate(r.orientation, {0.0f, 0.0f, -1.0f}))));
+        CHECK(Near(Rotate(l.orientation, {0.0f, 1.0f, 0.0f}),
+                   mirrored(Rotate(r.orientation, {0.0f, 1.0f, 0.0f}))));
+        // A proper turn: its own side follows from its top and muzzle.
+        const Vec3 side = Rotate(l.orientation, {1.0f, 0.0f, 0.0f});
+        CHECK(Near(side, CrossProduct(Rotate(l.orientation, {0.0f, 1.0f, 0.0f}),
+                                      Rotate(l.orientation, {0.0f, 0.0f, 1.0f}))));
+    }
+    // The slot nearer each hand is the same slot number on the mirrored body.
+    const Vec3 hand{0.17f, 1.44f, -0.05f};
+    CHECK(BodyPlaces::SlotAt(hand, right) == BodyPlaces::SlotAt(mirrored(hand), left));
+    CHECK(BodyPlaces::GrabAt(right.At(BodyPlaces::Holster), right) ==
+          BodyPlaces::GrabAt(mirrored(right.At(BodyPlaces::Holster)), left));
+}
+
 void SchemeOnlyInAMatch() {
     CHECK(!SchemeApplies(Game{}));
     CHECK(SchemeApplies(Alive()));
@@ -866,6 +962,8 @@ int FullVrControlsChecks() {
     GunHandTakesEquipmentWhileSlung();
     WhyANothingSqueeze();
     FrontGripStretch();
+    HandsSwapForALeftGunHand();
+    LeftPlacesAreTheMirrorImage();
     if (failures != 0) {
         std::printf("full VR controls: %d checks failed\n", failures);
         return 1;

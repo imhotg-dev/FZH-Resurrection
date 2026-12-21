@@ -55,6 +55,14 @@ bool FullModeWanted() {
     return on;
 }
 
+bool GunHandRight() {
+    static const bool right = [] {
+        const char* hand = std::getenv("SHADPS4_XR_PAD_HAND");
+        return hand == nullptr || (hand[0] != 'l' && hand[0] != 'L');
+    }();
+    return right;
+}
+
 static bool DustWanted() {
     static const bool on = EnvOn("SHADPS4_VR_DUST");
     return on;
@@ -139,7 +147,7 @@ s32 PS4_SYSV_ABI sceMoveOpen(Libraries::UserService::OrbisUserServiceUserId user
     return handle += 0x100;
 }
 
-// ---- Firewall Zero Hour: the left arm follows the left controller ------------------------
+// ---- Firewall Zero Hour: the free arm follows the free controller ------------------------
 //
 // The character's animation (its update at 0x38534c0) asks the pawn for its FCTrackedData
 // (the virtual at +0xc30, called at 0x385353c into a local at rbp-0x110) and places the
@@ -159,28 +167,55 @@ static constexpr u64 DeviceInfoStub = 0x803b87fb0ULL;
 
 // Second hook, later in the same update: where the left hand's blend is stored (+0x440 a
 // switch, +0x44c and +0x450 two amounts, from the pawn's virtuals at +0xcd0 and +0xce0). The
-// store of +0x44c at 0x38548f3 calls a few bytes that make it and then let us hold the blend.
+// store of +0x44c at 0x38548f3 calls a few bytes that make it and then let us hold the blend
+// (the right arm's target and amounts are stored after it, up to 0x38549d5).
 static constexpr s32 BlendMagic = 0x7FC0DE02;
 static constexpr u64 BlendSite = 0x8038548f3ULL;
 static constexpr u64 BlendCave = 0x804b7c040ULL;
 static std::atomic<u64> g_our_anim{};
-// Our left hand, worked out at the start of the update, put straight into the anim's own
+
+// The character's two arms, as its FCTrackedData and its anim instance
+// (FWPlayerCharacterAnimInstance, read from the game's reflection data) hold them: the hand's place
+// and turn in the tracked data; the arm's IK target (turn, place), its IK switch and its two
+// stretch amounts; the hand's pose (holding something, a sequence or a blend space, the blend space's
+// first parameter). The gun is in the gun hand's arm: the right one, or the left one when the gun hand
+// is the left (the game's own left-handed play, see KeepDominantHand; bench 21 Dec: the gun then
+// hangs from LeftGrabSocket, the left hand plays the gun's trigger grip, the right one its support
+// grip, and the right arm reaches for the gun with its own stretch).
+struct Arm {
+    const char* name;
+    u32 data_place, data_turn;
+    u32 target_turn, target_place, ik, upper_scale, lower_scale;
+    u32 holding, is_blend_space, sequence, blend_space, blend_x;
+};
+static constexpr Arm LeftArm{"left", 0x18, 0x24, 0x410, 0x420, 0x440, 0x44c, 0x450,
+                             0x5a5, 0x5a6, 0x5a8, 0x5b0, 0x5c0};
+static constexpr Arm RightArm{"right", 0x68, 0x74, 0x460, 0x470, 0x490, 0x49c, 0x4a0,
+                              0x5c9, 0x5ca, 0x5d0, 0x5d8, 0x5e8};
+static const Arm& GunArm() {
+    return GunHandRight() ? RightArm : LeftArm;
+}
+static const Arm& FreeArm() {
+    return GunHandRight() ? LeftArm : RightArm;
+}
+
+// The free hand, worked out at the start of the update, put straight into the anim's own
 // target later (test 19: writing it into the tracked-data struct never reached the target).
-static std::mutex g_left_mutex;
-static float g_left[3]{};
-static Core::Vr::Quat g_left_rot{};      // our left hand's turn, in the anim's axes
+static std::mutex g_free_mutex;
+static float g_free[3]{};
+static Core::Vr::Quat g_free_rot{};      // the free hand's turn, in the anim's axes
 // The two controllers' own turns, as the headset gives them (18 Dec: the arc's direction is the
-// gun's aim turned by the turn from the gun controller to the left one).
-static Core::Vr::Quat g_raw_left{0.0f, 0.0f, 0.0f, 1.0f};
+// gun's aim turned by the turn from the gun controller to the free one).
+static Core::Vr::Quat g_raw_free{0.0f, 0.0f, 0.0f, 1.0f};
 static Core::Vr::Quat g_raw_gun{0.0f, 0.0f, 0.0f, 1.0f};
 static bool g_raw_ok = false;
 static bool g_arc_dir_ok = false;
 static float g_arc_dir[3]{1.0f, 0.0f, 0.0f}; // the arc's direction, in the world
-static float g_right[3]{};               // the game's right hand this frame
-static Core::Vr::Quat g_right_rot{};     // and its turn
-static bool g_left_valid = false;
+static float g_gun[3]{};               // the game's gun hand this frame
+static Core::Vr::Quat g_gun_rot{};     // and its turn
+static bool g_free_valid = false;
 static bool g_grip_known = false;        // the gun's front grip, learnt from the game
-static Core::Vr::Vec3 g_grip_local{};    // in the right hand's own axes
+static Core::Vr::Vec3 g_grip_local{};    // in the gun hand's own axes
 static Core::Vr::Quat g_grip_rot_local{};
 static bool g_snapped = false;
 static std::atomic<float> g_arm_reach{1.0f}; // the free left arm's stretch (see TendArmReach)
@@ -576,40 +611,44 @@ static bool HoldBlend() {
 
 static bool SupportHandSpot(Core::Vr::Vec3& at, Core::Vr::Quat& rot);
 
-static void HoldLeftBlend(u8* anim) {
+// The free arm held on the free hand, with the game's own target, switch and stretch of that arm
+// at hand. For a right gun hand it runs where the game stores the left arm's stretch (BlendSite);
+// for a left one at the end of the update (EndSite), after the game has set the right arm, which it
+// does after the left one.
+static void HoldFreeArm(u8* anim) {
     if (anim == nullptr || reinterpret_cast<u64>(anim) != g_our_anim.load()) {
         return;
     }
+    const Arm& arm = FreeArm();
     static std::atomic<u32> calls{};
     const u32 n = calls.fetch_add(1);
-    float* amount_a = reinterpret_cast<float*>(anim + 0x44c);
-    float* amount_b = reinterpret_cast<float*>(anim + 0x450);
+    float* amount_a = reinterpret_cast<float*>(anim + arm.upper_scale);
+    float* amount_b = reinterpret_cast<float*>(anim + arm.lower_scale);
     if (n < 4 || n % 300 == 0) {
-        LOG_INFO(Lib_Move, "Free arm: left blend was switch {} amounts {:.2f} {:.2f}", anim[0x440],
-                 *amount_a, *amount_b);
+        LOG_INFO(Lib_Move, "Free arm: {} blend was switch {} amounts {:.2f} {:.2f}", arm.name,
+                 anim[arm.ik], *amount_a, *amount_b);
     }
     if (HoldBlend()) {
         // The log showed the switch at 1 (with both amounts 1.0) only while the hand was on the
         // gun, and that is when the hand followed the controller: hold it there.
-        anim[0x440] = 1; // bDoLeftArmIK: aim the arm at LeftHandTransformTarget
-        std::lock_guard lock{g_left_mutex};
-        if (g_left_valid) {
-            float* target = reinterpret_cast<float*>(anim + 0x420); // its location
-            float* native = reinterpret_cast<float*>(anim + 0x600); // smoothed copy
-            float* target_rot = reinterpret_cast<float*>(anim + 0x410); // its turn (x y z w)
-            const Core::Vr::Quat right_back = Core::Vr::Conjugate(g_right_rot);
+        anim[arm.ik] = 1; // bDoLeftArmIK / bDoRightArmIK: aim the arm at its hand's target
+        std::lock_guard lock{g_free_mutex};
+        if (g_free_valid) {
+            float* target = reinterpret_cast<float*>(anim + arm.target_place);
+            float* target_rot = reinterpret_cast<float*>(anim + arm.target_turn); // x y z w
+            const Core::Vr::Quat right_back = Core::Vr::Conjugate(g_gun_rot);
 
-            // Learn where the game puts the left hand on the gun: while the game itself has
+            // Learn where the game puts the free hand on the gun: while the game itself has
             // the arm at full reach (both arm scales 1), its target is the front grip.
             // Learnt once per gun, then kept (17 Dec: crouched, the game's own arm pose moves
             // its target, so the grip spot moved and the hand kept slipping off it).
             // (17 Dec evening, G: the grip "has gone wrong": back to learning it all the time,
             // as in build 61 when it worked; the once-per-gun learning of build 64 is undone.)
-            // (Not while the right arm is off the gun: the game's right hand is then not where
+            // (Not while the gun arm is off the gun: the game's gun hand is then not where
             // the gun is.)
             if (*amount_a < 1.02f && *amount_b < 1.02f && g_arm_free.load() == 0.0f) {
-                const Core::Vr::Vec3 from_right{target[0] - g_right[0], target[1] - g_right[1],
-                                                target[2] - g_right[2]};
+                const Core::Vr::Vec3 from_right{target[0] - g_gun[0], target[1] - g_gun[1],
+                                                target[2] - g_gun[2]};
                 g_grip_local = Core::Vr::Rotate(right_back, from_right);
                 g_grip_rot_local = Core::Vr::Normalize(Core::Vr::Multiply(
                     right_back, {target_rot[0], target_rot[1], target_rot[2], target_rot[3]}));
@@ -625,8 +664,8 @@ static void HoldLeftBlend(u8* anim) {
                 static u32 tick = 0;
                 if (g_grip_known && *amount_a < 1.02f && *amount_b < 1.02f && (tick++ % 120) == 0) {
                     const Core::Vr::Vec3 now = Core::Vr::Rotate(
-                        right_back, {target[0] - g_right[0], target[1] - g_right[1],
-                                     target[2] - g_right[2]});
+                        right_back, {target[0] - g_gun[0], target[1] - g_gun[1],
+                                     target[2] - g_gun[2]});
                     LOG_INFO(Lib_Move,
                              "Free arm: game's grip now ({:.0f} {:.0f} {:.0f}), learnt ({:.0f} "
                              "{:.0f} {:.0f})",
@@ -688,10 +727,10 @@ static void HoldLeftBlend(u8* anim) {
                 }
                 const Core::Vr::Vec3 c = crouched ? crouch_shift : Core::Vr::Vec3{};
                 const Core::Vr::Vec3 off = Core::Vr::Rotate(
-                    g_right_rot, {g_grip_local.x + shift.x + c.x, g_grip_local.y + shift.y + c.y,
+                    g_gun_rot, {g_grip_local.x + shift.x + c.x, g_grip_local.y + shift.y + c.y,
                                   g_grip_local.z + shift.z + c.z});
-                grip = {g_right[0] + off.x, g_right[1] + off.y, g_right[2] + off.z};
-                grip_rot = Core::Vr::Normalize(Core::Vr::Multiply(g_right_rot, g_grip_rot_local));
+                grip = {g_gun[0] + off.x, g_gun[1] + off.y, g_gun[2] + off.z};
+                grip_rot = Core::Vr::Normalize(Core::Vr::Multiply(g_gun_rot, g_grip_rot_local));
                 // Taken by the mode's controls: the hand goes where the gun's own model puts the
                 // support hand (its foregrip if one is fitted), not the spot learnt from the game.
                 if (Core::Vr::Vec3 at{}; g_grip_forced.load()) {
@@ -703,8 +742,8 @@ static void HoldLeftBlend(u8* anim) {
                         grip_rot = turn;
                     }
                 }
-                const float dx = g_left[0] - grip.x, dy = g_left[1] - grip.y,
-                            dz = g_left[2] - grip.z;
+                const float dx = g_free[0] - grip.x, dy = g_free[1] - grip.y,
+                            dz = g_free[2] - grip.z;
                 const float away = std::sqrt(dx * dx + dy * dy + dz * dz);
                 // A hand holding a magazine never takes the grip (17 Dec: bringing the pistol's
                 // magazine back up, the hand went into the two-handed hold).
@@ -730,10 +769,10 @@ static void HoldLeftBlend(u8* anim) {
             g_snapped = snap;
             // The magazine's bottom: learn it when a reload starts, then snap to it too.
             if (g_learn_magazine.exchange(false)) {
-                const Core::Vr::Vec3 from_right{g_left[0] - g_right[0], g_left[1] - g_right[1],
-                                                g_left[2] - g_right[2]};
+                const Core::Vr::Vec3 from_right{g_free[0] - g_gun[0], g_free[1] - g_gun[1],
+                                                g_free[2] - g_gun[2]};
                 g_mag_local = Core::Vr::Rotate(right_back, from_right);
-                g_mag_rot_local = Core::Vr::Normalize(Core::Vr::Multiply(right_back, g_left_rot));
+                g_mag_rot_local = Core::Vr::Normalize(Core::Vr::Multiply(right_back, g_free_rot));
                 if (!g_mag_known) {
                     LOG_INFO(Lib_Move, "Free arm: learnt the magazine ({:.0f} {:.0f} {:.0f})",
                              g_mag_local.x, g_mag_local.y, g_mag_local.z);
@@ -744,11 +783,11 @@ static void HoldLeftBlend(u8* anim) {
             Core::Vr::Vec3 mag{};
             Core::Vr::Quat mag_rot{};
             if (!snap && g_mag_known) {
-                const Core::Vr::Vec3 off = Core::Vr::Rotate(g_right_rot, g_mag_local);
-                mag = {g_right[0] + off.x, g_right[1] + off.y, g_right[2] + off.z};
-                mag_rot = Core::Vr::Normalize(Core::Vr::Multiply(g_right_rot, g_mag_rot_local));
-                const float dx = g_left[0] - mag.x, dy = g_left[1] - mag.y,
-                            dz = g_left[2] - mag.z;
+                const Core::Vr::Vec3 off = Core::Vr::Rotate(g_gun_rot, g_mag_local);
+                mag = {g_gun[0] + off.x, g_gun[1] + off.y, g_gun[2] + off.z};
+                mag_rot = Core::Vr::Normalize(Core::Vr::Multiply(g_gun_rot, g_mag_rot_local));
+                const float dx = g_free[0] - mag.x, dy = g_free[1] - mag.y,
+                            dz = g_free[2] - mag.z;
                 on_mag = std::sqrt(dx * dx + dy * dy + dz * dz) < (g_on_mag ? 12.0f : 8.0f);
             }
             if (on_mag != g_on_mag) {
@@ -760,16 +799,16 @@ static void HoldLeftBlend(u8* anim) {
                 grip = mag;
                 grip_rot = mag_rot;
             }
-            float where[3]{snap ? grip.x : g_left[0], snap ? grip.y : g_left[1],
-                           snap ? grip.z : g_left[2]};
+            float where[3]{snap ? grip.x : g_free[0], snap ? grip.y : g_free[1],
+                           snap ? grip.z : g_free[2]};
             if (!snap && g_grip_known) {
                 // The gun as a solid rod from the gun hand to the front grip: a free hand is
                 // kept on its surface instead of passing through it.
                 constexpr float Radius = 7.0f;
-                const Core::Vr::Vec3 off = Core::Vr::Rotate(g_right_rot, g_grip_local);
+                const Core::Vr::Vec3 off = Core::Vr::Rotate(g_gun_rot, g_grip_local);
                 const float ax = off.x, ay = off.y, az = off.z;
-                const float px = where[0] - g_right[0], py = where[1] - g_right[1],
-                            pz = where[2] - g_right[2];
+                const float px = where[0] - g_gun[0], py = where[1] - g_gun[1],
+                            pz = where[2] - g_gun[2];
                 const float len2 = ax * ax + ay * ay + az * az;
                 const float t = len2 > 1.0f
                                     ? std::clamp((px * ax + py * ay + pz * az) / len2, 0.0f, 1.0f)
@@ -778,12 +817,11 @@ static void HoldLeftBlend(u8* anim) {
                 const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
                 if (t > 0.05f && d < Radius && d > 0.01f) {
                     const float push = Radius / d;
-                    where[0] = g_right[0] + t * ax + dx * push;
-                    where[1] = g_right[1] + t * ay + dy * push;
-                    where[2] = g_right[2] + t * az + dz * push;
+                    where[0] = g_gun[0] + t * ax + dx * push;
+                    where[1] = g_gun[1] + t * ay + dy * push;
+                    where[2] = g_gun[2] + t * az + dz * push;
                 }
             }
-            (void)native; // +0x600 keeps the game's own (smoothed) choice, to learn from
             // Smooth (17 Dec, G: reloading "very jerky"): taking or letting go of the grip, or
             // a jump of the hand's spot, glides over about a tenth of a second instead of
             // snapping. Small moves pass straight through, so the hand never lags in play.
@@ -814,7 +852,7 @@ static void HoldLeftBlend(u8* anim) {
             if (snap) {
                 want_rot = grip_rot;
             } else if (ArmTurnStyle() != 0) {
-                want_rot = g_left_rot;
+                want_rot = g_free_rot;
             }
             if (!have_shown || k >= 1.0f) {
                 shown_rot = want_rot;
@@ -850,13 +888,17 @@ static void HoldLeftBlend(u8* anim) {
 
 static void HandPoses(u8* anim);
 
-// End of the update: the hands' shapes, once the game has set its own (see HandPoses).
-static void EndLeftArm(u8* anim) {
+// End of the update: the free right arm of a left gun hand (see HoldFreeArm), then the hands'
+// shapes, once the game has set its own (see HandPoses).
+static void EndOfUpdate(u8* anim) {
     if (anim == nullptr || reinterpret_cast<u64>(anim) != g_our_anim.load() || !HoldBlend()) {
         return;
     }
-    std::lock_guard lock{g_left_mutex};
-    if (g_left_valid) {
+    if (!GunHandRight()) {
+        HoldFreeArm(anim);
+    }
+    std::lock_guard lock{g_free_mutex};
+    if (g_free_valid) {
         HandPoses(anim);
     }
 }
@@ -889,8 +931,8 @@ void SetLeftGripHeld(bool held) {
     g_left_grip_held.store(held);
 }
 
-bool LeftHandOnFrontGrip() {
-    std::lock_guard lock{g_left_mutex};
+bool FreeHandOnFrontGrip() {
+    std::lock_guard lock{g_free_mutex};
     return g_snapped;
 }
 
@@ -918,7 +960,7 @@ void SetHandSqueeze(float free_hand, float gun_hand) {
 }
 
 static std::atomic<float> g_body_turn{0.0f};
-static std::atomic<bool> g_gun_right{true};
+static std::atomic<bool> g_gun_right{GunHandRight()};
 void SetBodyTurn(float from_head, bool gun_right) {
     g_body_turn.store(from_head);
     g_gun_right.store(gun_right);
@@ -937,16 +979,15 @@ static bool StillThere(const Kept& kept);
 // The hands' shapes. The character's anim instance (FWPlayerCharacterAnimInstance, read from the
 // game's reflection data) draws each hand either closed round what it holds or as the open idle
 // hand (ABS_B510_ph_L/R_idle), as bLeftHandHoldingObject (+0x5a5) and bRightHandHoldingObject
-// (+0x5c9) say. Closed, the left hand plays LeftHandAnimSequence (+0x5a8), which the game's update
-// has just set from the gun in the hands: its support-hand grip for the foregrip fitted (the
-// weapon's HandAnimData / GripAnimData); the right hand plays the gun's trigger grip. Each hand is
-// closed while its grip is squeezed or it holds something, open otherwise. The anim instance is
-// this machine's own (it does not replicate), so other players see the hands as their game draws
-// them.
+// (+0x5c9) say. Closed, the free hand plays its hand's sequence (LeftHandAnimSequence +0x5a8, or
+// RightHandAnimSequence +0x5d0 for a left gun hand), which the game's update has just set from the
+// gun in the hands: its support-hand grip for the foregrip fitted (the weapon's HandAnimData /
+// GripAnimData); the gun hand plays the gun's trigger grip. Each hand is closed while its grip is
+// squeezed or it holds something, open otherwise. The anim instance is this machine's own (it does
+// not replicate), so other players see the hands as their game draws them.
 static void HandPoses(u8* anim) {
-    if (!g_gun_right.load()) {
-        return; // made for a right gun hand, as the free arm is
-    }
+    const Arm& free_arm = FreeArm();
+    const Arm& gun_arm = GunArm();
     static Core::Vr::FullVr::Squeeze free_grip, gun_grip;
     const bool free_squeezed = free_grip.Update(g_squeeze_free.load());
     const bool gun_squeezed = gun_grip.Update(g_squeeze_gun.load());
@@ -960,37 +1001,38 @@ static void HandPoses(u8* anim) {
                                                : nullptr;
     // The grip the game last gave this hand, for a moment it gives none. (Under an underbarrel weapon
     // it is a blend space instead, bLeftHandIsBlendSpace +0x5a6 and LeftHandBlendSpace +0x5b0: the
-    // hand on the underbarrel's grip, its trigger finger on the left trigger.)
+    // hand on the underbarrel's grip, its trigger finger on the trigger.)
     static Kept last_grip{};
-    const bool blend_space = anim[0x5a6] != 0;
-    const u64 grip = *reinterpret_cast<const u64*>(anim + (blend_space ? 0x5b0 : 0x5a8));
+    const bool blend_space = anim[free_arm.is_blend_space] != 0;
+    const u64 grip = *reinterpret_cast<const u64*>(
+        anim + (blend_space ? free_arm.blend_space : free_arm.sequence));
     if (!blend_space && grip >= 0x1000000000ULL && grip != last_grip.at) {
         last_grip = Keep(grip);
     }
     bool left = left_why != nullptr;
     if (left && grip < 0x1000000000ULL) {
         if (!blend_space && StillThere(last_grip)) {
-            *reinterpret_cast<u64*>(anim + 0x5a8) = last_grip.at;
+            *reinterpret_cast<u64*>(anim + free_arm.sequence) = last_grip.at;
         } else {
             left = false;
             left_why = "no grip known: open";
         }
     }
-    anim[0x5a5] = left ? 1 : 0;
+    anim[free_arm.holding] = left ? 1 : 0;
     static const char* left_was = "";
     if ((left_why == nullptr) != (left_was == nullptr) ||
         (left_why != nullptr && left_was != nullptr && std::strcmp(left_why, left_was) != 0)) {
         left_was = left_why;
-        LOG_INFO(Lib_Move, "Hands: the left hand is {} ({})", left ? "closed" : "open",
+        LOG_INFO(Lib_Move, "Hands: the {} hand is {} ({})", free_arm.name, left ? "closed" : "open",
                  left_why != nullptr ? left_why : "nothing held, grip let go");
     }
     // The gun hand only while the arm is off the gun (on it, the game closes it round the gun).
     if (g_arm_free.load() > 0.0f) {
         const bool right = gun_squeezed || (equipment && in_gun_hand);
-        anim[0x5c9] = right ? 1 : 0;
-        if (right && anim[0x5ca] != 0) {
+        anim[gun_arm.holding] = right ? 1 : 0;
+        if (right && anim[gun_arm.is_blend_space] != 0) {
             // The gun's trigger grip (a blend space) with the trigger in: a full fist.
-            *reinterpret_cast<float*>(anim + 0x5e8) = 1.0f;
+            *reinterpret_cast<float*>(anim + gun_arm.blend_x) = 1.0f;
         }
         static int right_was = -1;
         if (static_cast<int>(right) != right_was) {
@@ -1086,10 +1128,13 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
                  spawn_fn, eject_fn, mesh);
         return;
     }
+    // The free hand's prop bone (l_weapon_ue; r_weapon_ue for a left gun hand, whose gun hangs
+    // from LeftGrabSocket on l_weapon_ue).
     static u64 bone = 0;
     if (bone == 0) {
-        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&bone, u"l_weapon_ue", 1);
-        LOG_INFO(Lib_Move, "Free arm: the left hand's prop bone is name {:#x}", bone);
+        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(
+            &bone, GunHandRight() ? u"l_weapon_ue" : u"r_weapon_ue", 1);
+        LOG_INFO(Lib_Move, "Free arm: the {} hand's prop bone is name {:#x}", FreeArm().name, bone);
     }
     u64& magazine = *reinterpret_cast<u64*>(gun + 0x478);
     const auto to_hand = [&](u64 mag) {
@@ -1121,7 +1166,7 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
         }
         // Snap to the bone (location and rotation), keep its size.
         const bool ok = reinterpret_cast<Attach>(0x801a10560ULL)(mag, mesh, bone, 2, 2, 1, 0);
-        LOG_INFO(Lib_Move, "Free arm: magazine {:#x} into the left hand ({})", mag,
+        LOG_INFO(Lib_Move, "Free arm: magazine {:#x} into the {} hand ({})", mag, FreeArm().name,
                  ok ? "attached" : "not attached");
         if (ok) {
             g_hand_mag = mag;
@@ -1144,6 +1189,14 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
                     shift[0] = shift[1] = shift[2] = 0.0f;
                 }
                 std::fclose(f);
+            }
+            if (!GunHandRight()) {
+                // The same hold in the right hand: r_weapon_ue is l_weapon_ue's mirror image with its
+                // own X turned round (read from SKEL_M_178cm's reference pose), so the turn about X
+                // stays, those about Y and Z and the shift along X change sign.
+                turn.pitch = -turn.pitch;
+                turn.yaw = -turn.yaw;
+                shift[0] = -shift[0];
             }
             const u64 root = *reinterpret_cast<const u64*>(mag + 0x158);
             const bool shifted = shift[0] != 0.0f || shift[1] != 0.0f || shift[2] != 0.0f;
@@ -1300,7 +1353,7 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
                         reinterpret_cast<Call>(destroy_fn)(mag);
                     }
                 }
-                LOG_INFO(Lib_Move, "Free arm: the left hand dropped the magazine{}",
+                LOG_INFO(Lib_Move, "Free arm: the {} hand dropped the magazine{}", FreeArm().name,
                          stuck ? " (it stayed on the hand: removed)" : "");
                 // The gun has none now (17 Dec: a dropped full pouch magazine still counted as
                 // the gun's, so the next one thought a round was chambered and skipped the rack).
@@ -1413,7 +1466,7 @@ struct SpaceMap {
     Core::Vr::Quat head_rot{0.0f, 0.0f, 0.0f, 1.0f};
     Core::Vr::Vec3 gun{};
     Core::Vr::Quat gun_rot{0.0f, 0.0f, 0.0f, 1.0f};
-    Core::Vr::Vec3 right_ue{}; // the game's right hand, in the same space as head_ue
+    Core::Vr::Vec3 gun_ue{}; // the game's gun hand, in the same space as head_ue
 };
 static SpaceMap g_map{};
 static std::mutex g_rack_spot_mutex;
@@ -1437,7 +1490,7 @@ bool RackPartSpot(float out[3], float axis[3]) {
     return true;
 }
 
-// The game's space (from the body mesh, scaled, as head_ue and right_ue are given) to the
+// The game's space (from the body mesh, scaled, as head_ue and gun_ue are given) to the
 // tracker's axes: a way, not a place.
 static Core::Vr::Vec3 StructToTracker(const Core::Vr::Vec3& s) {
     const float dx = g_map.c * s.x + g_map.s * s.y;
@@ -1454,8 +1507,8 @@ static Core::Vr::Vec3 BodyLocal(const Core::Vr::Vec3& world) {
 }
 
 // Where a point of the game's world is from the gun controller, in that controller's own axes
-// (metres). Measured from the game's right hand, as the free arm places the left hand from it
-// (PlaceLeftArm): the player reaches for what they see relative to the gun in their hand. (Measured
+// (metres). Measured from the game's gun hand, as the free arm places the free hand from it
+// (PlaceFreeArm): the player reaches for what they see relative to the gun in their hand. (Measured
 // from the head instead, 21 Dec: every rack spot came out 16-18 cm off, as far as the game's gun
 // is from the controller, and 73 of 78 squeezes at the handle were refused.)
 static std::optional<Core::Vr::Vec3> FromGunHand(const Core::Vr::Vec3& world) {
@@ -1464,7 +1517,7 @@ static std::optional<Core::Vr::Vec3> FromGunHand(const Core::Vr::Vec3& world) {
     }
     const Core::Vr::Vec3 b = BodyLocal(world);
     const Core::Vr::Vec3 t = StructToTracker(
-        {b.x - g_map.right_ue.x, b.y - g_map.right_ue.y, b.z - g_map.right_ue.z});
+        {b.x - g_map.gun_ue.x, b.y - g_map.gun_ue.y, b.z - g_map.gun_ue.z});
     return Core::Vr::Rotate(Core::Vr::Conjugate(g_map.gun_rot), t);
 }
 // A way in the game's world, in the gun controller's axes.
@@ -2858,6 +2911,42 @@ static s32 PistolIndex(const u64* weapons, s32 count) {
     return pistol;
 }
 
+// The game's own left-handed play follows the gun hand. The character's DominantHand (+0xbfa,
+// EControllerHand: 0 left, 1 right; replicated) is what the game's option and its SwitchDominantHand
+// action set, through SetDominantHand (pawn vt+0xc90, 0x3813bd0): it stores the hand (and asks the
+// server, ServerSetDominantHand, on a guest), gives every gun the hand (gun vt+0xa48: the gun's
+// left-handed model, its anims and its attachment slots) and the anim instance follows (bRightHanded,
+// +0x4d9): the gun on the left hand's grab socket, the support hand on the gun's
+// SupportHandRightSocket. Called again only after a second if the game puts it back.
+static void KeepDominantHand(u64 pawn, bool setter_known) {
+    using SetHand = void(PS4_SYSV_ABI*)(u64, u8);
+    static u64 told_pawn = 0;
+    static s64 tried_ms = 0;
+    const u8 want = GunHandRight() ? 1 : 0;
+    const u8 now = *reinterpret_cast<const u8*>(pawn + 0xbfa);
+    if (now == want) {
+        return;
+    }
+    const s64 ms = RackNowMs();
+    if (pawn == told_pawn && ms - tried_ms < 1000) {
+        return;
+    }
+    if (!setter_known) {
+        if (told_pawn != pawn) {
+            told_pawn = pawn;
+            LOG_WARNING(Lib_Move, "VR mode: the character's dominant hand cannot be set (its setter "
+                                  "is not where it was): the game draws it {}-handed",
+                        now == 0 ? "left" : "right");
+        }
+        return;
+    }
+    LOG_INFO(Lib_Move, "VR mode: the character's dominant hand was {}: set to the gun hand, {}",
+             now == 0 ? "left" : now == 1 ? "right" : "other", want == 0 ? "left" : "right");
+    told_pawn = pawn;
+    tried_ms = ms;
+    reinterpret_cast<SetHand>(0x803813bd0ULL)(pawn, want);
+}
+
 // Every frame on the game's thread: what the full VR mode needs from the game. Only through the
 // player's own controller and character as kept (see TendWeapon), each checked to be the same live
 // object first: the controller with no character is the death cam; the character it has must be
@@ -2887,6 +2976,7 @@ static void TendModeState() {
                 return Readable(vt + at, 8) && *reinterpret_cast<const u64*>(vt + at) == want;
             };
             const bool knocked = p[0x1a79] != 0;
+            KeepDominantHand(pawn, slot(0xc90, 0x803813bd0ULL));
             game.in_match = true;
             game.eagle_eye = *reinterpret_cast<const u64*>(pawn + 0x1e00) != 0 && !knocked;
             if (slot(0x16d8, 0x80381ebb0ULL)) {
@@ -3022,21 +3112,30 @@ Core::Vr::FullVr::Game ModeGame() {
     return g_mode_game;
 }
 // Where the gun in the hand has the support hand, in the struct's space (as the free arm places
-// the left hand), place and turn: the gun model's own SupportHandLeftSocket, on its support-hand
-// bone (l_supportHand_ue). The gun's own animation puts that bone where the support hand goes for
-// what is fitted under it: ANM_M_178cm_support_hand_pos (the handguard), vertical_grip_hand_pos,
-// angled_grip_hand_pos, underbarrel_hand_pos (the gun's GripAnimData, keyed by the mod's class), and
-// the game's own hold puts the hand there with this turn (bench 21 Dec: the game's target and the
-// socket were the same place).
+// the free hand), place and turn: the gun model's own SupportHandLeftSocket, on its support-hand
+// bone (l_supportHand_ue), or for a left gun hand SupportHandRightSocket on r_supportHand_ue (every
+// gun model has both, its left-handed model too, e.g. SKEL_AssaultRifle_M15_L_01_01; bench 21 Dec:
+// the game's own left-handed hold puts the right hand there). The gun's own animation puts that
+// bone where the support hand goes for what is fitted under it: ANM_M_178cm_support_hand_pos (the
+// handguard), vertical_grip_hand_pos, angled_grip_hand_pos, underbarrel_hand_pos (the gun's
+// GripAnimData, keyed by the mod's class), and the game's own hold puts the hand there with this
+// turn (bench 21 Dec: the game's target and the socket were the same place).
 static bool SupportHandSpot(Core::Vr::Vec3& at, Core::Vr::Quat& rot) {
     using SocketFn = void(PS4_SYSV_ABI*)(float*, u64, u64, u32);
     using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
+    static const char16_t* const socket_name =
+        GunHandRight() ? u"SupportHandLeftSocket" : u"SupportHandRightSocket";
+    static const char16_t* const bone_name =
+        GunHandRight() ? u"l_supportHand_ue" : u"r_supportHand_ue";
     static u64 support = 0, rail = 0, static_mesh = 0;
     if (support == 0) {
-        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&support, u"SupportHandLeftSocket", 1);
+        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&support, socket_name, 1);
         reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&rail, u"BottomRailSocket", 1);
         reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&static_mesh, u"StaticMesh", 1);
     }
+    const char* const socket_text =
+        GunHandRight() ? "SupportHandLeftSocket" : "SupportHandRightSocket";
+    const char* const bone_text = GunHandRight() ? "l_supportHand_ue" : "r_supportHand_ue";
     const u64 gun = g_held_gun_ptr;
     if (!g_map.ok || gun < 0x1000000000ULL || !Readable(gun, 0x3d0)) {
         return false;
@@ -3102,25 +3201,26 @@ static bool SupportHandSpot(Core::Vr::Vec3& at, Core::Vr::Quat& rot) {
             }
         }
         LOG_INFO(Lib_Move, "Free arm: gun {:#x}: the support hand goes {}", gun,
-                 foregrip.at != 0 ? "on its foregrip" : "on its handguard (SupportHandLeftSocket)");
-        // From the game's right hand, in its axes, as the learnt grip is given.
+                 foregrip.at != 0 ? std::string{"on its foregrip"}
+                                  : fmt::format("on its handguard ({})", socket_text));
+        // From the game's gun hand, in its axes, as the learnt grip is given.
         static u64 bone = 0;
         if (bone == 0) {
-            reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&bone, u"l_supportHand_ue", 1);
+            reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&bone, bone_name, 1);
         }
         alignas(16) float b[12]{};
         reinterpret_cast<SocketFn>(fn)(b, mesh, bone, 0);
         const auto local = [](const Core::Vr::Vec3& w) {
             const Core::Vr::Vec3 l = BodyLocal(w);
-            return Core::Vr::Rotate(Core::Vr::Conjugate(g_right_rot),
-                                    {l.x - g_right[0], l.y - g_right[1], l.z - g_right[2]});
+            return Core::Vr::Rotate(Core::Vr::Conjugate(g_gun_rot),
+                                    {l.x - g_gun[0], l.y - g_gun[1], l.z - g_gun[2]});
         };
         const Core::Vr::Vec3 a = local(world), c = local({b[4], b[5], b[6]});
         LOG_INFO(Lib_Move,
-                 "Free arm: from the right hand: SupportHandLeftSocket ({:.0f} {:.0f} {:.0f}), "
-                 "l_supportHand_ue ({:.0f} {:.0f} {:.0f}), the grip learnt from the game ({:.0f} "
-                 "{:.0f} {:.0f})",
-                 a.x, a.y, a.z, c.x, c.y, c.z, g_grip_local.x, g_grip_local.y, g_grip_local.z);
+                 "Free arm: from the {} hand: {} ({:.0f} {:.0f} {:.0f}), {} ({:.0f} {:.0f} {:.0f}), "
+                 "the grip learnt from the game ({:.0f} {:.0f} {:.0f})",
+                 GunArm().name, socket_text, a.x, a.y, a.z, bone_text, c.x, c.y, c.z,
+                 g_grip_local.x, g_grip_local.y, g_grip_local.z);
     }
     static u64 told_for = 0;
     if (foregrip.at != 0 && told_for != gun && StillThere(foregrip)) {
@@ -3622,7 +3722,8 @@ static void SlungGunCopy(u64 world, u64 pawn, u64 body) {
                  gun, magazine, parts.size(), materials, skipped);
         if (parts.empty()) {
             failed = true;
-            LOG_INFO(Lib_Move, "Slung gun: nothing to copy: the right arm stays on the gun");
+            LOG_INFO(Lib_Move, "Slung gun: nothing to copy: the {} arm stays on the gun",
+                     GunArm().name);
             return;
         }
     }
@@ -4111,9 +4212,9 @@ static void TendArmReach(u64 pawn) {
         told_for = pawn;
         g_arm_reach.store(reach);
         LOG_INFO(Lib_Move,
-                 "Free arm: this body's arm length is {:.1f}: away from the grip the left arm is "
+                 "Free arm: this body's arm length is {:.1f}: away from the grip the {} arm is "
                  "stretched {:.3f}x",
-                 length, reach);
+                 length, FreeArm().name, reach);
     }
 }
 
@@ -4544,16 +4645,19 @@ static void ToRotator(const Core::Vr::Quat& q, float out[3]) {
     }
 }
 
-// The full VR mode, the gun hanging: the game's right arm follows the gun hand itself, so the
-// player sees that hand move and use it. The game places the arm from the tracked data's right
-// hand (+0x68 place, +0x74 turn), which is set here to the gun hand's controller, eased in and out
-// over a moment so the arm never jumps. The game's gun hangs from that hand's grab socket
-// (RightGrabSocket on r_weapon_ue, bench 21 Dec) and goes with it: SlungGunCopy hides it, for this
-// player only, and shows a copy where it hangs. `gun` is what the arm hook was told the gun hand is
-// (where its grip is on the hanging gun), `place` maps the headset's space to the struct's.
+// The full VR mode, the gun hanging: the game's gun arm follows the gun hand itself, so the
+// player sees that hand move and use it. The game places the arm from the tracked data's gun hand
+// (the right hand, +0x68 place, +0x74 turn; the left one, +0x18 and +0x24, for a left gun hand),
+// which is set here to the gun hand's controller, eased in and out over a moment so the arm never
+// jumps. The game's gun hangs from that hand's grab socket (RightGrabSocket on r_weapon_ue, or
+// LeftGrabSocket; bench 21 Dec) and goes with it: SlungGunCopy hides it, for this player only, and
+// shows a copy where it hangs. `gun` is what the arm hook was told the gun hand is (where its grip
+// is on the hanging gun), `place` maps the headset's space to the struct's.
 template <typename Place>
-static void FreeRightArm(float* f, const Core::Vr::DeviceState& real,
-                         const Core::Vr::DeviceState& gun, const Place& place, float turn) {
+static void FreeGunArm(float* f, const Core::Vr::DeviceState& real,
+                       const Core::Vr::DeviceState& gun, const Place& place, float turn) {
+    const Arm& arm = GunArm();
+    const u32 at = arm.data_place / 4;
     using Clock = std::chrono::steady_clock;
     static Clock::time_point last = Clock::now();
     static Core::Vr::Pose hand{};
@@ -4571,17 +4675,16 @@ static void FreeRightArm(float* f, const Core::Vr::DeviceState& real,
     static bool was_free = false;
     if ((weight > 0.0f) != was_free) {
         was_free = weight > 0.0f;
-        LOG_INFO(Lib_Move, "Free arm: the right arm {}", was_free
-                                                            ? "follows the gun hand (the gun hangs)"
-                                                            : "is back on the gun");
+        LOG_INFO(Lib_Move, "Free arm: the {} arm {}", arm.name,
+                 was_free ? "follows the gun hand (the gun hangs)" : "is back on the gun");
     }
     if (weight <= 0.0f) {
         return;
     }
-    const Core::Vr::Vec3 on_gun{f[0x68 / 4], f[0x68 / 4 + 1], f[0x68 / 4 + 2]};
+    const Core::Vr::Vec3 on_gun{f[at], f[at + 1], f[at + 2]};
     const Core::Vr::Vec3 to = place(hand.position);
     // The hand's own turn keeps the offset the game has between the gun controller and its hand.
-    float* rr = f + 0x74 / 4;
+    float* rr = f + arm.data_turn / 4;
     const Core::Vr::Quat game_right = FromRotator(rr[0], rr[1], rr[2]);
     const Core::Vr::Quat yaw{0.0f, 0.0f, std::sin(turn / 2), std::cos(turn / 2)};
     const Core::Vr::Quat ours_gun = Core::Vr::Multiply(yaw, ToUnrealTurn(gun.pose.orientation));
@@ -4599,24 +4702,23 @@ static void FreeRightArm(float* f, const Core::Vr::DeviceState& real,
     const Core::Vr::Quat mixed = Core::Vr::Normalize(
         {game_right.x + (want.x - game_right.x) * k, game_right.y + (want.y - game_right.y) * k,
          game_right.z + (want.z - game_right.z) * k, game_right.w + (want.w - game_right.w) * k});
-    f[0x68 / 4] = on_gun.x + (to.x - on_gun.x) * k;
-    f[0x68 / 4 + 1] = on_gun.y + (to.y - on_gun.y) * k;
-    f[0x68 / 4 + 2] = on_gun.z + (to.z - on_gun.z) * k;
+    f[at] = on_gun.x + (to.x - on_gun.x) * k;
+    f[at + 1] = on_gun.y + (to.y - on_gun.y) * k;
+    f[at + 2] = on_gun.z + (to.z - on_gun.z) * k;
     ToRotator(mixed, rr);
     static u32 n = 0;
     if ((n++ % 600) == 0) {
         LOG_INFO(Lib_Move,
-                 "Free arm: the right hand at ({:.0f} {:.0f} {:.0f}), on the gun it would be at "
+                 "Free arm: the {} hand at ({:.0f} {:.0f} {:.0f}), on the gun it would be at "
                  "({:.0f} {:.0f} {:.0f}) ({:.0f}% free)",
-                 f[0x68 / 4], f[0x68 / 4 + 1], f[0x68 / 4 + 2], on_gun.x, on_gun.y, on_gun.z,
-                 k * 100.0f);
+                 arm.name, f[at], f[at + 1], f[at + 2], on_gun.x, on_gun.y, on_gun.z, k * 100.0f);
     }
 }
 
-static void PlaceLeftArm(u8* data, u64 anim) {
+static void PlaceFreeArm(u8* data, u64 anim) {
     auto& runtime = Core::Vr::Runtime::Instance();
     const Core::Vr::DeviceState head = runtime.GetHead();
-    const Core::Vr::DeviceState gun = runtime.GetMainHand(); // the right controller itself
+    const Core::Vr::DeviceState gun = runtime.GetMainHand(); // the gun hand's controller itself
     const Core::Vr::DeviceState hand = runtime.GetOffHand();
     if (head.sequence == 0 || !gun.tracked || !hand.tracked) {
         return;
@@ -4624,7 +4726,8 @@ static void PlaceLeftArm(u8* data, u64 anim) {
     float* f = reinterpret_cast<float*>(data);
     const Core::Vr::Vec3 head_ue{f[0], f[1], f[2]};
     const float head_yaw = f[4]; // HeadRotation.Yaw
-    const Core::Vr::Vec3 right_ue{f[0x68 / 4], f[0x68 / 4 + 1], f[0x68 / 4 + 2]};
+    const u32 gun_at = GunArm().data_place / 4;
+    const Core::Vr::Vec3 gun_ue{f[gun_at], f[gun_at + 1], f[gun_at + 2]};
     g_game_head_z.store(head_ue.z);
 
     // How far the struct's space is turned from ours, by the heading of the head.
@@ -4639,33 +4742,34 @@ static void PlaceLeftArm(u8* data, u64 anim) {
                               head_ue.z + d.z};
     };
 
-    // Only the player's own character: its right hand is about as far from its head as the
-    // right controller is from the headset. (The game's gun hand sits a little off the
+    // Only the player's own character: its gun hand is about as far from its head as the
+    // gun controller is from the headset. (The game's gun hand sits a little off the
     // controller, so this is loose.)
     const Core::Vr::Vec3 right_guess = place(gun.pose.position);
     const auto length = [](float x, float y, float z) { return std::sqrt(x * x + y * y + z * z); };
     const float ours = length(right_guess.x - head_ue.x, right_guess.y - head_ue.y,
                               right_guess.z - head_ue.z);
     const float theirs =
-        length(right_ue.x - head_ue.x, right_ue.y - head_ue.y, right_ue.z - head_ue.z);
+        length(gun_ue.x - head_ue.x, gun_ue.y - head_ue.y, gun_ue.z - head_ue.z);
     const float miss = std::abs(ours - theirs);
     static std::atomic<u32> calls{};
     const u32 n = calls.fetch_add(1);
-    // The left hand: where the game has the right one, plus how far the left controller is
-    // from the right one.
+    // The free hand: where the game has the gun hand, plus how far the free controller is from
+    // the gun one.
     const Core::Vr::Vec3 from_right = place(hand.pose.position);
-    const Core::Vr::Vec3 left{right_ue.x + from_right.x - right_guess.x,
-                              right_ue.y + from_right.y - right_guess.y,
-                              right_ue.z + from_right.z - right_guess.z};
+    const Core::Vr::Vec3 left{gun_ue.x + from_right.x - right_guess.x,
+                              gun_ue.y + from_right.y - right_guess.y,
+                              gun_ue.z + from_right.z - right_guess.z};
     if (n < 6 || n % 900 == 0) {
+        const u32 was = FreeArm().data_place / 4;
         LOG_INFO(Lib_Move,
-                 "Free arm: head ({:.0f} {:.0f} {:.0f}) yaw {:.0f}, right hand ({:.0f} {:.0f} "
-                 "{:.0f}) from head ours ({:.0f} {:.0f} {:.0f}) length off {:.0f} cm, left was "
+                 "Free arm: head ({:.0f} {:.0f} {:.0f}) yaw {:.0f}, {} hand ({:.0f} {:.0f} "
+                 "{:.0f}) from head ours ({:.0f} {:.0f} {:.0f}) length off {:.0f} cm, {} was "
                  "({:.0f} "
                  "{:.0f} {:.0f}) now ({:.0f} {:.0f} {:.0f})",
-                 head_ue.x, head_ue.y, head_ue.z, head_yaw, right_ue.x, right_ue.y, right_ue.z,
-                 right_guess.x, right_guess.y, right_guess.z, miss, f[6], f[7], f[8], left.x,
-                 left.y, left.z);
+                 head_ue.x, head_ue.y, head_ue.z, head_yaw, GunArm().name, gun_ue.x, gun_ue.y,
+                 gun_ue.z, right_guess.x, right_guess.y, right_guess.z, miss, FreeArm().name,
+                 f[was], f[was + 1], f[was + 2], left.x, left.y, left.z);
     }
     if (miss > 30.0f || theirs < 1.0f) {
         return; // someone else, or our idea of the space is wrong
@@ -4683,7 +4787,7 @@ static void PlaceLeftArm(u8* data, u64 anim) {
             g_map.head_rot = head.pose.orientation;
             g_map.gun = {gun.pose.position.x, gun.pose.position.y, gun.pose.position.z};
             g_map.gun_rot = gun.pose.orientation;
-            g_map.right_ue = right_ue;
+            g_map.gun_ue = gun_ue;
         }
     }
     // The hand that throws: the free one, or the gun hand when it holds the equipment (the gun
@@ -4700,9 +4804,10 @@ static void PlaceLeftArm(u8* data, u64 anim) {
             PlaceGrenadeSpot(g_last_left_hand);
         }
         // The gun hand's forearm twist (17 Dec, G: twisting the gun hand, the gun goes through
-        // the forearm). The game has RightHandTwist (input +0x80), RightHandTwistTarget (anim
-        // +0x494), MaxHandTwist (+0xd84) and ArmTwistScale (+0xda4). Logged every 2 s, and
-        // arm_twist.txt "max scale" (0 = leave the game's) sets the last two, live.
+        // the forearm). The game has RightHandTwist (input +0x80; the left one's +0x30, after its
+        // turn), RightHandTwistTarget (anim +0x494; the left one's +0x444, after its IK switch),
+        // MaxHandTwist (+0xd84) and ArmTwistScale (+0xda4). Logged every 2 s, and arm_twist.txt
+        // "max scale" (0 = leave the game's) sets the last two, live.
         static u32 twist_tick = 0;
         static float want_max = 0.0f, want_scale = 0.0f;
         if ((twist_tick % 180) == 0) {
@@ -4722,7 +4827,8 @@ static void PlaceLeftArm(u8* data, u64 anim) {
             if ((twist_tick % 120) == 0) {
                 LOG_INFO(Lib_Move,
                          "Arm twist: input {:.1f}, target {:.1f}, max {:.1f}, scale {:.2f}",
-                         f[0x80 / 4], *reinterpret_cast<const float*>(anim + 0x494), *max_twist,
+                         f[GunArm().data_turn / 4 + 3],
+                         *reinterpret_cast<const float*>(anim + GunArm().ik + 4), *max_twist,
                          *twist_scale);
             }
             if (want_max > 0.0f && std::isfinite(want_max)) {
@@ -4735,23 +4841,26 @@ static void PlaceLeftArm(u8* data, u64 anim) {
         ++twist_tick;
     }
     if (anim != 0 && (n < 6 || n % 300 == 0)) {
-        // What the arm actually aimed at last frame (LeftHandTransformTarget's location, after
-        // the blueprint ran) against what the native update put there (+0x600).
+        // What the free arm actually aimed at last frame (its hand's transform target's location,
+        // after the blueprint ran) against what the native update put there (+0x600, the left
+        // arm's).
+        const Arm& arm = FreeArm();
         const u8* a = reinterpret_cast<const u8*>(anim);
-        const float* target = reinterpret_cast<const float*>(a + 0x420);
+        const float* target = reinterpret_cast<const float*>(a + arm.target_place);
         const float* native = reinterpret_cast<const float*>(a + 0x600);
         LOG_INFO(Lib_Move,
                  "Free arm: last target ({:.0f} {:.0f} {:.0f}) native ({:.0f} {:.0f} {:.0f}) "
                  "armIK {} handPose {} holding {} scales {:.2f} {:.2f}",
-                 target[0], target[1], target[2], native[0], native[1], native[2], a[0x440],
-                 a[0x5a4], a[0x5a5], *reinterpret_cast<const float*>(a + 0x44c),
-                 *reinterpret_cast<const float*>(a + 0x450));
+                 target[0], target[1], target[2], native[0], native[1], native[2], a[arm.ik],
+                 a[arm.holding - 1], a[arm.holding],
+                 *reinterpret_cast<const float*>(a + arm.upper_scale),
+                 *reinterpret_cast<const float*>(a + arm.lower_scale));
     }
     {
-        // Turns: the game's right hand, and ours worked out from it. The hand's own axes sit
-        // off the controller's; take that offset from the right hand (style 1) or its mirror
+        // Turns: the game's gun hand, and the free one worked out from it. The hand's own axes
+        // sit off the controller's; take that offset from the gun hand (style 1) or its mirror
         // image (style 2).
-        const float* rr = f + 0x74 / 4; // RightHandRotation (pitch, yaw, roll)
+        const float* rr = f + GunArm().data_turn / 4; // its rotation (pitch, yaw, roll)
         const Core::Vr::Quat game_right = FromRotator(rr[0], rr[1], rr[2]);
         const Core::Vr::Quat yaw{0.0f, 0.0f, std::sin(turn / 2), std::cos(turn / 2)};
         const Core::Vr::Quat ours_right =
@@ -4763,39 +4872,41 @@ static void PlaceLeftArm(u8* data, u64 anim) {
         if (ArmTurnStyle() == 2) {
             offset = {-offset.x, offset.y, -offset.z, offset.w}; // mirrored across the hand
         }
-        std::lock_guard lock{g_left_mutex};
-        g_left[0] = left.x;
-        g_left[1] = left.y;
-        g_left[2] = left.z;
-        g_left_rot = Core::Vr::Normalize(Core::Vr::Multiply(ours_left, offset));
-        g_raw_left = thrower.pose.orientation;
+        std::lock_guard lock{g_free_mutex};
+        g_free[0] = left.x;
+        g_free[1] = left.y;
+        g_free[2] = left.z;
+        g_free_rot = Core::Vr::Normalize(Core::Vr::Multiply(ours_left, offset));
+        g_raw_free = thrower.pose.orientation;
         g_raw_gun = gun.pose.orientation;
         g_raw_ok = true;
-        g_right[0] = right_ue.x;
-        g_right[1] = right_ue.y;
-        g_right[2] = right_ue.z;
-        g_right_rot = game_right;
-        g_left_valid = true;
+        g_gun[0] = gun_ue.x;
+        g_gun[1] = gun_ue.y;
+        g_gun[2] = gun_ue.z;
+        g_gun_rot = game_right;
+        g_free_valid = true;
     }
     // (The struct is left alone now, so the anim's own target stays the game's choice -- the
-    // gun's grip when it reaches for it -- until HoldLeftBlend reads it and puts ours in.)
+    // gun's grip when it reaches for it -- until HoldFreeArm reads it and puts ours in.)
     if (FullModeWanted()) {
-        FreeRightArm(f, free_gun, gun, place, turn);
+        FreeGunArm(f, free_gun, gun, place, turn);
     }
 }
 
 s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64 extra) {
     LOG_TRACE(Lib_Move, "called");
     if (handle == ArmMagic && info != nullptr) {
-        PlaceLeftArm(reinterpret_cast<u8*>(info), extra);
+        PlaceFreeArm(reinterpret_cast<u8*>(info), extra);
         return ORBIS_OK;
     }
     if (handle == BlendMagic) {
-        HoldLeftBlend(reinterpret_cast<u8*>(info));
+        if (GunHandRight()) {
+            HoldFreeArm(reinterpret_cast<u8*>(info));
+        }
         return ORBIS_OK;
     }
     if (handle == EndMagic) {
-        EndLeftArm(reinterpret_cast<u8*>(info));
+        EndOfUpdate(reinterpret_cast<u8*>(info));
         return ORBIS_OK;
     }
     if (handle == ArcMagic) {
@@ -4837,11 +4948,11 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
         }
         Core::Vr::Quat ql, qg;
         {
-            std::lock_guard lock{g_left_mutex};
+            std::lock_guard lock{g_free_mutex};
             if (!g_raw_ok) {
                 return ORBIS_OK;
             }
-            ql = g_raw_left;
+            ql = g_raw_free;
             qg = g_raw_gun;
         }
         const Core::Vr::Vec3 aim =
@@ -4943,8 +5054,8 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
                                    "({:.1f} {:.1f} {:.1f})",
                          s[0], s[1], s[2], s[3], s[4], s[5], s[6]);
             }
-            LOG_INFO(Lib_Move, "Grenade THROW: game right hand ({:.1f} {:.1f} {:.1f})", g_right[0],
-                     g_right[1], g_right[2]);
+            LOG_INFO(Lib_Move, "Grenade THROW: game right hand ({:.1f} {:.1f} {:.1f})", g_gun[0],
+                     g_gun[1], g_gun[2]);
             if (g_have_left_hand) {
                 if (const auto w = ToWorld(g_last_left_hand)) {
                     LOG_INFO(Lib_Move, "Grenade THROW: left hand in the world ({:.1f} {:.1f} {:.1f})",

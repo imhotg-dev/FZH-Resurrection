@@ -14,8 +14,9 @@ buttons) and `hud-large` (the same, twice as wide), `label` (the equipment label
 and `dpad`, `dpad-right`, `dpad-down` (the directional buttons of the spectator cameras, named after
 the input held while the right stick is pushed).
 
-The tutorial's directional buttons are `direction` (the right stick pushed that way, named after it)
-or `pad-up`, `pad-down`, `pad-left`, `pad-right` (the input held and the right stick pushed). Its
+The tutorial's directional buttons are `direction` (a stick pushed that way, named after it: the
+right one, or the left one for a left gun hand) or `pad-up`, `pad-down`, `pad-left`, `pad-right` (the
+input held and the right stick pushed). Its
 controller diagram is `diagram/touch` (the two controllers in lines) with `highlight` and
 `highlight-half` (half as wide, drawn over the same square) lighting one input's control, or none.
 """
@@ -46,10 +47,12 @@ INPUTS = {
     "menu": ("", "MENU"),
     "rstickdown": ("R", "STICK"),
     "rstickup": ("R", "STICK"),
+    "lstickdown": ("L", "STICK"),
+    "lstickup": ("L", "STICK"),
 }
 # A stick pushed one way: its letter and the way (down the picture is +1).
-PUSHED = {"rstickdown": ("R", 1), "rstickup": ("R", -1)}
-SHIFTS = ("rgrip", "lgrip", "menu", "rstick")
+PUSHED = {"rstickdown": ("R", 1), "rstickup": ("R", -1), "lstickdown": ("L", 1), "lstickup": ("L", -1)}
+SHIFTS = ("rgrip", "lgrip", "menu", "rstick", "lstick")
 WAYS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 # Where each input is on the controllers: the side (+1 the right one) and the control.
 CONTROLS = {
@@ -66,6 +69,8 @@ CONTROLS = {
     "menu": (-1, "menu"),
     "rstickdown": (1, "stick"),
     "rstickup": (1, "stick"),
+    "lstickdown": (-1, "stick"),
+    "lstickup": (-1, "stick"),
 }
 
 WHITE = (248, 248, 248, 255)
@@ -156,8 +161,8 @@ def hud(name, size=256):
     return disc(size, name, 0.447, (24, 24, 24, 255), (64, 64, 64, 255), WHITE, GREY, ring_width=0.12)
 
 
-def direction(way):
-    """The right stick in the interact prompt's colours, its cap pushed `way` with an arrow."""
+def direction(way, letter="R"):
+    """A stick in the interact prompt's colours, its cap pushed `way` with an arrow."""
     size = 256
     dx, dy = WAYS[way]
     image = canvas(size)
@@ -167,7 +172,7 @@ def direction(way):
     draw.ellipse(scaled(x - ring, y - ring, x + ring, y + ring), outline=(96, 96, 96, 255), width=8 * SCALE)
     at = (x + dx * 26, y + dy * 26)
     draw.ellipse(scaled(at[0] - cap, at[1] - cap, at[0] + cap, at[1] + cap), fill=BLUE)
-    text(draw, at[0], at[1] - 1, "R", 40, CLEAR)
+    text(draw, at[0], at[1] - 1, letter, 40, CLEAR)
     arrow(draw, x + dx * 92, y + dy * 92, dx, dy, 16, BLUE)
     return shrink(image, size)
 
@@ -282,6 +287,7 @@ def icons():
             out[f"pad-{way}/{shift}"] = dpad(shift, way, 256)
     for way in WAYS:
         out[f"direction/rstick{way}"] = direction(way)
+        out[f"direction/lstick{way}"] = direction(way, "L")
     return out
 
 

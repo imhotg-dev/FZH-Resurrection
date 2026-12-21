@@ -317,21 +317,21 @@ mod tests {
     #[test]
     fn every_icon_of_the_file_reads_and_every_target_has_its_icons() {
         let all = icons();
-        assert_eq!(all.len(), 139);
+        assert_eq!(all.len(), 166);
         for (name, icon) in &all {
             let mut rows = Vec::new();
             ZlibDecoder::new(icon.packed).read_to_end(&mut rows).unwrap();
             assert_eq!(rows.len(), icon.width * icon.width * 4, "{name}");
         }
-        let inputs = ["a", "b", "x", "y", "lgrip", "rgrip", "ltrigger", "rtrigger", "lstick", "rstick", "menu", "rstickdown", "rstickup"];
-        let shifts = ["rgrip", "lgrip", "menu", "rstick"];
+        let inputs = ["a", "b", "x", "y", "lgrip", "rgrip", "ltrigger", "rtrigger", "lstick", "rstick", "menu", "rstickdown", "rstickup", "lstickdown", "lstickup"];
+        let shifts = ["rgrip", "lgrip", "menu", "rstick", "lstick"];
         let lit: Vec<&str> = inputs.iter().copied().chain(["none"]).collect();
         for (_, _, style, shows) in TARGETS {
             let names: Vec<String> = match shows {
                 Shows::Button(_) | Shows::Menu(_) | Shows::Interact => inputs.iter().map(|i| format!("{style}/{i}")).collect(),
                 Shows::Dpad | Shows::DpadDown => shifts.iter().map(|i| format!("{style}/{i}")).collect(),
                 Shows::Direction(way) => {
-                    shifts.iter().map(|i| format!("pad-{way}/{i}")).chain([format!("{style}/rstick{way}")]).collect()
+                    shifts.iter().map(|i| format!("pad-{way}/{i}")).chain(["rstick", "lstick"].map(|s| format!("{style}/{s}{way}"))).collect()
                 }
                 Shows::Diagram => vec![format!("{style}/touch")],
                 Shows::Lit(_) | Shows::DpadLit => lit.iter().map(|i| format!("{style}/{i}")).collect(),
@@ -385,8 +385,10 @@ mod tests {
             let ((fx, fy), (hx, hy)) = (middle(&full, w), middle(&half, h));
             assert!((fx - hx * 2.0).abs() < 1.5 && (fy - hy * 2.0).abs() < 1.5, "{input}: ({fx} {fy}) against ({hx} {hy})");
         }
-        // The right stick lights the same control whichever way it is pushed.
+        // A stick lights the same control whichever way it is pushed.
         assert_eq!(picture(&all["highlight/rstickup"]).unwrap(), picture(&all["highlight/rstick"]).unwrap());
+        assert_eq!(picture(&all["highlight/lstickdown"]).unwrap(), picture(&all["highlight/lstick"]).unwrap());
+        assert_ne!(picture(&all["highlight/lstickdown"]).unwrap(), picture(&all["highlight/rstickdown"]).unwrap());
     }
 
     #[test]
@@ -504,6 +506,33 @@ mod tests {
         assert!(m.values().all(|i| picture_of(&all, i).is_some()));
         // Without the mode the bindings decide, d-pad down with the others.
         assert_eq!(of(DEFAULTS)["T_DPad_Down_01"], "dpad-down/rgrip");
+    }
+
+    #[test]
+    fn a_left_gun_hand_has_the_mirrored_icons() {
+        let of = |spec: &str| -> HashMap<String, String> {
+            chosen(spec).into_iter().map(|(t, i)| (t.rsplit('/').next().unwrap().to_string(), i)).collect()
+        };
+        let left = crate::settings::Settings { mod_manual_reload: true, gun_hand: "left".into(), ..Default::default() }.icons_spec();
+        let m = of(&left);
+        assert_eq!(m.len(), TARGETS.len());
+        // Interacting and equipment on the right grip, crouch on the left stick, fire on the left
+        // trigger, Cross on X and the magazine release on Y.
+        assert_eq!((m["T_InteractPS4X_01_01_Icon"].as_str(), m["T_L1_01_ui"].as_str()), ("interact/rgrip", "label/rgrip"));
+        assert_eq!((m["T_Dualshock_Circle_01_Icon"].as_str(), m["T_AIM_R2_01_Icon"].as_str()), ("hud/lstickdown", "hud-large/ltrigger"));
+        assert_eq!((m["T_Dualshock_Cross_01_Icon"].as_str(), m["T_AIM_Square_01_Icon"].as_str()), ("hud/x", "hud/y"));
+        assert_eq!((m["T_Dualshock_R1_01_Icon"].as_str(), m["T_Dualshock_Triangle_01_Icon"].as_str()), ("hud/a", "hud/b"));
+        // Sprint on the right stick's click, melee on the left's; the directions on the left stick.
+        assert_eq!((m["T_Dualshock_LS_04_Icon"].as_str(), m["T_Dualshock_RS_04_Icon"].as_str()), ("hud/rstick", "hud/lstick"));
+        assert_eq!((m["T_InteractPS4Up_01_01_Icon"].as_str(), m["T_InteractPS4Left_01_01_Icon"].as_str()), ("direction/lstickup", "direction/lstickleft"));
+        assert_eq!((m["FW_Spectator-Cam_Parts-Button_D-Pad"].as_str(), m["T_DPad_Down_01"].as_str()), ("dpad/lstick", "dpad-down/x"));
+        // The diagram lights the left controller's stick and trigger, the right one's grip.
+        assert_eq!((m["T_Dualshock_Highlight_Circle_01"].as_str(), m["T_Dualshock_Highlight_R2_01"].as_str()), ("highlight/lstickdown", "highlight/ltrigger"));
+        assert_eq!((m["T_AIM_L1_Highlight_01_Icon"].as_str(), m["T_Dualshock_Highlight_DpadUp_01"].as_str()), ("highlight-half/rgrip", "highlight/lstick"));
+        // The menus keep the bindings.
+        assert_eq!((m["T_PlayStation_Circle_Button_256"].as_str(), m["T_PlayStation_Cross_Button_256"].as_str()), ("menu/x", "menu/a"));
+        let all = icons();
+        assert!(m.values().all(|i| picture_of(&all, i).is_some()));
     }
 
     /// The icons alone in a pak, the full VR mode's unless `FZH_MOD_ICONS` gives a spec, from the

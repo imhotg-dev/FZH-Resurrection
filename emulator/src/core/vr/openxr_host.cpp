@@ -1418,25 +1418,36 @@ struct OpenXrHost::Impl {
         }
         Input::HeadsetBindings::Result bound;
         FullVr::Output mode_out;
-        if (mode_controls) {
+        // The hands' roles (FullVr::ToHands). Out of the mode's controls the left stick walks, as
+        // ever; in them, with the gun in the left hand, the right one does.
+        const bool right_gun = pad_hand != 0;
+        FullVr::ByHand by_hand;
+        {
             namespace Invite = ImGui::InviteXrInput;
-            const bool a = (right_a || test_press) && (withheld & Invite::A) == 0;
-            const bool b = right_b && (withheld & Invite::B) == 0;
-            const bool right_gun = pad_hand != 0;
-            FullVr::Controls in;
-            in.gun_lower = right_gun ? a : left_x;
-            in.gun_upper = right_gun ? b : left_y;
-            in.other_lower = right_gun ? left_x : a;
-            in.other_upper = right_gun ? left_y : b;
-            in.gun_grip = right_gun ? right_grip : left_grip;
-            in.other_grip = right_gun ? left_grip : right_grip;
-            in.gun_trigger = right_gun ? right_trigger : left_trigger;
-            in.other_trigger = right_gun ? left_trigger : right_trigger;
-            in.left_stick_click = left_stick_in && !view_reset;
-            in.right_stick_click = right_stick_in && !view_reset;
-            in.menu = menu && (withheld & Invite::Menu) == 0;
-            in.stick_x = finger.x;
-            in.stick_y = finger.y;
+            FullVr::Headset raw;
+            raw.a = (right_a || test_press) && (withheld & Invite::A) == 0;
+            raw.b = right_b && (withheld & Invite::B) == 0;
+            raw.x = left_x;
+            raw.y = left_y;
+            raw.left_grip = left_grip;
+            raw.right_grip = right_grip;
+            raw.left_trigger = left_trigger;
+            raw.right_trigger = right_trigger;
+            raw.left_stick_click = left_stick_in;
+            raw.right_stick_click = right_stick_in;
+            raw.menu = menu && (withheld & Invite::Menu) == 0;
+            raw.left_x = move.x;
+            raw.left_y = move.y;
+            raw.right_x = finger.x;
+            raw.right_y = finger.y;
+            by_hand = FullVr::ToHands(raw, right_gun || !mode_controls);
+        }
+        const XrVector2f walk_stick{by_hand.walk_x, by_hand.walk_y};
+        const bool walk_click = by_hand.walk_click;
+        if (mode_controls) {
+            FullVr::Controls in = by_hand.controls;
+            in.left_stick_click = in.left_stick_click && !view_reset;
+            in.right_stick_click = in.right_stick_click && !view_reset;
             Libraries::Move::SetHandSqueeze(in.other_grip, in.gun_grip);
             const int other = 1 - pad_hand;
             FullVr::Hands hands;
@@ -1490,8 +1501,8 @@ struct OpenXrHost::Impl {
             }
             hands.gun_held = gun.held;
             hands.gun_free = gun.gun_free;
-            hands.other_on_gun = gun.held && ((other == 0 && Libraries::Move::LeftHandOnFrontGrip()) ||
-                                              OtherHandByGun(time));
+            hands.other_on_gun =
+                gun.held && (Libraries::Move::FreeHandOnFrontGrip() || OtherHandByGun(time));
             hands.other_busy =
                 manual_reload &&
                 manual_reload->FreeHandBusy(ReloadFrame(time, seconds, game, 0.0f, false));
@@ -1505,8 +1516,7 @@ struct OpenXrHost::Impl {
                     pistol);
             }
             // (On a pistol the support hand cups the grip round its magazine: the grip wins.)
-            if (float spot[3];
-                pad_hand == 1 && !pistol && other_at && Libraries::Move::MagazineSpot(spot)) {
+            if (float spot[3]; !pistol && other_at && Libraries::Move::MagazineSpot(spot)) {
                 if (const auto grip = LocateGripPose(pad_hand, time)) {
                     hands.other_magazine_distance = FullVr::Distance(
                         *other_at, FullVr::Plus(grip->position,
@@ -1557,7 +1567,7 @@ struct OpenXrHost::Impl {
             // arm hook draws it, see Libraries::Move).
             {
                 DeviceState free_hand;
-                if (pad_hand == 1 && gun_slung && !gun.held && gun.blend <= 0.0f) {
+                if (gun_slung && !gun.held && gun.blend <= 0.0f) {
                     if (const auto pose = LocateGripPose(pad_hand, time)) {
                         free_hand.pose = *pose;
                         free_hand.tracked = true;
@@ -1623,9 +1633,10 @@ struct OpenXrHost::Impl {
             static bool hand_logged = false;
             if (!right_gun && !hand_logged) {
                 hand_logged = true;
-                LOG_INFO(Core_Vr, "VR mode: the gun is in the left hand; the free arm, the front "
-                                  "grip, the throw from the hand and the left arm's place while the "
-                                  "gun hangs are made for a right gun hand and stay so");
+                LOG_INFO(Core_Vr, "VR mode: the gun is in the left hand: buttons, sticks, places on "
+                                  "the body and the free arm mirrored (X is Cross and Y the magazine "
+                                  "release, B next weapon and A the tablet; the right stick walks, "
+                                  "the left one turns)");
             }
         } else {
             Input::HeadsetBindings::State inputs;
@@ -1690,14 +1701,14 @@ struct OpenXrHost::Impl {
                 Pulse(p.gun_hand ? pad_hand : other_hand, p.amplitude, p.nanoseconds);
             }
         }
-        if (arm_hook && grip_spaces[0] != XR_NULL_HANDLE) {
-            // The left controller for the arm hook, and with the free arm as the title's Move
-            // controller: how it is turned and turning, in its own axes. (The camera gave a real
-            // one its position; see sceVrTrackerGetResult.)
+        if (arm_hook && grip_spaces[1 - pad_hand] != XR_NULL_HANDLE) {
+            // The free hand's controller for the arm hook, and with the free arm as the title's
+            // Move controller: how it is turned and turning, in its own axes. (The camera gave a
+            // real one its position; see sceVrTrackerGetResult.)
             XrSpaceVelocity spin{XR_TYPE_SPACE_VELOCITY};
             XrSpaceLocation left{XR_TYPE_SPACE_LOCATION};
             left.next = &spin;
-            if (XR_SUCCEEDED(xrLocateSpace(grip_spaces[0], local_space, time, &left)) &&
+            if (XR_SUCCEEDED(xrLocateSpace(grip_spaces[1 - pad_hand], local_space, time, &left)) &&
                 (left.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
                 const XrQuaternionf& o = left.pose.orientation;
                 const XrQuaternionf back{-o.x, -o.y, -o.z, o.w};
@@ -1727,11 +1738,11 @@ struct OpenXrHost::Impl {
                     Runtime::Instance().UpdateOffHand(hand);
                 }
             }
-            // And the gun hand's own controller, to place the left hand from.
+            // And the gun hand's own controller, to place the free hand from.
             XrSpaceLocation right{XR_TYPE_SPACE_LOCATION};
             const bool right_seen =
-                grip_spaces[1] != XR_NULL_HANDLE &&
-                XR_SUCCEEDED(xrLocateSpace(grip_spaces[1], local_space, time, &right)) &&
+                grip_spaces[pad_hand] != XR_NULL_HANDLE &&
+                XR_SUCCEEDED(xrLocateSpace(grip_spaces[pad_hand], local_space, time, &right)) &&
                 (right.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
                 (right.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
             DeviceState main;
@@ -1742,11 +1753,10 @@ struct OpenXrHost::Impl {
                 main.pose.orientation = Normalize(Quat{r.x, r.y, r.z, r.w});
                 main.tracked = true;
             }
-            const std::optional<Pose> pad =
-                gun_slung && pad_hand == 1 ? LocatePad(time) : std::nullopt;
-            if (gun_slung && pad_hand == 1 && (pad || !gun.held)) {
-                // The gun is not (all the way) in the hand: the game's right hand is on it where
-                // it hangs, and the left hand is placed from there. The hand that holds it is
+            const std::optional<Pose> pad = gun_slung ? LocatePad(time) : std::nullopt;
+            if (gun_slung && (pad || !gun.held)) {
+                // The gun is not (all the way) in the hand: the game's gun hand is on it where
+                // it hangs, and the free hand is placed from there. The hand that holds it is
                 // where the controller's grip would be on the gun.
                 if (pad && right_seen) {
                     const Quat back = FullVr::Inverse(pad->orientation);
@@ -1774,20 +1784,20 @@ struct OpenXrHost::Impl {
         // drops a run whenever the stick is not pushed far enough, and a thumb on a Touch stick
         // wanders under full. After a click in, while the stick is pushed past a third, it is
         // sent at full length (same direction); let it come back under that and the run ends.
-        XrVector2f run_move = move;
+        XrVector2f run_move = walk_stick;
         {
             static bool running = false;
             static bool click_was = false;
-            const float len = std::sqrt(move.x * move.x + move.y * move.y);
-            if (left_stick_in && !click_was && len > 0.3f) {
+            const float len = std::sqrt(walk_stick.x * walk_stick.x + walk_stick.y * walk_stick.y);
+            if (walk_click && !click_was && len > 0.3f) {
                 running = true;
             }
-            click_was = left_stick_in;
+            click_was = walk_click;
             if (len < 0.3f) {
                 running = false;
             }
             if (running && len > 0.0f) {
-                run_move = {move.x / len, move.y / len};
+                run_move = {walk_stick.x / len, walk_stick.y / len};
             }
         }
         const auto axis = [](float value) {
@@ -2782,7 +2792,6 @@ struct OpenXrHost::Impl {
         frame.seconds = seconds;
         frame.life = game.life;
         frame.gun_held = gun.held;
-        frame.right_gun = pad_hand == 1;
         frame.gun_hand = LocateGripPose(pad_hand, time);
         if (const auto pad = LocatePad(time)) {
             frame.gun_turn = pad->orientation;
@@ -2798,7 +2807,7 @@ struct OpenXrHost::Impl {
         }
         frame.release = release;
         frame.near_gun = OtherHandByGun(time);
-        frame.on_front_grip = other == 0 && Libraries::Move::LeftHandOnFrontGrip();
+        frame.on_front_grip = Libraries::Move::FreeHandOnFrontGrip();
         return frame;
     }
 

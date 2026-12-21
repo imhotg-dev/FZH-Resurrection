@@ -42,6 +42,8 @@ export type DpadShift = (typeof DPAD_SHIFTS)[number];
 /** Where the left stick walks: where the weapon points (as in the game) or where the head faces. */
 export const WALK_DIRECTIONS = ["weapon", "head"] as const;
 export type WalkDirection = (typeof WALK_DIRECTIONS)[number];
+export const GUN_HANDS = ["right", "left"] as const;
+export type GunHand = (typeof GUN_HANDS)[number];
 
 /** Whose field of view the game draws: the headset's own or a PlayStation VR's. */
 export const FOV_SOURCES = ["headset", "psvr"] as const;
@@ -109,6 +111,8 @@ export interface Settings {
   modControllerIcons: boolean;
   /** Mod: the full VR mode (free arm, reloading by hand, equipment from the body, head lift, fixed controls), stored under its old name (SHADPS4_VR_FULL_MODE=1). */
   modManualReload: boolean;
+  /** The full VR mode's gun hand (SHADPS4_XR_PAD_HAND): with "left" the game plays left-handed and the controls are mirrored. */
+  gunHand: GunHand;
   /** Floating dust round the player (SHADPS4_VR_DUST=1). */
   dust: boolean;
   /** No film grain, colour fringing, depth of field or motion blur (pak entries). */
@@ -166,6 +170,7 @@ export const DEFAULT_SETTINGS: Settings = {
   modFreeTurn: false,
   modControllerIcons: false,
   modManualReload: false,
+  gunHand: "right",
   dust: false,
   cleanPicture: true,
   checkUpdates: true,

@@ -58,6 +58,9 @@ bool FullModeWanted();
 /// The character's arm update is hooked (SHADPS4_VR_FULL_MODE or SHADPS4_VR_DUST is "1"): it
 /// needs both controllers' places every frame.
 bool ArmHookWanted();
+/// The gun is in the right hand: SHADPS4_XR_PAD_HAND (the launcher's gun hand) does not start with
+/// "l". The full VR mode mirrors every place, arm and button for a left gun hand.
+bool GunHandRight();
 
 /// The full VR mode's view of the game this frame, read on the game's own thread; nothing (not in
 /// a match) when it has not been read lately.
@@ -77,22 +80,22 @@ void SetHandSqueeze(float free_hand, float gun_hand);
 void SetBodyTurn(float from_head, bool gun_right);
 
 /// For the full VR mode: what the pretend Move controller reports, from the headset's
-/// left controller. `accel` in g and `gyro` in radians a second, in the controller's own axes.
+/// free-hand controller. `accel` in g and `gyro` in radians a second, in the controller's own axes.
 void SetHostState(const float accel[3], const float gyro[3], u16 buttons, u16 trigger);
 
 /// Manual reload with the free arm: the magazine was pulled out, so have the game drop its own
 /// magazine from the player's weapon (done on the game's thread at its next arm update).
 void RequestEjectMagazine();
 
-/// The free arm has the left hand on the weapon's front grip.
-bool LeftHandOnFrontGrip();
-/// The left hand is nearer the gun's magazine than its front grip.
+/// The free arm has the free hand on the weapon's front grip.
+bool FreeHandOnFrontGrip();
+/// The free hand is nearer the gun's magazine than its front grip.
 bool HandNearerMagazine();
 
-/// A reload just started with the left hand where it is: that is the bottom of the magazine.
+/// A reload just started with the free hand where it is: that is the bottom of the magazine.
 void LearnMagazineHere();
 
-/// What the left hand did with a magazine, for the game's magazine actors.
+/// What the free hand did with a magazine, for the game's magazine actors.
 enum class MagazineEvent : int {
     None = 0,
     Hold = 1,   // pulled out of the gun: into the hand
@@ -108,12 +111,12 @@ void SendMagazineEvent(MagazineEvent event);
 bool NeedsRack();
 
 /// While a rack is wanted: where the gun's own charging handle / slide is, and the way it is
-/// pulled (unit, towards the gun's back), from the right controller in its own axes (metres).
+/// pulled (unit, towards the gun's back), from the gun controller in its own axes (metres).
 /// False when not known.
 bool RackPartSpot(float out[3], float axis[3]);
-/// Where the held gun's magazine is, from the right controller in its own axes (metres), if known.
+/// Where the held gun's magazine is, from the gun controller in its own axes (metres), if known.
 bool MagazineSpot(float out[3]);
-/// How far the left hand is from the gun's magazine (metres, -1 unknown): nearer it than the
+/// How far the free hand is from the gun's magazine (metres, -1 unknown): nearer it than the
 /// front grip, the hand does not take the grip.
 void SetHandToMagazine(float metres);
 
@@ -126,7 +129,7 @@ bool FreshMagazineInHand();
 /// Which of the player's guns is in the hands (its place in the pawn's Weapons).
 u32 HeldGunIndex();
 
-/// How far the magazine in the left hand is, in the game, from where it goes on the gun, in
+/// How far the magazine in the free hand is, in the game, from where it goes on the gun, in
 /// game units (cm); negative when none is in the hand or it cannot be told.
 float MagazineToWellCm();
 

@@ -24,8 +24,6 @@ public:
         unsigned life{};
         /// The gun is in the gun hand (phase 2's GunHold): reloading waits while it hangs.
         bool gun_held{};
-        /// The gun hand is the right one (the free arm and the game's spots are made for that).
-        bool right_gun{true};
         /// The gun hand's controller and the free hand, where seen.
         std::optional<Pose> gun_hand;
         /// How the gun is turned as the game is told it (-Z the muzzle, +Y its top).
@@ -34,11 +32,11 @@ public:
         /// The free hand's grip, 0 to 1 (0 when the squeeze is the controls' own).
         float other_grip{};
         std::optional<Vec3> head;
-        /// The magazine release (B for a right gun hand) is held.
+        /// The magazine release (B for a right gun hand, Y for a left one) is held.
         bool release{};
         /// The free hand is right by the gun.
         bool near_gun{};
-        /// The free arm holds the left hand on the gun's front grip.
+        /// The free arm holds the free hand on the gun's front grip.
         bool on_front_grip{};
     };
 
@@ -92,7 +90,6 @@ private:
     std::array<Learnt, 16> learnt{};
     std::optional<Vec3> gun_was;
     bool handle_from_game{};
-    bool left_logged{};
 };
 
 } // namespace Core::Vr

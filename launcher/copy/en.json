@@ -170,6 +170,23 @@
         ["Right stick down", "Circle", "Crouch: one press for each push."],
         ["Right stick up", "D-pad", "Weapon attachment on and off."],
         ["Menu", "Options", "Unchanged."]
+      ],
+      "fixedNoteLeft": "Full VR controls are on (Mods screen), so the button map does not apply. Gun in the left hand. Equipment: squeeze the right grip at the right of your chest for the first slot, at the left for the second; let go to throw or place, let go back in the same place to cancel. A placed C4 is set off with the right trigger while you hold it there. After death or in Eagle Eye the left stick switches cameras, down leaves, and X shows the next objective.",
+      "fixedRowsLeft": [
+        ["Left trigger", "R2", "Fire, only with the gun in your hand."],
+        ["Left grip", "Nothing", "Hold it to keep the gun in your hand; let go and the rifle hangs on your chest, the pistol in its holster. Squeeze at the chest for the rifle, at the hip for the pistol."],
+        ["Right grip", "Nothing by itself", "Grabs: front grip, magazines, charging handle, equipment, detonator, things to interact with."],
+        ["Right trigger", "L1", "With the right hand on the front grip of a rifle with an underbarrel weapon, fires it. Also the detonator's trigger. Otherwise nothing."],
+        ["Y", "Square", "Magazine release."],
+        ["X", "Cross", "Interact, always available."],
+        ["B", "Triangle", "Next weapon."],
+        ["A", "R1", "Wrist tablet pages."],
+        ["Right stick and click", "Move, L3", "Click to sprint."],
+        ["Left stick left or right", "Turn", "Turns the view."],
+        ["Left stick click", "R3", "Melee."],
+        ["Left stick down", "Circle", "Crouch: one press for each push."],
+        ["Left stick up", "D-pad", "Weapon attachment on and off."],
+        ["Menu", "Options", "Unchanged."]
       ]
     },
     "advanced": {
@@ -343,6 +360,7 @@
     "bindR3": { "label": "R3", "note": "Melee." },
     "bindOptions": { "label": "OPTIONS", "note": "Pause menu." },
     "dpadShift": { "label": "Directional buttons", "note": "Hold this and push the right stick to toggle weapon attachments; when you are down, to switch spectator cameras. A short press alone still does what that button is mapped to." },
+    "gunHand": { "label": "Gun hand", "note": "The hand that holds the gun. Left mirrors every control and the game plays left-handed. Applies the next time the game starts." },
     "walkDirection": { "label": "Walk direction", "note": "Weapon walks where your weapon points, as in the original game; Head walks where you look. Applies the next time the game starts." },
     "frameRate": { "label": "Frame rate", "note": "Match your headset refresh rate. 90 recommended." },
     "asyncShaders": { "label": "Background shader compilation", "note": "Prevents stutter. Some objects may pop in a few frames late." },
@@ -474,6 +492,7 @@
   "input": { "a": "Right A", "b": "Right B", "x": "Left X", "y": "Left Y", "lgrip": "Left grip", "rgrip": "Right grip", "ltrigger": "Left trigger", "rtrigger": "Right trigger", "lstick": "Left stick click", "rstick": "Right stick click", "menu": "Left menu" },
   "dpadShift": { "rgrip": "Right grip + right stick", "lgrip": "Left grip + right stick", "menu": "Left menu + right stick", "rstick": "Right stick click + direction" },
   "walkDirection": { "weapon": "Weapon", "head": "Head" },
+  "gunHand": { "right": "Right", "left": "Left" },
   "fovSource": { "headset": "Native PCVR", "psvr": "PlayStationVR" },
   "cache": {
     "title": "Shader cache",

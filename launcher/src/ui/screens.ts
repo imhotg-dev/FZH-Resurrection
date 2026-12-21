@@ -96,7 +96,7 @@ export const SCREENS: Record<ScreenId, () => string> = {
    ${GRIP_KEYS.map((k) => row(k)).join("")}</div>${box(th("screen.gamepad.movement"), ["walkDirection"])}</div>
    <div class="b-col">${
      SAVED.modManualReload
-       ? `<div class="b-rows"><h6>${th("screen.gamepad.fixed")}</h6><p class="b-note b-sub">${th("screen.gamepad.fixedNote")}</p>${fixedControls()
+       ? `<div class="b-rows"><h6>${th("screen.gamepad.fixed")}</h6>${row("gunHand")}<p class="b-note b-sub">${th(S.gunHand === "left" ? "screen.gamepad.fixedNoteLeft" : "screen.gamepad.fixedNote")}</p>${fixedControls(S.gunHand === "left")
            .map(([input, button, note]) => btnRow(esc(input), esc(note), `<b>${esc(button)}</b>`))
            .join("")}`
        : `<div class="b-rows"><div class="b-calh"><h6>${th("screen.gamepad.bindings")}</h6>${btn("data-binds", "screen.gamepad.bindingsReset", "btn sm")}</div>
