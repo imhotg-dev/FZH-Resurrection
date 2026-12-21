@@ -68,6 +68,9 @@ void SetEquipmentHeld(bool held, int slot = -1, bool gun_hand = false);
 /// The full VR mode's controls have the free hand on the gun's front grip (FullVr::Mapper): the
 /// free arm draws it there.
 void SetFrontGripTaken(bool taken);
+/// How far each controller's grip is squeezed (0 to 1), the free hand's and the gun hand's: the
+/// drawn hands close as they do and open when let go.
+void SetHandSqueeze(float free_hand, float gun_hand);
 /// How the chest is turned from the head along the ground (radians, positive to the left; see
 /// Core::Vr::FullVr::Facing), and which hand holds the gun: the spare magazines hang at the other
 /// hand's hip.

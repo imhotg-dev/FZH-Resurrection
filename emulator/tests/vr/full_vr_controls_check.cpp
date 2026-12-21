@@ -793,9 +793,36 @@ void EnteringAPlaceTicks() {
     CHECK(!m.Update(0.4, in, underbarrel, hands).place_entered);
 }
 
+void AlignTurnTakesForwardAndUp() {
+    const auto unit = [](Vec3 v) { return Times(v, 1.0f / std::sqrt(Dot(v, v))); };
+    const auto near = [](Vec3 a, Vec3 b) { return Distance(a, b) < 1e-4f; };
+    const Vec3 own_forward{2.0f, 0.0f, 0.3f}, own_up{0.1f, 0.0f, 1.0f};
+    const Vec3 forward{0.0f, -3.0f, 0.0f}, up{1.0f, 0.4f, 0.2f};
+    const Quat q = AlignTurn(own_forward, own_up, forward, up);
+    CHECK(near(Core::Vr::Rotate(q, unit(own_forward)), unit(forward)));
+    const Vec3 own_top = unit(Minus(own_up, Times(unit(own_forward), Dot(own_up, unit(own_forward)))));
+    const Vec3 top = unit(Minus(up, Times(unit(forward), Dot(up, unit(forward)))));
+    CHECK(near(Core::Vr::Rotate(q, own_top), top));
+    const Quat same = AlignTurn(own_forward, own_up, own_forward, own_up);
+    CHECK(std::abs(same.w) > 0.99999f);
+}
+
+void SqueezeClosesAndOpensWithGive() {
+    Squeeze s;
+    CHECK(!s.Update(0.0f));
+    CHECK(!s.Update(0.5f));
+    CHECK(s.Update(0.6f));
+    CHECK(s.Update(0.4f));
+    CHECK(!s.Update(0.3f));
+    CHECK(!s.Update(0.5f));
+    CHECK(s.Update(1.0f));
+}
+
 } // namespace
 
 int FullVrControlsChecks() {
+    AlignTurnTakesForwardAndUp();
+    SqueezeClosesAndOpensWithGive();
     ButtonsAreFixed();
     StickDownCrouchesOnce();
     StickUpTogglesTheAttachment();

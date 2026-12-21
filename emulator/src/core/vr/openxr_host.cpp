@@ -1413,6 +1413,7 @@ struct OpenXrHost::Impl {
             two_hand_on = false;
             if (full_mode) {
                 Runtime::Instance().UpdateFreeGunHand({});
+                Libraries::Move::SetHandSqueeze(0.0f, 0.0f);
             }
         }
         Input::HeadsetBindings::Result bound;
@@ -1436,6 +1437,7 @@ struct OpenXrHost::Impl {
             in.menu = menu && (withheld & Invite::Menu) == 0;
             in.stick_x = finger.x;
             in.stick_y = finger.y;
+            Libraries::Move::SetHandSqueeze(in.other_grip, in.gun_grip);
             const int other = 1 - pad_hand;
             FullVr::Hands hands;
             // The body the places hang from: the base of the neck under the eyes, facing the way

@@ -696,11 +696,10 @@ static void HoldLeftBlend(u8* anim) {
                 if (Core::Vr::Vec3 at{}; g_grip_forced.load()) {
                     Core::Vr::Quat turn{};
                     if (SupportHandSpot(at, turn)) {
-                        // (Its turn is the game's own once learnt.)
+                        // The socket's turn too: the gun's grip animation closes the hand round
+                        // the grip from there.
                         grip = at;
-                        if (!g_grip_known) {
-                            grip_rot = turn;
-                        }
+                        grip_rot = turn;
                     }
                 }
                 const float dx = g_left[0] - grip.x, dy = g_left[1] - grip.y,
@@ -727,6 +726,7 @@ static void HoldLeftBlend(u8* anim) {
             if (snap != g_snapped) {
                 LOG_INFO(Lib_Move, "Free arm: {} the gun's grip", snap ? "took" : "let go of");
             }
+            g_snapped = snap;
             // The magazine's bottom: learn it when a reload starts, then snap to it too.
             if (g_learn_magazine.exchange(false)) {
                 const Core::Vr::Vec3 from_right{g_left[0] - g_right[0], g_left[1] - g_right[1],
@@ -835,23 +835,27 @@ static void HoldLeftBlend(u8* anim) {
                 target_rot[2] = shown_rot.z;
                 target_rot[3] = shown_rot.w;
             }
-            // Full reach: no stretching of our own arm.
-            *amount_a = 1.0f;
-            *amount_b = 1.0f;
+            // On the front grip the game's own stretch of the arm stays: it is what it works out to
+            // reach this same spot in its own hold (bench 21 Dec: 1.2-1.7 and 1.05-1.2; held at 1.0
+            // the hand stopped 5-10 cm short of the gun). Anywhere else, full reach: no stretching.
+            if (!g_snapped) {
+                *amount_a = 1.0f;
+                *amount_b = 1.0f;
+            }
         }
     }
 }
 
-// End of the update: off the gun, the hand is not holding anything (an open hand).
+static void HandPoses(u8* anim);
+
+// End of the update: the hands' shapes, once the game has set its own (see HandPoses).
 static void EndLeftArm(u8* anim) {
     if (anim == nullptr || reinterpret_cast<u64>(anim) != g_our_anim.load() || !HoldBlend()) {
         return;
     }
     std::lock_guard lock{g_left_mutex};
-    if (g_left_valid && !g_snapped && !g_on_mag) {
-        // bLeftHandHoldingObject: a magazine taken in the hand closes it round it (18 Dec, G:
-        // "the hand closing round it"), else open.
-        anim[0x5a5] = g_hand_mag != 0 ? 1 : 0;
+    if (g_left_valid) {
+        HandPoses(anim);
     }
 }
 
@@ -904,6 +908,12 @@ void SetFrontGripTaken(bool taken) {
     g_left_grip_held.store(taken);
     g_grip_forced.store(taken);
 }
+static std::atomic<float> g_squeeze_free{0.0f};
+static std::atomic<float> g_squeeze_gun{0.0f};
+void SetHandSqueeze(float free_hand, float gun_hand) {
+    g_squeeze_free.store(free_hand);
+    g_squeeze_gun.store(gun_hand);
+}
 
 static std::atomic<float> g_body_turn{0.0f};
 static std::atomic<bool> g_gun_right{true};
@@ -921,6 +931,76 @@ struct Kept {
 };
 static Kept Keep(u64 object);
 static bool StillThere(const Kept& kept);
+
+// The hands' shapes. The character's anim instance (FWPlayerCharacterAnimInstance, read from the
+// game's reflection data) draws each hand either closed round what it holds or as the open idle
+// hand (ABS_B510_ph_L/R_idle), as bLeftHandHoldingObject (+0x5a5) and bRightHandHoldingObject
+// (+0x5c9) say. Closed, the left hand plays LeftHandAnimSequence (+0x5a8), which the game's update
+// has just set from the gun in the hands: its support-hand grip for the foregrip fitted (the
+// weapon's HandAnimData / GripAnimData); the right hand plays the gun's trigger grip. Each hand is
+// closed while its grip is squeezed or it holds something, open otherwise. The anim instance is
+// this machine's own (it does not replicate), so other players see the hands as their game draws
+// them.
+static void HandPoses(u8* anim) {
+    if (!g_gun_right.load()) {
+        return; // made for a right gun hand, as the free arm is
+    }
+    static Core::Vr::FullVr::Squeeze free_grip, gun_grip;
+    const bool free_squeezed = free_grip.Update(g_squeeze_free.load());
+    const bool gun_squeezed = gun_grip.Update(g_squeeze_gun.load());
+    const bool equipment = g_equipment_held.load();
+    const bool in_gun_hand = g_equipment_gun_hand.load();
+    const char* left_why = g_snapped           ? "on the front grip"
+                           : g_on_mag          ? "on the magazine"
+                           : g_hand_mag != 0   ? "holding a magazine"
+                           : equipment && !in_gun_hand ? "holding equipment"
+                           : free_squeezed     ? "squeezed"
+                                               : nullptr;
+    // The grip the game last gave this hand, for a moment it gives none. (Under an underbarrel weapon
+    // it is a blend space instead, bLeftHandIsBlendSpace +0x5a6 and LeftHandBlendSpace +0x5b0: the
+    // hand on the underbarrel's grip, its trigger finger on the left trigger.)
+    static Kept last_grip{};
+    const bool blend_space = anim[0x5a6] != 0;
+    const u64 grip = *reinterpret_cast<const u64*>(anim + (blend_space ? 0x5b0 : 0x5a8));
+    if (!blend_space && grip >= 0x1000000000ULL && grip != last_grip.at) {
+        last_grip = Keep(grip);
+    }
+    bool left = left_why != nullptr;
+    if (left && grip < 0x1000000000ULL) {
+        if (!blend_space && StillThere(last_grip)) {
+            *reinterpret_cast<u64*>(anim + 0x5a8) = last_grip.at;
+        } else {
+            left = false;
+            left_why = "no grip known: open";
+        }
+    }
+    anim[0x5a5] = left ? 1 : 0;
+    static const char* left_was = "";
+    if ((left_why == nullptr) != (left_was == nullptr) ||
+        (left_why != nullptr && left_was != nullptr && std::strcmp(left_why, left_was) != 0)) {
+        left_was = left_why;
+        LOG_INFO(Lib_Move, "Hands: the left hand is {} ({})", left ? "closed" : "open",
+                 left_why != nullptr ? left_why : "nothing held, grip let go");
+    }
+    // The gun hand only while the arm is off the gun (on it, the game closes it round the gun).
+    if (g_arm_free.load() > 0.0f) {
+        const bool right = gun_squeezed || (equipment && in_gun_hand);
+        anim[0x5c9] = right ? 1 : 0;
+        if (right && anim[0x5ca] != 0) {
+            // The gun's trigger grip (a blend space) with the trigger in: a full fist.
+            *reinterpret_cast<float*>(anim + 0x5e8) = 1.0f;
+        }
+        static int right_was = -1;
+        if (static_cast<int>(right) != right_was) {
+            right_was = right;
+            LOG_INFO(Lib_Move, "Hands: the gun hand is {} (the gun hangs; {})",
+                     right ? "closed" : "open",
+                     equipment && in_gun_hand ? "holding equipment"
+                     : gun_squeezed           ? "squeezed"
+                                              : "grip let go");
+        }
+    }
+}
 // Counts the worlds (maps) and player characters seen by the arm hook: whatever was kept for an
 // earlier one is dropped (see ForgetKeptObjects), and per-map work started again.
 static u32 g_world_gen = 1;
@@ -2940,10 +3020,12 @@ Core::Vr::FullVr::Game ModeGame() {
     return g_mode_game;
 }
 // Where the gun in the hand has the support hand, in the struct's space (as the free arm places
-// the left hand): the gun model's own SupportHandLeftSocket (every gun's skeleton has one, on its
-// handguard or a pistol's grip), moved onto the foregrip when one is fitted (a static part fixed on
-// the model's BottomRailSocket: the hand goes 5 cm down it, at the socket's own turn). An
-// underbarrel weapon there is no foregrip: the hand stays on the handguard.
+// the left hand), place and turn: the gun model's own SupportHandLeftSocket, on its support-hand
+// bone (l_supportHand_ue). The gun's own animation puts that bone where the support hand goes for
+// what is fitted under it: ANM_M_178cm_support_hand_pos (the handguard), vertical_grip_hand_pos,
+// angled_grip_hand_pos, underbarrel_hand_pos (the gun's GripAnimData, keyed by the mod's class), and
+// the game's own hold puts the hand there with this turn (bench 21 Dec: the game's target and the
+// socket were the same place).
 static bool SupportHandSpot(Core::Vr::Vec3& at, Core::Vr::Quat& rot) {
     using SocketFn = void(PS4_SYSV_ABI*)(float*, u64, u64, u32);
     using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
@@ -3038,13 +3120,17 @@ static bool SupportHandSpot(Core::Vr::Vec3& at, Core::Vr::Quat& rot) {
                  "{:.0f} {:.0f})",
                  a.x, a.y, a.z, c.x, c.y, c.z, g_grip_local.x, g_grip_local.y, g_grip_local.z);
     }
-    if (foregrip.at != 0 && StillThere(foregrip)) {
-        alignas(16) float r[12]{};
-        reinterpret_cast<SocketFn>(fn)(r, mesh, rail, 0);
+    static u64 told_for = 0;
+    if (foregrip.at != 0 && told_for != gun && StillThere(foregrip)) {
+        told_for = gun;
+        // Along the foregrip, from where it is fixed: how far down it and off it the socket is.
         const WorldPlace g = ReadWorld(foregrip.at);
-        const Core::Vr::Vec3 down = Core::Vr::Rotate(g.rot, {0.0f, 0.0f, -5.0f});
-        world = {world.x + (g.pos.x + down.x - r[4]), world.y + (g.pos.y + down.y - r[5]),
-                 world.z + (g.pos.z + down.z - r[6])};
+        const Core::Vr::Vec3 d{world.x - g.pos.x, world.y - g.pos.y, world.z - g.pos.z};
+        const Core::Vr::Vec3 l = Core::Vr::Rotate(Core::Vr::Conjugate(g.rot), d);
+        LOG_INFO(Lib_Move,
+                 "Free arm: the support-hand socket is ({:.1f} {:.1f} {:.1f}) cm from where the "
+                 "foregrip is fixed, in the foregrip's axes",
+                 l.x, l.y, l.z);
     }
     at = BodyLocal(world);
     rot = Core::Vr::Normalize(Core::Vr::Multiply(Core::Vr::Conjugate(g_map.body.rot), turn));
@@ -3587,6 +3673,213 @@ static void SlungGunCopy(u64 world, u64 pawn, u64 body) {
     }
 }
 
+// The weapon not in use, shown where it is taken from (BodyPlaces): the pistol in its holster at the
+// gun hand's hip while the rifle is in use, the rifle slung on the chest while the pistol is. The
+// game shows no such weapon on the body, so copies of its drawn parts (its model, mods and
+// magazine; never one whose component replicates, nor one hidden in game) are made as for the
+// slung gun, kept in their places
+// on the gun's model, and the model is put every frame so that its own grip (PrimaryGripComponent)
+// is at the place and its barrel (grip to MuzzleSocket) and top lie as BodyPlaces::Slung says, in the
+// chest's frame (not the head's pitch). Hidden while that weapon is the one in use.
+struct OtherPart {
+    Kept real{};
+    Kept copy{};
+    Core::Vr::Vec3 at{}; // from the model, in its turn (game units)
+    Core::Vr::Quat rot{0.0f, 0.0f, 0.0f, 1.0f};
+    Core::Vr::Vec3 size{1.0f, 1.0f, 1.0f};
+};
+static void OtherWeaponOnBody(u64 world, u64 pawn) {
+    using SocketFn = void(PS4_SYSV_ABI*)(float*, u64, u64, u32);
+    static u64 done_world = 0;
+    static u32 done_gen = 0;
+    static Kept gun_kept{};
+    static u64 magazine = 0;
+    static std::vector<OtherPart> parts;
+    static bool shown = false;
+    static bool pistol = false;
+    static Core::Vr::Vec3 grip_at{}, barrel{};
+    static u64 failed_for = 0;
+    if (world != done_world || done_gen != g_world_gen) {
+        done_world = world;
+        done_gen = g_world_gen;
+        parts.clear();
+        gun_kept = {};
+        shown = false;
+        failed_for = 0;
+    }
+    const auto show = [&](bool on) {
+        for (const OtherPart& p : parts) {
+            Pieces::Show(p.copy, on);
+        }
+        if (on != shown) {
+            shown = on;
+            LOG_INFO(Lib_Move, "Weapon on the body: the {} {}", pistol ? "pistol" : "rifle",
+                     on ? "is shown where it is taken from" : "is hidden (in use, or out of a match)");
+        }
+    };
+    Core::Vr::FullVr::Game game;
+    {
+        std::lock_guard lock{g_mode_game_mutex};
+        game = g_mode_game;
+    }
+    u64 gun = 0;
+    if (pawn >= 0x1000000000ULL && Readable(pawn, 0x1940)) {
+        const u64 list = *reinterpret_cast<const u64*>(pawn + 0x1928);
+        const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1930);
+        const s32 index = *reinterpret_cast<const s32*>(pawn + 0x1938);
+        if (list >= 0x1000000000ULL && index >= 0 && index < count && count == 2 &&
+            Readable(list, 16)) {
+            gun = reinterpret_cast<const u64*>(list)[1 - index];
+        }
+    }
+    const bool gun_ok = gun >= 0x1000000000ULL && Readable(gun, 0x900) &&
+                        InTitleData(*reinterpret_cast<const u64*>(gun));
+    if (shown && (!gun_ok || gun != gun_kept.at || !game.in_match)) {
+        show(false);
+    }
+    if (!gun_ok || !game.in_match || !g_map.ok || failed_for == gun) {
+        return;
+    }
+    const u64 mesh = *reinterpret_cast<const u64*>(gun + 0x3c8);
+    if (mesh < 0x1000000000ULL || !Readable(mesh, 0x6a0)) {
+        return;
+    }
+    const u64 mag_now = *reinterpret_cast<const u64*>(gun + 0x478);
+    bool stale = gun != gun_kept.at || !StillThere(gun_kept) || mag_now != magazine;
+    for (const OtherPart& p : parts) {
+        stale = stale || !StillThere(p.real) || !StillThere(p.copy);
+    }
+    if (stale) {
+        for (const OtherPart& p : parts) {
+            Pieces::Destroy(p.copy);
+        }
+        parts.clear();
+        shown = false;
+        gun_kept = Keep(gun);
+        magazine = mag_now;
+        pistol = *reinterpret_cast<const u8*>(gun + 0x7a5) != 0; // bIsPistol
+        const Pieces::Bit& replicates = Pieces::ComponentReplicates();
+        static const Pieces::Bit hidden = Pieces::FindBit(u"SceneComponent", u"bHiddenInGame");
+        // The model's own grip and barrel, in its axes.
+        const WorldPlace m = ReadWorld(mesh);
+        const Core::Vr::Quat back = Core::Vr::Conjugate(m.rot);
+        const auto local = [&](const Core::Vr::Vec3& w) {
+            return Core::Vr::Rotate(back, Core::Vr::FullVr::Minus(w, m.pos));
+        };
+        const u64 grip = *reinterpret_cast<const u64*>(gun + 0x3e8);
+        const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(mesh) + 0x3f8);
+        alignas(16) float s[12]{};
+        if (InTitleCode(fn)) {
+            reinterpret_cast<SocketFn>(fn)(s, mesh, *reinterpret_cast<const u64*>(gun + 0x490), 0);
+        }
+        bool ok = replicates.known && hidden.known && g_objs.flat != 0 && grip >= 0x1000000000ULL &&
+                  Readable(grip, 0x1b0) && InTitleCode(fn);
+        if (ok) {
+            grip_at = local(ReadWorld(grip).pos);
+            barrel = Core::Vr::FullVr::Minus(local({s[4], s[5], s[6]}), grip_at);
+            ok = Core::Vr::FullVr::Dot(barrel, barrel) > 4.0f;
+        }
+        int skipped = 0, materials = 0;
+        for (s32 i = 0; ok && i < g_objs.count; ++i) {
+            const u64 item = g_objs.flat + static_cast<u64>(i) * 0x18;
+            if (!SlotReadable(item)) {
+                break;
+            }
+            const u64 o = *reinterpret_cast<const u64*>(item);
+            if (o < 0x1000000000ULL || !Readable(o, 0x28)) {
+                continue;
+            }
+            const u64 outer = *reinterpret_cast<const u64*>(o + 0x20);
+            if (outer != gun && (magazine == 0 || outer != magazine)) {
+                continue;
+            }
+            const auto drawn = Pieces::DrawnBy(o);
+            if (!drawn || hidden.In(o)) {
+                continue;
+            }
+            if (replicates.In(o)) {
+                ++skipped;
+                continue;
+            }
+            const Kept copy = Pieces::Make(world, pawn, drawn->skeletal, drawn->mesh,
+                                           "weapon-on-the-body piece");
+            if (copy.at == 0) {
+                ++skipped;
+                continue;
+            }
+            materials += std::max(0, Pieces::CopyMaterials(o, copy.at));
+            const WorldPlace w = ReadWorld(o);
+            parts.push_back({Keep(o), copy, local(w.pos),
+                             Core::Vr::Normalize(Core::Vr::Multiply(back, w.rot)), w.size});
+        }
+        LOG_INFO(Lib_Move,
+                 "Weapon on the body: the {} {:#x} (magazine {:#x}): {} parts copied with {} of their "
+                 "materials, {} left out; its grip ({:.1f} {:.1f} {:.1f}) and barrel ({:.1f} {:.1f} "
+                 "{:.1f}) on its model; the game's own is {} and its model {}",
+                 pistol ? "pistol" : "rifle", gun, magazine, parts.size(), materials, skipped,
+                 grip_at.x, grip_at.y, grip_at.z, barrel.x, barrel.y, barrel.z,
+                 Pieces::Hidden().In(gun) ? "hidden" : "not hidden",
+                 Pieces::ComponentVisible().In(mesh) ? "visible" : "invisible");
+        if (!ok || parts.empty()) {
+            failed_for = gun;
+            LOG_INFO(Lib_Move, "Weapon on the body: not shown (flags known {} {}, object table {}, "
+                               "grip and barrel known {})",
+                     replicates.known, hidden.known, g_objs.flat != 0, ok);
+            return;
+        }
+    }
+    // Where it hangs, as the gun hand would hold it there (the chest's frame, BodyPlaces::Slung).
+    using Places = Core::Vr::FullVr::BodyPlaces;
+    const Core::Vr::FullVr::Body b =
+        Places::From(g_map.head, g_map.head_rot,
+                     Core::Vr::FullVr::HeadYaw(g_map.head_rot) + g_body_turn.load(), g_gun_right.load());
+    const Core::Vr::Pose hang =
+        Places::Slung(pistol ? Places::Weapon::Pistol : Places::Weapon::Rifle, b);
+    const auto at = ToWorld(hang.position);
+    const auto ahead = ToWorld(Core::Vr::FullVr::Plus(
+        hang.position, Core::Vr::Rotate(hang.orientation, {0.0f, 0.0f, -0.1f})));
+    const auto above = ToWorld(Core::Vr::FullVr::Plus(
+        hang.position, Core::Vr::Rotate(hang.orientation, {0.0f, 0.1f, 0.0f})));
+    if (!at || !ahead || !above) {
+        return;
+    }
+    const Core::Vr::Quat turn = Core::Vr::FullVr::AlignTurn(
+        barrel, {0.0f, 0.0f, 1.0f}, Core::Vr::FullVr::Minus(*ahead, *at),
+        Core::Vr::FullVr::Minus(*above, *at));
+    const Core::Vr::Vec3 model = Core::Vr::FullVr::Minus(*at, Core::Vr::Rotate(turn, grip_at));
+    for (const OtherPart& p : parts) {
+        Pieces::Place(p.copy, Core::Vr::Normalize(Core::Vr::Multiply(turn, p.rot)),
+                      Core::Vr::FullVr::Plus(model, Core::Vr::Rotate(turn, p.at)), p.size);
+    }
+    if (!shown) {
+        show(true);
+    }
+    static u32 tick = 0;
+    const auto model_part = std::find_if(parts.begin(), parts.end(),
+                                         [&](const OtherPart& p) { return p.real.at == mesh; });
+    if ((tick++ % 600) == 300 && model_part != parts.end() && StillThere(model_part->copy)) {
+        // Where the copy of the model is, read back, against the place (cm from the base of the
+        // neck: to the gun hand's side, up, forward).
+        const u64 root = *reinterpret_cast<const u64*>(model_part->copy.at + 0x158);
+        const auto seen = Readable(root, 0x1b0) ? ToTracker(ReadWorld(root).pos) : std::nullopt;
+        const auto grip_seen = seen ? ToTracker(Core::Vr::FullVr::Plus(
+                                          ReadWorld(root).pos,
+                                          Core::Vr::Rotate(ReadWorld(root).rot, grip_at)))
+                                    : std::nullopt;
+        if (grip_seen) {
+            const Core::Vr::Vec3 d = Core::Vr::FullVr::Minus(*grip_seen, b.neck);
+            const Core::Vr::Vec3 want = Core::Vr::FullVr::Minus(hang.position, b.neck);
+            LOG_INFO(Lib_Move,
+                     "Weapon on the body: the {}'s grip at ({:.0f} {:.0f} {:.0f}) cm from the neck, "
+                     "its place ({:.0f} {:.0f} {:.0f})",
+                     pistol ? "pistol" : "rifle", Core::Vr::FullVr::Dot(d, b.side) * 100.0f,
+                     d.y * 100.0f, Core::Vr::FullVr::Dot(d, b.forward) * 100.0f,
+                     Core::Vr::FullVr::Dot(want, b.side) * 100.0f, want.y * 100.0f,
+                     Core::Vr::FullVr::Dot(want, b.forward) * 100.0f);
+        }
+    }
+}
+
 // The equipment in each slot, shown at its place high on the chest (BodyPlaces::Slots, from the
 // head and the chest's heading as the input thread set them) while the slot still has uses left
 // and the item is not in a hand: the item's own model, read from the game's files (the grenade or
@@ -3785,6 +4078,43 @@ static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
     }
 }
 
+// The character's anim graph switches the left hand between open and closed at once (its
+// BlendListByBool on bLeftHandHoldingObject has blend times of 0; the right hand's has 0.1 s): it
+// is given the right hand's 0.1 s, in this machine's anim instance only. Found by its node's name
+// in the anim blueprint's class, once per anim instance.
+static void SoftenLeftHandSwitch(u64 anim) {
+    static u64 done_for = 0;
+    if (anim == done_for || anim < 0x1000000000ULL || !Readable(anim, 0x20)) {
+        return;
+    }
+    done_for = anim;
+    static const u64 node_name =
+        Pieces::Name(u"AnimGraphNode_BlendListByBool_C2FF0AB04E5D26B0AD66739E7831C279");
+    u64 prop = 0;
+    for (u64 cls = *reinterpret_cast<const u64*>(anim + 0x10); cls >= 0x1000000000ULL && prop == 0 &&
+                                                               Readable(cls, 0x40);
+         cls = *reinterpret_cast<const u64*>(cls + 0x30)) {
+        prop = reinterpret_cast<Pieces::FindFast>(0x8007e89e0ULL)(0, cls, node_name, false, false, 0, 0);
+    }
+    const u32 off = prop >= 0x1000000000ULL && Readable(prop, 0x48)
+                        ? *reinterpret_cast<const u32*>(prop + 0x44)
+                        : 0;
+    if (off == 0 || !Readable(anim + off + 0x50, 8)) {
+        LOG_INFO(Lib_Move, "Hands: the left hand's open/closed switch was not found: it switches at once");
+        return;
+    }
+    const u64 times = *reinterpret_cast<const u64*>(anim + off + 0x40);
+    const s32 count = *reinterpret_cast<const s32*>(anim + off + 0x48);
+    if (times < 0x1000000000ULL || count != 2 || !Readable(times, 8)) {
+        return;
+    }
+    float* t = reinterpret_cast<float*>(times);
+    if (t[0] < 0.01f && t[1] < 0.01f) {
+        t[0] = t[1] = 0.1f;
+        LOG_INFO(Lib_Move, "Hands: the left hand opens and closes over 0.1 s (anim +{:#x})", off);
+    }
+}
+
 static void TendWeapon(u64 anim) {
     using WeakGet = u64(PS4_SYSV_ABI*)(u64);
     using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
@@ -3887,7 +4217,9 @@ static void TendWeapon(u64 anim) {
                              ? *reinterpret_cast<const u64*>(anim + 0x20)
                              : 0;
         SlungGunCopy(world_now, pawn_now, body);
+        OtherWeaponOnBody(world_now, pawn_now);
         EquipmentOnBody(world_now, pawn_now, body);
+        SoftenLeftHandSwitch(anim);
     }
     if (!eject && !events && n % 60 != 0) {
         return;

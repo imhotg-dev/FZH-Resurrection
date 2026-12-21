@@ -261,6 +261,29 @@ inline Quat FromAxes(const Vec3& x, const Vec3& y, const Vec3& z) {
     }
     return Normalize(q);
 }
+/// The turn that takes an object's own forward and up (not parallel, any length) to `forward` and
+/// `up`: forward exactly, up as near as it can.
+inline Quat AlignTurn(const Vec3& own_forward, const Vec3& own_up, const Vec3& forward,
+                      const Vec3& up) {
+    const auto basis = [](const Vec3& f, const Vec3& u) {
+        const Vec3 x = Times(f, 1.0f / std::sqrt(Dot(f, f)));
+        Vec3 z = Minus(u, Times(x, Dot(u, x)));
+        z = Times(z, 1.0f / std::sqrt(Dot(z, z)));
+        return FromAxes(x, CrossProduct(z, x), z);
+    };
+    return Normalize(Product(basis(forward, up), Inverse(basis(own_forward, own_up))));
+}
+/// A controller's grip as the drawn hand shows it: closed from Close, open again below Open, so a
+/// grip held half way does not flicker.
+struct Squeeze {
+    static constexpr float Close = 0.55f;
+    static constexpr float Open = 0.35f;
+    bool closed{};
+    bool Update(float grip) {
+        closed = closed ? grip > Open : grip >= Close;
+        return closed;
+    }
+};
 /// Between two poses: `t` 0 is `a`, 1 is `b`.
 inline Pose Between(const Pose& a, const Pose& b, float t) {
     Quat q = b.orientation;
