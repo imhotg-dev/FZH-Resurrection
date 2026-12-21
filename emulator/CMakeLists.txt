@@ -1505,7 +1505,7 @@ add_executable(shadps4
 
 # Checks of VR helpers that need no headset; build.ps1 builds and runs them with the emulator.
 add_executable(vr_checks tests/vr/vr_checks.cpp tests/vr/title_fov_check.cpp
-               tests/vr/move_direction_check.cpp)
+               tests/vr/move_direction_check.cpp tests/vr/full_vr_controls_check.cpp)
 target_include_directories(vr_checks PRIVATE src)
 
 add_executable(input_checks tests/input/headset_bindings_check.cpp)

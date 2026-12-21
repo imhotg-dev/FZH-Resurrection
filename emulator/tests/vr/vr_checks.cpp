@@ -6,9 +6,11 @@
 
 int TitleFovChecks();
 int MoveDirectionChecks();
+int FullVrControlsChecks();
 
 int main() {
     const int title_fov = TitleFovChecks();
     const int move_direction = MoveDirectionChecks();
-    return title_fov | move_direction;
+    const int full_vr = FullVrControlsChecks();
+    return title_fov | move_direction | full_vr;
 }

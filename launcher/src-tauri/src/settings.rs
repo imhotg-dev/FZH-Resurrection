@@ -57,6 +57,12 @@ const CONTROLLER_INPUTS: &[&str] =
     &["a", "b", "x", "y", "lgrip", "rgrip", "ltrigger", "rtrigger", "lstick", "rstick", "menu", "none"];
 /// The input held while the right stick gives the directional buttons.
 const DPAD_SHIFTS: &[&str] = &["rgrip", "lgrip", "menu", "rstick"];
+/// The controller icons of the full VR mode's fixed controls (the emulator's `FullVr`): cross on A
+/// (and the grips), square on B, triangle on Y, R1 on X, the equipment's L1 and L2 on the left
+/// grip, circle and the death cam's directions on the right stick. Its d-pad down is A, which has
+/// no d-pad icon, so that one keeps the game's picture.
+const FULL_VR_ICONS: &str =
+    "cross=a,circle=rstick,square=b,triangle=y,l1=lgrip,r1=x,l2=lgrip,r2=rtrigger,l3=lstick,r3=rstick,options=menu,dpaddown=none;rstick";
 /// Where the left stick walks: where the weapon points, as the game has it, or where the head faces.
 const WALK_DIRECTIONS: &[&str] = &["weapon", "head"];
 /// Whose field of view the game draws: the host headset's own or a PlayStation VR's.
@@ -172,20 +178,10 @@ pub struct Settings {
     /// Mod: the game shows the headset controllers' buttons, as they are bound, where it shows
     /// PlayStation ones (`icons.rs`).
     pub mod_controller_icons: bool,
-    /// Mod: reloading by hand (`SHADPS4_VR_MANUAL_RELOAD=1`): pull the magazine, take one from
-    /// the chest and push it in; the game's own reload on an empty trigger pull is off. Off: the
-    /// game reloads as it always has.
+    /// Mod: the full VR mode (`SHADPS4_VR_FULL_MODE=1`, stored under its old name): the free left
+    /// arm, reloading by hand, equipment taken from the body, the view raised when looking down and the fixed controls of
+    /// the emulator's `FullVr` in place of the button map. Off: the game plays as it always has.
     pub mod_manual_reload: bool,
-    /// Mod: a double-press of the left grip button at the front grip locks the hand on; one
-    /// press lets go (`SHADPS4_VR_GRIP_DOUBLE_LOCK=1`). Off: it holds only while the button is.
-    pub mod_grip_double_lock: bool,
-    /// Mod: the visible left arm follows the left controller (`SHADPS4_VR_FREE_ARM=1`).
-    pub mod_free_arm: bool,
-    /// Mod: grenades taken with the directional buttons and thrown from the left hand
-    /// (`SHADPS4_VR_HAND_GRENADES=1`); only with `mod_free_arm`.
-    pub mod_hand_grenades: bool,
-    /// Mod: the view raised a little when looking down (`SHADPS4_VR_HEAD_LIFT=1`).
-    pub mod_head_lift: bool,
     /// Floating dust round the player (`SHADPS4_VR_DUST=1`).
     pub dust: bool,
     /// No film grain, colour fringing, depth of field or motion blur, and full character models
@@ -247,10 +243,6 @@ impl Default for Settings {
             mod_free_turn: false,
             mod_controller_icons: false,
             mod_manual_reload: false,
-            mod_grip_double_lock: false,
-            mod_free_arm: false,
-            mod_hand_grenades: false,
-            mod_head_lift: false,
             dust: false,
             clean_picture: true,
             check_updates: true,
@@ -359,10 +351,6 @@ impl Settings {
             mod_free_turn: self.mod_free_turn,
             mod_controller_icons: self.mod_controller_icons,
             mod_manual_reload: self.mod_manual_reload,
-            mod_grip_double_lock: self.mod_grip_double_lock,
-            mod_free_arm: self.mod_free_arm,
-            mod_hand_grenades: self.mod_hand_grenades,
-            mod_head_lift: self.mod_head_lift,
             dust: self.dust,
             clean_picture: self.clean_picture,
             check_updates: self.check_updates,
@@ -528,14 +516,7 @@ impl Settings {
                 "0,0,0".into()
             },
         ));
-        env.push(("SHADPS4_VR_MANUAL_RELOAD", if aim && self.mod_manual_reload { "1" } else { "" }.into()));
-        env.push(("SHADPS4_VR_GRIP_DOUBLE_LOCK", if aim && self.mod_grip_double_lock { "1" } else { "" }.into()));
-        env.push(("SHADPS4_VR_FREE_ARM", if aim && self.mod_free_arm { "1" } else { "" }.into()));
-        env.push((
-            "SHADPS4_VR_HAND_GRENADES",
-            if aim && self.mod_free_arm && self.mod_hand_grenades { "1" } else { "" }.into(),
-        ));
-        env.push(("SHADPS4_VR_HEAD_LIFT", if self.mod_head_lift { "1" } else { "" }.into()));
+        env.push(("SHADPS4_VR_FULL_MODE", if aim && self.mod_manual_reload { "1" } else { "" }.into()));
         env.push(("SHADPS4_VR_DUST", if self.dust { "1" } else { "" }.into()));
         env.push(("SHADPS4_XR_BINDINGS", self.bindings()));
         env.push(("SHADPS4_XR_DPAD_SHIFT", self.dpad_shift.clone()));
@@ -668,9 +649,14 @@ impl Settings {
         v
     }
 
-    /// What the controller icons show: the bindings and the input held for the directional buttons.
+    /// What the controller icons show: the bindings and the input held for the directional buttons,
+    /// or the full VR mode's fixed controls.
     pub fn icons_spec(&self) -> String {
-        format!("{};{}", self.bindings(), self.dpad_shift)
+        if self.mod_manual_reload {
+            FULL_VR_ICONS.to_string()
+        } else {
+            format!("{};{}", self.bindings(), self.dpad_shift)
+        }
     }
 
     /// The pak inputs; the pak is rebuilt when this changes. The lobby keeps the game's own rules.
@@ -1021,12 +1007,9 @@ mod tests {
                 .engine_entries(),
             vec!["r.DefaultFeature.AntiAliasing=3", "r.CapsuleShadows=0", "r.EmitterSpawnRateScale=2", "r.ParticleLODBias=-2"]
         );
-        let manual = Settings { mod_manual_reload: true, ..Settings::default() };
-        assert!(manual.environment().contains(&("SHADPS4_VR_MANUAL_RELOAD", "1".to_string())));
-        assert!(Settings::default().environment().contains(&("SHADPS4_VR_MANUAL_RELOAD", String::new())));
-        let lock = Settings { mod_grip_double_lock: true, ..Settings::default() };
-        assert!(lock.environment().contains(&("SHADPS4_VR_GRIP_DOUBLE_LOCK", "1".to_string())));
-        assert!(Settings::default().environment().contains(&("SHADPS4_VR_GRIP_DOUBLE_LOCK", String::new())));
+        let mode = Settings { mod_manual_reload: true, ..Settings::default() };
+        assert!(mode.environment().contains(&("SHADPS4_VR_FULL_MODE", "1".to_string())));
+        assert!(Settings::default().environment().contains(&("SHADPS4_VR_FULL_MODE", String::new())));
     }
 
     /// The pak entries of the settings at the game's own values, as "default" wrote them.
@@ -1102,27 +1085,41 @@ mod tests {
 
     #[test]
     fn mod_switches_reach_the_emulator_one_each() {
-        let names = ["SHADPS4_VR_FREE_ARM", "SHADPS4_VR_HAND_GRENADES", "SHADPS4_VR_HEAD_LIFT", "SHADPS4_VR_DUST"];
+        let names = ["SHADPS4_VR_FULL_MODE", "SHADPS4_VR_DUST"];
         let flags = |s: &Settings| {
             let e = env_map(s);
             names.map(|n| e[n].clone())
         };
-        assert_eq!(flags(&Settings::default()), ["", "", "", ""]);
-        assert!(!env_map(&Settings::default()).contains_key("SHADPS4_VR_FAKE_MOVE"));
-        let arm = Settings { mod_free_arm: true, ..Settings::default() };
-        assert_eq!(flags(&arm), ["1", "", "", ""]);
-        // Grenades from the hand need the free arm.
-        let grenades = Settings { mod_hand_grenades: true, ..Settings::default() };
-        assert_eq!(flags(&grenades), ["", "", "", ""]);
-        assert_eq!(flags(&Settings { mod_hand_grenades: true, ..arm.clone() }), ["1", "1", "", ""]);
-        assert_eq!(flags(&Settings { mod_head_lift: true, ..Settings::default() }), ["", "", "1", ""]);
-        assert_eq!(flags(&Settings { dust: true, ..Settings::default() }), ["", "", "", "1"]);
-        // No headset controllers in a warm-up round: no arm and no grenades from it.
-        let all = Settings { mod_free_arm: true, mod_hand_grenades: true, mod_head_lift: true, dust: true, ..Settings::default() };
+        assert_eq!(flags(&Settings::default()), ["", ""]);
+        let gone = ["SHADPS4_VR_FAKE_MOVE", "SHADPS4_VR_HEAD_LIFT", "SHADPS4_VR_FREE_ARM", "SHADPS4_VR_HAND_GRENADES", "SHADPS4_VR_MANUAL_RELOAD", "SHADPS4_VR_GRIP_DOUBLE_LOCK"];
+        let mode = Settings { mod_manual_reload: true, ..Settings::default() };
+        assert!(gone.iter().all(|n| !env_map(&mode).contains_key(n)));
+        assert_eq!(flags(&mode), ["1", ""]);
+        assert_eq!(flags(&Settings { dust: true, ..Settings::default() }), ["", "1"]);
+        // No headset controllers in a warm-up round: no full VR mode in it.
+        let all = Settings { mod_manual_reload: true, dust: true, ..Settings::default() };
         let warm: std::collections::HashMap<_, _> = all.warmup_environment("w.txt").into_iter().collect();
-        assert_eq!(names.map(|n| warm[n].as_str()), ["", "", "1", "1"]);
-        let stored = Settings::from_stored(&json!({"modFreeArm": true, "modHandGrenades": true, "modHeadLift": true, "dust": true}));
-        assert_eq!(stored, all);
+        assert_eq!(names.map(|n| warm[n].as_str()), ["", "1"]);
+    }
+
+    #[test]
+    fn stored_hand_switches_are_ignored() {
+        // The free arm, hand grenades, grip lock and head lift are part of the one mode now: a
+        // settings.json that still has them loads, whole, with them left out.
+        let stored = Settings::from_stored(&json!({"modFreeArm": true, "modHandGrenades": true, "modGripDoubleLock": true, "modHeadLift": true, "dust": true}));
+        assert_eq!(stored, Settings { dust: true, ..Settings::default() });
+        assert!(!stored.mod_manual_reload);
+        let mode = Settings::from_stored(&json!({"modManualReload": true, "modFreeArm": false}));
+        assert_eq!(mode, Settings { mod_manual_reload: true, ..Settings::default() });
+    }
+
+    #[test]
+    fn the_full_vr_mode_icons_ignore_the_bindings() {
+        let mode = Settings { mod_manual_reload: true, mod_controller_icons: true, ..Settings::default() };
+        let rebound = Settings { bind_cross: "b".into(), dpad_shift: "menu".into(), ..mode.clone() };
+        assert_eq!(mode.pak_inputs(), rebound.pak_inputs());
+        assert!(mode.icons_spec().contains("r1=x") && mode.icons_spec().ends_with(";rstick"));
+        assert_ne!(mode.icons_spec(), Settings::default().icons_spec());
     }
 
     #[test]

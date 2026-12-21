@@ -38,30 +38,19 @@ std::FILE* OpenTuningFile(const char* name, const char* mode) {
 
 // The Firewall Zero Hour mods, each on only when its variable is "1" (the launcher sets them from
 // its settings):
-// - SHADPS4_VR_FREE_ARM: the visible left arm follows the left controller. A Move controller is
-//   then said to be connected, standing still (the left controller, see vr_tracker.cpp).
-// - SHADPS4_VR_HAND_GRENADES, with the free arm: grenades are thrown from the left hand.
-// - SHADPS4_VR_MANUAL_RELOAD: reloading by hand (the hands are watched in openxr_host.cpp).
-// - SHADPS4_VR_GRIP_DOUBLE_LOCK: the left hand locks on the front grip with a double-press.
+// - SHADPS4_VR_FULL_MODE: the full VR mode. The visible left arm follows the left controller (a
+//   Move controller is then said to be connected, standing still: the left controller, see
+//   vr_tracker.cpp), reloading is by hand and equipment is taken from the body and thrown from the
+//   hand (the hands are watched in openxr_host.cpp, the controls are full_vr_controls.h), and
+//   the view is raised when looking down (vr_runtime.cpp).
 // - SHADPS4_VR_DUST: floating dust round the player.
-// - SHADPS4_VR_HEAD_LIFT (vr_runtime.cpp): the view raised when looking down.
 static bool EnvOn(const char* name) {
     const char* value = std::getenv(name);
     return value != nullptr && value[0] == '1';
 }
 
-static bool FreeArm() {
-    static const bool on = EnvOn("SHADPS4_VR_FREE_ARM");
-    return on;
-}
-
-bool HandGrenadesWanted() {
-    static const bool on = FreeArm() && EnvOn("SHADPS4_VR_HAND_GRENADES");
-    return on;
-}
-
-static bool ManualReloadWanted() {
-    static const bool on = EnvOn("SHADPS4_VR_MANUAL_RELOAD");
+bool FullModeWanted() {
+    static const bool on = EnvOn("SHADPS4_VR_FULL_MODE");
     return on;
 }
 
@@ -70,10 +59,10 @@ static bool DustWanted() {
     return on;
 }
 
-// The character's arm update is hooked for any of them: it is where the player's character, its
-// gun and its world are known. The grip lock alone has nothing to act on.
+// The character's arm update is hooked for either: it is where the player's character, its gun
+// and its world are known.
 bool ArmHookWanted() {
-    return FreeArm() || ManualReloadWanted() || DustWanted();
+    return FullModeWanted() || DustWanted();
 }
 
 static std::mutex g_host_mutex;
@@ -195,17 +184,12 @@ static Core::Vr::Quat g_grip_rot_local{};
 static bool g_snapped = false;
 static u64 g_hand_mag = 0; // the magazine in the left hand (see HandleMagazineEvents)
 static std::atomic<float> g_hand_to_mag_m{-1.0f}; // the left hand to the gun's magazine
-static std::atomic<bool> g_grip_locked{false};    // the front grip locked on with a squeeze
 static std::atomic<bool> g_for_mag{false};        // the left hand is nearer the magazine
 
 bool HandNearerMagazine() {
     return g_for_mag.load();
 }
 static std::atomic<float> g_game_head_z{0.0f};    // the game's head height (crouch shows here)
-
-bool FrontGripLocked() {
-    return g_grip_locked.load();
-}
 
 void SetHandToMagazine(float metres) {
     g_hand_to_mag_m.store(metres);
@@ -214,7 +198,6 @@ void SetHandToMagazine(float metres) {
 // does not say where its magazine is), in the right hand's axes like the grip.
 static std::atomic<bool> g_learn_magazine{false};
 static std::atomic<bool> g_left_grip_held{false};
-static std::atomic<int> g_grip_buzz{0}; // 1 locked on the front grip, 2 let go
 static u32 g_held_gun = 0;              // index in the pawn's Weapons of the gun in the hands
 static bool g_mag_known = false;
 static Core::Vr::Vec3 g_mag_local{};
@@ -259,17 +242,15 @@ static constexpr s32 EndMagic = 0x7FC0DE03;
 static constexpr u64 EndSite = 0x803854ceaULL;
 static constexpr u64 EndCave = 0x804b7c080ULL;
 
-// Grenade hooks (17 Dec night): the game recomputes the throw spot (pawn +0x1880) from the
-// held gun's socket in two functions (0x381fc80 when the grenade comes out, 0x382ee20 each
-// frame while it is held) and stores it right before the arc and the throw read it, so a spot
-// set anywhere else is overwritten: that is why builds 73-77 still threw from the gun. Each of
-// the two last stores (+0x18a0) is moved into a cave that then calls us with the pawn, and we
-// put the left hand's spot in straight after the game's.
+// Grenade hook (17 Dec night): the game recomputes the throw spot (pawn +0x1880) from the held
+// gun's socket each frame while equipment is held (0x382ee20) and stores it right before the arc
+// and the throw read it, so a spot set anywhere else is overwritten. Its last store (+0x18a0) is
+// moved into a cave that then calls us with the pawn, and we put the left hand's spot in straight
+// after the game's. (The same store at 0x382050b is in the Melee handler 0x381fc80, not in the
+// grenade's path: it is left alone.)
 static constexpr s32 GrenadeMagic = 0x7FC0DE04;
-static constexpr u64 GrenadeSiteA = 0x80382050bULL;
-static constexpr u64 GrenadeSiteB = 0x80382f6f2ULL;
-static constexpr u64 GrenadeCaveA = 0x804b7c0c0ULL;
-static constexpr u64 GrenadeCaveB = 0x804b7c100ULL;
+static constexpr u64 GrenadeSite = 0x80382f6f2ULL;
+static constexpr u64 GrenadeCave = 0x804b7c100ULL;
 // Grenade throw logging (18 Dec, logging only): ThrowEquipment (0x381f280) ends by calling the
 // pawn's vt+0x1a68 (0x39ea990) with the pawn and xmm0-xmm3 (where from and which way). That
 // table slot is pointed at a cave that hands us the pawn and the four registers, then jumps on
@@ -387,63 +368,56 @@ static void InstallArmPatch() {
     const s32 to_end = rel(EndSite + 5, EndCave);
     std::memcpy(&end_jump[1], &to_end, 4);
 
-    // The blend hook places the left hand for the free arm and tells the reload where the hand
-    // is against the gun; the end hook only opens or closes the free arm's hand.
-    const bool want_blend = FreeArm() || ManualReloadWanted();
-    const bool want_end = FreeArm();
+    // The blend hook places the left hand and tells the reload where the hand is against the gun;
+    // the end hook opens or closes that hand. Both only for the full VR mode (dust needs neither).
+    const bool mode = FullModeWanted();
     if (!WriteCode(ArmCave, code.data(), code.size()) ||
-        (want_blend && !WriteCode(BlendCave, blend.data(), blend.size())) ||
-        (want_end && !WriteCode(EndCave, end.data(), end.size())) ||
+        (mode && !WriteCode(BlendCave, blend.data(), blend.size())) ||
+        (mode && !WriteCode(EndCave, end.data(), end.size())) ||
         !WriteCode(ArmCallSite, jump, sizeof(jump)) ||
-        (want_blend && !WriteCode(BlendSite, blend_jump, sizeof(blend_jump))) ||
-        (want_end && !WriteCode(EndSite, end_jump, sizeof(end_jump)))) {
+        (mode && !WriteCode(BlendSite, blend_jump, sizeof(blend_jump))) ||
+        (mode && !WriteCode(EndSite, end_jump, sizeof(end_jump)))) {
         LOG_WARNING(Lib_Move, "Free arm: could not write the title's code");
         return;
     }
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
-    LOG_INFO(Lib_Move, "Arm hook: hooked the character's arm placement{}{} (free arm {}, manual "
-                       "reload {}, dust {})",
-             want_blend ? ", blend" : "", want_end ? ", end" : "", FreeArm(),
-             ManualReloadWanted(), DustWanted());
-    if (!HandGrenadesWanted()) {
+    LOG_INFO(Lib_Move, "Arm hook: hooked the character's arm placement{} (full VR mode {}, dust {})",
+             mode ? ", blend, end" : "", mode, DustWanted());
+    if (!mode) {
         return;
     }
 
-    // The grenade throw spot hooks (see GrenadeMagic).
+    // The grenade throw spot hook (see GrenadeMagic).
     static constexpr u8 SpotStore[8]{0xC5, 0xF8, 0x11, 0x83, 0xA0, 0x18, 0x00, 0x00};
     bool spare = true;
-    for (u64 a = GrenadeCaveA; a < GrenadeCaveB + 0x40; ++a) {
+    for (u64 a = GrenadeCave; a < GrenadeCave + 0x40; ++a) {
         spare = spare && *reinterpret_cast<const u8*>(a) == 0;
     }
-    if (std::memcmp(reinterpret_cast<const u8*>(GrenadeSiteA), SpotStore, 8) != 0 ||
-        std::memcmp(reinterpret_cast<const u8*>(GrenadeSiteB), SpotStore, 8) != 0 || !spare) {
+    if (std::memcmp(reinterpret_cast<const u8*>(GrenadeSite), SpotStore, 8) != 0 || !spare) {
         LOG_WARNING(Lib_Move, "Grenade: the title's throw code is not as expected, not hooked");
         return;
     }
-    for (const auto& [site, cave] : {std::pair{GrenadeSiteA, GrenadeCaveA},
-                                     std::pair{GrenadeSiteB, GrenadeCaveB}}) {
-        std::vector<u8> spot{
-            0xC5, 0xF8, 0x11, 0x83, 0xA0, 0x18, 0x00, 0x00, // vmovups [rbx+0x18a0], xmm0 (original)
-            0x48, 0x83, 0xEC, 0x08,                         // sub rsp, 8
-            0x48, 0x89, 0xDE,                               // mov rsi, rbx (the pawn)
-            0xBF, 0, 0, 0, 0,                               // mov edi, GrenadeMagic
-            0xE8, 0, 0, 0, 0,                               // call sceMoveGetDeviceInfo
-            0x48, 0x83, 0xC4, 0x08,                         // add rsp, 8
-            0xC3};                                          // ret
-        std::memcpy(&spot[16], &GrenadeMagic, 4);
-        const s32 spot_to_stub = rel(cave + 25, DeviceInfoStub);
-        std::memcpy(&spot[21], &spot_to_stub, 4);
-        u8 spot_jump[8]{0xE8, 0, 0, 0, 0, 0x90, 0x90, 0x90};
-        const s32 to_spot = rel(site + 5, cave);
-        std::memcpy(&spot_jump[1], &to_spot, 4);
-        if (!WriteCode(cave, spot.data(), spot.size()) ||
-            !WriteCode(site, spot_jump, sizeof(spot_jump))) {
-            LOG_WARNING(Lib_Move, "Grenade: could not write the throw spot hook");
-            return;
-        }
+    std::vector<u8> spot{
+        0xC5, 0xF8, 0x11, 0x83, 0xA0, 0x18, 0x00, 0x00, // vmovups [rbx+0x18a0], xmm0 (original)
+        0x48, 0x83, 0xEC, 0x08,                         // sub rsp, 8
+        0x48, 0x89, 0xDE,                               // mov rsi, rbx (the pawn)
+        0xBF, 0, 0, 0, 0,                               // mov edi, GrenadeMagic
+        0xE8, 0, 0, 0, 0,                               // call sceMoveGetDeviceInfo
+        0x48, 0x83, 0xC4, 0x08,                         // add rsp, 8
+        0xC3};                                          // ret
+    std::memcpy(&spot[16], &GrenadeMagic, 4);
+    const s32 spot_to_stub = rel(GrenadeCave + 25, DeviceInfoStub);
+    std::memcpy(&spot[21], &spot_to_stub, 4);
+    u8 spot_jump[8]{0xE8, 0, 0, 0, 0, 0x90, 0x90, 0x90};
+    const s32 to_spot = rel(GrenadeSite + 5, GrenadeCave);
+    std::memcpy(&spot_jump[1], &to_spot, 4);
+    if (!WriteCode(GrenadeCave, spot.data(), spot.size()) ||
+        !WriteCode(GrenadeSite, spot_jump, sizeof(spot_jump))) {
+        LOG_WARNING(Lib_Move, "Grenade: could not write the throw spot hook");
+        return;
     }
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
-    LOG_INFO(Lib_Move, "Grenade: hooked the game's two throw spot stores");
+    LOG_INFO(Lib_Move, "Grenade: hooked the game's throw spot store");
 }
 
 static bool Readable(u64 address, u64 length);
@@ -604,9 +578,7 @@ static void HoldLeftBlend(u8* anim) {
     if (HoldBlend()) {
         // The log showed the switch at 1 (with both amounts 1.0) only while the hand was on the
         // gun, and that is when the hand followed the controller: hold it there.
-        if (FreeArm()) {
-            anim[0x440] = 1; // bDoLeftArmIK: aim the arm at LeftHandTransformTarget
-        }
+        anim[0x440] = 1; // bDoLeftArmIK: aim the arm at LeftHandTransformTarget
         std::lock_guard lock{g_left_mutex};
         if (g_left_valid) {
             float* target = reinterpret_cast<float*>(anim + 0x420); // its location
@@ -708,79 +680,20 @@ static void HoldLeftBlend(u8* anim) {
                 const float dx = g_left[0] - grip.x, dy = g_left[1] - grip.y,
                             dz = g_left[2] - grip.z;
                 const float away = std::sqrt(dx * dx + dy * dy + dz * dz);
-                // Let go a little further out; held firmly (grip button) it stays on the grip
-                // unless the hand is pulled well away.
-                // Letting go of the button lets go of the gun (to reload), until the hand has
-                // been away from the grip.
-                // One press of the grip button on the front grip locks the hand there; another
-                // press lets go (to reload), until the hand has been away from the grip.
-                static bool was_held = false;
-                static bool locked = false;
-                static bool released = false;
-                const bool held = g_left_grip_held.load();
-                const bool pressed = held && !was_held;
-                was_held = held;
-                // 18 Dec, G: an option (launcher Mods "Grip lock: double-press",
-                // SHADPS4_VR_GRIP_DOUBLE_LOCK=1): a double-press of the grip button at the front
-                // grip locks the hand on without holding the button; one press lets go.
-                static const bool double_lock = [] {
-                    const char* v = std::getenv("SHADPS4_VR_GRIP_DOUBLE_LOCK");
-                    return v != nullptr && v[0] == '1';
-                }();
-                static bool dbl_locked = false;
-                static bool swallow = false; // the press that let go: no hold until released
-                static std::chrono::steady_clock::time_point last_press{};
-                if (double_lock) {
-                    const auto now = std::chrono::steady_clock::now();
-                    if (!held) {
-                        swallow = false;
-                    }
-                    if (pressed) {
-                        if (dbl_locked) {
-                            dbl_locked = false;
-                            swallow = true;
-                            g_grip_buzz.store(2);
-                            LOG_INFO(Lib_Move, "Free arm: grip lock off (one press)");
-                        } else if (now - last_press < std::chrono::milliseconds(400) &&
-                                   g_hand_mag == 0 && away < (g_snapped ? 45.0f : 14.0f)) {
-                            dbl_locked = true;
-                            g_grip_buzz.store(1);
-                            LOG_INFO(Lib_Move, "Free arm: grip locked on (double-press)");
-                        }
-                        last_press = now;
-                    }
-                    if (dbl_locked && (away > 45.0f || g_hand_mag != 0)) {
-                        dbl_locked = false; // the hand is clearly somewhere else
-                        LOG_INFO(Lib_Move, "Free arm: grip lock off (hand away)");
-                    }
-                }
-                if (away > 14.0f && !locked) {
-                    released = false;
-                }
-                if (away > 45.0f) {
-                    locked = false; // the hand is clearly somewhere else
-                }
                 // A hand holding a magazine never takes the grip (17 Dec: bringing the pistol's
                 // magazine back up, the hand went into the two-handed hold).
-                if (g_hand_mag != 0) {
-                    locked = false;
-                    released = false;
-                }
-                // Nearer the magazine than the grip (and not locked on): the hand is for the
-                // magazine, not the grip (17 Dec: reaching for the rifle's magazine, the front
-                // grip took the hand, so it could not be pulled).
+                const bool held = g_left_grip_held.load();
+                // Nearer the magazine than the grip: the hand is for the magazine, not the grip
+                // (17 Dec: reaching for the rifle's magazine, the front grip took the hand, so it
+                // could not be pulled).
                 const float to_mag_cm = g_hand_to_mag_m.load() * 100.0f;
                 const bool for_mag = to_mag_cm >= 0.0f && to_mag_cm < away;
                 g_for_mag.store(for_mag);
                 // 17 Dec, G: "fix this grabbing the gun all the time": the hand only takes the
                 // front grip while the grip button is held (taken within 14 cm, kept to 45 cm so
-                // twisting the gun hand does not lose it), and lets go when it is let go. No
-                // more taking it just by being near, and no more lock toggle.
-                locked = false;
-                (void)released;
-                snap = g_hand_mag == 0 && ((held && !swallow) || dbl_locked) &&
-                       !(for_mag && !g_snapped) && away < (g_snapped ? 45.0f : 14.0f);
-                g_grip_locked.store(dbl_locked);
+                // twisting the gun hand does not lose it), and lets go when it is let go.
+                snap = g_hand_mag == 0 && held && !(for_mag && !g_snapped) &&
+                       away < (g_snapped ? 45.0f : 14.0f);
                 // (17 Dec, G: crouched "it takes a while to grab" and "it's soft": taken at 14
                 // cm, was 10; kept to 20 cm, was 14.)
             }
@@ -816,11 +729,6 @@ static void HoldLeftBlend(u8* anim) {
                 LOG_INFO(Lib_Move, "Free arm: {} the magazine", on_mag ? "on" : "off");
             }
             g_on_mag = on_mag;
-            if (!FreeArm()) {
-                // The game keeps its own left hand: the above only tells the reload where the
-                // player's hand is against the gun.
-                return;
-            }
             if (on_mag) {
                 snap = true; // drawn like a hold, at the magazine
                 grip = mag;
@@ -950,33 +858,18 @@ void SetLeftGripHeld(bool held) {
     g_left_grip_held.store(held);
 }
 
-int TakeGripBuzz() {
-    return g_grip_buzz.exchange(0);
-}
-
 bool LeftHandOnFrontGrip() {
     std::lock_guard lock{g_left_mutex};
     return g_snapped;
 }
 
-// 18 Dec (G, version B): while a grenade is held the gun and its magazine are hidden, with the
-// game's own AActor::SetActorHiddenInGame (vtable +0x2c0, found from its native thunk 0x25dbee0).
 static bool InTitleCode(u64 address);
 static bool InTitleData(u64 address);
-static std::atomic<bool> g_grenade_held{false};
-static u64 g_nade_actor = 0; // the grenade's own model (see ShowNadeActor)
-static std::atomic<bool> g_tactical{false};
-void SetGrenadeTactical(bool tactical) {
-    g_tactical.store(tactical);
-}
-void SetGrenadeHeld(bool held) {
-    g_grenade_held.store(held);
-}
-// 18 Dec (G: switching weapons with a grenade taken left it stuck "in play in the hand"): a
-// change of the gun in the hand while one is taken calls it off.
-static std::atomic<bool> g_grenade_cancel{false};
-bool TakeGrenadeCancel() {
-    return g_grenade_cancel.exchange(false);
+// The free hand holds a grenade or a placeable out (the full VR mode's equipment): the arc's
+// direction is taken from that hand while it does.
+static std::atomic<bool> g_equipment_held{false};
+void SetEquipmentHeld(bool held) {
+    g_equipment_held.store(held);
 }
 // A game object kept from one frame to the next: its address, its class and (once the game has a
 // weak pointer to it) its serial number, so that a later look can tell whether it is still the
@@ -991,762 +884,6 @@ static bool StillThere(const Kept& kept);
 // Counts the worlds (maps) and player characters seen by the arm hook: whatever was kept for an
 // earlier one is dropped (see ForgetKeptObjects), and per-map work started again.
 static u32 g_world_gen = 1;
-// The gun's parts the grenade hid (shown again on letting go), and the one of them that wears the
-// grenade's mesh meanwhile (left showing).
-static std::vector<Kept> g_gun_shown;
-static Kept g_nade_part{};
-static Kept g_hidden_gun{}, g_hidden_mag{};
-static bool IsShownPart(u64 c) {
-    return std::any_of(g_gun_shown.begin(), g_gun_shown.end(),
-                       [c](const Kept& k) { return k.at == c; });
-}
-static void HideGunForGrenade(u64 gun) {
-    using SetHidden = void(PS4_SYSV_ABI*)(u64, bool);
-    const auto set = [](u64 actor, bool hide) {
-        if (actor < 0x1000000000ULL || !Readable(actor, 8)) {
-            return;
-        }
-        const u64 vt = *reinterpret_cast<const u64*>(actor);
-        if (!InTitleData(vt) || !Readable(vt + 0x2c0, 8)) {
-            return;
-        }
-        const u64 fn = *reinterpret_cast<const u64*>(vt + 0x2c0);
-        if (InTitleCode(fn)) {
-            reinterpret_cast<SetHidden>(fn)(actor, hide);
-        }
-    };
-    // 18 Dec, build 2: hiding the actor only flashed it (the game shows it again at once), so
-    // its root component is hidden too, with USceneComponent::SetVisibility (0x1d2b8d0, from its
-    // native thunk 0x28052e0: this, visible, to the children too), every frame while held.
-    using SetVisible = void(PS4_SYSV_ABI*)(u64, bool, bool);
-    // Build 3 (18 Dec: the root alone left the rifle in view): also the gun's own mesh (+0x3c8,
-    // the one found at the gun controller), each with SetVisibility and with
-    // USceneComponent::SetHiddenInGame (0x1d2ba80, from its thunk 0x2805150: this, hidden,
-    // to the children too).
-    // Build 4 (18 Dec: the body went but the sights, magazine and muzzle stayed, and a box showed
-    // after the throw): SetVisibility only passes to the children when the component itself
-    // changes, so the game's re-showing of the attachments was never undone. Now every component
-    // under the gun's root and mesh is walked here (AttachChildren +0x110, count +0x118; bVisible
-    // is bit 4 of +0x1bc), each one that shows is hidden on its own (no passing on) and kept in a
-    // list, and only those are shown again. Nothing that was hidden before (the box) is touched.
-    const auto is_comp = [](u64 c) {
-        return c >= 0x1000000000ULL && Readable(c, 0x1c0) &&
-               InTitleData(*reinterpret_cast<const u64*>(c));
-    };
-    const auto walk = [&](u64 actor, auto&& each) {
-        std::vector<u64> todo;
-        for (const u64 at : {u64{0x158}, u64{0x3c8}}) {
-            if (actor >= 0x1000000000ULL && Readable(actor + at, 8)) {
-                todo.push_back(*reinterpret_cast<const u64*>(actor + at));
-            }
-        }
-        std::vector<u64> seen;
-        while (!todo.empty() && seen.size() < 128) {
-            const u64 c = todo.back();
-            todo.pop_back();
-            if (!is_comp(c) || std::find(seen.begin(), seen.end(), c) != seen.end()) {
-                continue;
-            }
-            seen.push_back(c);
-            each(c);
-            const u64 list = *reinterpret_cast<const u64*>(c + 0x110);
-            const s32 count = *reinterpret_cast<const s32*>(c + 0x118);
-            if (list >= 0x1000000000ULL && count > 0 && count < 64 &&
-                Readable(list, static_cast<u64>(count) * 8)) {
-                for (s32 i = 0; i < count; ++i) {
-                    todo.push_back(reinterpret_cast<const u64*>(list)[i]);
-                }
-            }
-        }
-        return seen.size();
-    };
-    const auto shows = [](u64 c) { return (*reinterpret_cast<const u8*>(c + 0x1bc) & 0x10) != 0; };
-    const auto hide_tree = [&](u64 actor) {
-        return walk(actor, [&](u64 c) {
-            // 19 Dec (G: "no grenade in the right hand", log: the grenade's own model fixed on
-            // the gun with its visible flag 0): the model is attached to the gun's root, so this
-            // walk hid it along with the gun. Its component is left alone.
-            const u64 nade_root = g_nade_actor >= 0x1000000000ULL &&
-                                          Readable(g_nade_actor + 0x158, 8)
-                                      ? *reinterpret_cast<const u64*>(g_nade_actor + 0x158)
-                                      : 0;
-            if (c != g_nade_part.at && c != nade_root && shows(c)) {
-                if (!IsShownPart(c)) {
-                    g_gun_shown.push_back(Keep(c));
-                }
-                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, false, false);
-            }
-        });
-    };
-    const bool want = g_grenade_held.load();
-    if (want && g_hidden_gun.at != 0 && gun != g_hidden_gun.at) {
-        g_grenade_cancel.store(true);
-        LOG_INFO(Lib_Move, "Grenade: the gun changed ({:#x} to {:#x}): grenade called off",
-                 g_hidden_gun.at, gun);
-    }
-    if (want && g_hidden_gun.at == 0 && gun >= 0x1000000000ULL) {
-        g_hidden_gun = Keep(gun);
-        g_hidden_mag =
-            Keep(Readable(gun + 0x478, 8) ? *reinterpret_cast<const u64*>(gun + 0x478) : 0);
-        g_gun_shown.clear();
-        set(g_hidden_gun.at, true);
-        set(g_hidden_mag.at, true);
-        const size_t n_gun = hide_tree(g_hidden_gun.at);
-        const size_t n_mag = hide_tree(g_hidden_mag.at);
-        LOG_INFO(Lib_Move,
-                 "Grenade: gun {:#x} and magazine {:#x} hidden ({} and {} parts, {} were showing)",
-                 g_hidden_gun.at, g_hidden_mag.at, n_gun, n_mag, g_gun_shown.size());
-    }
-    if (want && g_hidden_gun.at != 0) {
-        hide_tree(g_hidden_gun.at);
-        hide_tree(g_hidden_mag.at);
-    } else if (!want && g_hidden_gun.at != 0) {
-        // Each part only if it is still the same live object (20 Dec crash: shown again after a
-        // map change, through pointers into the destroyed world).
-        size_t shown = 0;
-        for (const Kept& c : g_gun_shown) {
-            if (StillThere(c) && is_comp(c.at)) {
-                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c.at, true, false);
-                ++shown;
-            }
-        }
-        LOG_INFO(Lib_Move, "Grenade: {} parts shown again ({} gone, left alone)", shown,
-                 g_gun_shown.size() - shown);
-        g_gun_shown.clear();
-        const bool gun_there = StillThere(g_hidden_gun);
-        if (gun_there) {
-            set(g_hidden_gun.at, false);
-        }
-        if (StillThere(g_hidden_mag)) {
-            set(g_hidden_mag.at, false);
-        }
-        LOG_INFO(Lib_Move, "Grenade: gun {:#x} {}", g_hidden_gun.at,
-                 gun_there ? "shown again" : "gone (left alone)");
-        g_hidden_gun = {};
-        g_hidden_mag = {};
-    }
-}
-
-// The grenade in the right hand (18 Dec, G: "a grenade to appear in your right hand"). Copies of
-// the game's grenade (moved, spawned, even spawned deferred) all stopped its own throw, so nothing
-// of the grenade's is touched but its mesh, read: the pawn's Equipment actor (TArray +0x1940; slot
-// from grenade_slot.txt in the tuning folder, default 0) has a UStaticMeshComponent (vtable
-// +0x868 is SetStaticMesh 0x1d6e100, its StaticMesh at +0x698). One of the hidden gun's own static
-// mesh parts, the one nearest the hand, wears that mesh while the grenade is held (kept showing by
-// HideGunForGrenade, g_nade_part) and gets its own back on letting go.
-static std::atomic<u32> g_spot_resets{0};
-static Core::Vr::Vec3 g_nade_shift{0.0f, 0.0f, 0.0f};
-static void AddRelative(u64 component, float x, float y, float z) {
-    struct V3 {
-        float x, y, z;
-    };
-    using AddRel = void(PS4_SYSV_ABI*)(u64, V3, bool, void*, bool);
-    alignas(16) static u8 hit[0x200];
-    std::memset(hit, 0, sizeof(hit));
-    reinterpret_cast<AddRel>(0x801d2ed20ULL)(component, V3{x, y, z}, false, hit, true);
-}
-// USceneComponent::K2_AddLocalRotation (0x1d2f040: this, FRotator pitch yaw roll in xmm0/xmm1,
-// sweep, hit result, teleport): one axis at a time, so it can be undone exactly in reverse.
-static void AddLocalTurn(u64 component, float pitch, float yaw, float roll) {
-    struct R3 {
-        float pitch, yaw, roll;
-    };
-    using AddRot = void(PS4_SYSV_ABI*)(u64, R3, bool, void*, bool);
-    alignas(16) static u8 hit[0x200];
-    std::memset(hit, 0, sizeof(hit));
-    reinterpret_cast<AddRot>(0x801d2f040ULL)(component, R3{pitch, yaw, roll}, false, hit, true);
-}
-// How the grenade is turned in the hand (18 Dec, G: "upside down"): pitch yaw roll in degrees from
-// nade_rot.txt in the tuning folder (read at each grab, so it can be tuned), else roll 180.
-static float g_nade_turn[3]{0.0f, 0.0f, 0.0f};
-// The borrowed part was hidden before (a gun with no showing static mesh part).
-static bool g_nade_part_hidden = false;
-// The borrowed part is another gun's, held at the hand each frame (g_nade_home: where it was).
-static bool g_nade_follow = false;
-static Core::Vr::Vec3 g_nade_home{};
-static void SetWorld(u64 component, float x, float y, float z) {
-    struct V3 {
-        float x, y, z;
-    };
-    using SetLoc = void(PS4_SYSV_ABI*)(u64, V3, bool, void*, bool);
-    alignas(16) static u8 hit[0x200];
-    std::memset(hit, 0, sizeof(hit));
-    reinterpret_cast<SetLoc>(0x801d2f080ULL)(component, V3{x, y, z}, false, hit, true);
-}
-// 18 Dec (G: no grenade shows with the pistol, whose parts are all skeletal): the grenade's own
-// model on an actor of its own (a StaticMeshActor made with SpawnActor),
-// kept on the gun's root (the hand) each frame while held, and sent far away and shrunk after.
-static u64 g_nade_actor_world = 0;
-static Kept g_nade_actor_kept{};
-static bool g_nade_actor_shown = false;
-static bool g_nade_attached = false;
-static void PlaceNadeActor(const float* xf) {
-    using SetXfFn = u8(PS4_SYSV_ABI*)(u64, const float*, u32, u64, u32);
-    if (g_nade_actor >= 0x1000000000ULL && g_nade_actor == g_nade_actor_kept.at &&
-        StillThere(g_nade_actor_kept) && Readable(g_nade_actor, 0x160)) {
-        reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(g_nade_actor, xf, 0, 0, 0);
-    }
-}
-static void HideNadeActor() {
-    if (!g_nade_actor_shown) {
-        return;
-    }
-    alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.001f, 0.001f, 0.001f, 0};
-    PlaceNadeActor(xf);
-    g_nade_actor_shown = false;
-    LOG_INFO(Lib_Move, "Grenade in hand: own grenade model put away");
-}
-static void FollowNadeActor(u64 gun) {
-    if (!g_nade_actor_shown || gun < 0x1000000000ULL || !Readable(gun + 0x158, 8)) {
-        return;
-    }
-    const u64 root = *reinterpret_cast<const u64*>(gun + 0x158);
-    if (root < 0x1000000000ULL || !Readable(root, 0x1c0)) {
-        return;
-    }
-    const WorldPlace h = ReadWorld(root);
-    alignas(16) float xf[12]{h.rot.x, h.rot.y, h.rot.z, h.rot.w, h.pos.x, h.pos.y, h.pos.z, 0,
-                             1, 1, 1, 0};
-    PlaceNadeActor(xf);
-}
-static bool ShowNadeActor(u64 gun, u64 nade_mesh) {
-    using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
-    using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
-    using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
-    using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
-    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, s32);
-    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
-    const u64 vt = *reinterpret_cast<const u64*>(gun);
-    if (!InTitleData(vt) || !Readable(vt + 0x140, 8)) {
-        return false;
-    }
-    const u64 world_fn = *reinterpret_cast<const u64*>(vt + 0x140);
-    if (!InTitleCode(world_fn)) {
-        return false;
-    }
-    const u64 world = reinterpret_cast<GetWorldFn>(world_fn)(gun);
-    if (world < 0x1000000000ULL) {
-        return false;
-    }
-    if (world != g_nade_actor_world || g_nade_actor < 0x1000000000ULL ||
-        !Readable(g_nade_actor, 0x160)) {
-        u64 name = 0;
-        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, u"StaticMeshActor", 1);
-        const u64 cls = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
-        if (cls < 0x1000000000ULL) {
-            return false;
-        }
-        alignas(16) u8 params[0x40]{};
-        reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
-        params[0x28] = 1;
-        alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.001f, 0.001f, 0.001f, 0};
-        g_nade_actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
-        g_nade_actor_kept = Keep(g_nade_actor);
-        g_nade_actor_world = world;
-        LOG_INFO(Lib_Move, "Grenade in hand: made an actor of its own {:#x}", g_nade_actor);
-        // Collision off (AActor::SetActorEnableCollision, vtable +0x2c0, as the chest
-        // magazines): 18 Dec, G: "both my hands are juttering" - the hands and the throw arc
-        // kept hitting it, and the arc's start came out as nan.
-        // 19 Dec: vtable +0x2c0 is SetActorHiddenInGame, not collision, so the model still
-        // blocked (hands kept shaking). The real AActor::SetActorEnableCollision is 0x1a0e0f0,
-        // called by its native thunk 0x25dbe40.
-        if (g_nade_actor >= 0x1000000000ULL && Readable(g_nade_actor, 0x160)) {
-            using SetBoolFn = void(PS4_SYSV_ABI*)(u64, u8);
-            reinterpret_cast<SetBoolFn>(0x801a0e0f0ULL)(g_nade_actor, 0);
-            LOG_INFO(Lib_Move, "Grenade in hand: own model's collision switched off");
-            // 19 Dec (G: no grenade seen once the +0x2c0 call went): that call is
-            // SetActorHiddenInGame, and with false it is what made the model show on 18 Dec.
-            const u64 hide_fn = *reinterpret_cast<const u64*>(
-                *reinterpret_cast<const u64*>(g_nade_actor) + 0x2c0);
-            if (InTitleCode(hide_fn)) {
-                reinterpret_cast<SetBoolFn>(hide_fn)(g_nade_actor, 0);
-            }
-        }
-    }
-    const u64 comp = g_nade_actor >= 0x1000000000ULL && Readable(g_nade_actor, 0x160)
-                         ? *reinterpret_cast<const u64*>(g_nade_actor + 0x158)
-                         : 0;
-    if (comp < 0x1000000000ULL || !Readable(comp, 0x6a0)) {
-        g_nade_actor = 0;
-        return false;
-    }
-    *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
-    const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x868);
-    if (!InTitleCode(fn) || !reinterpret_cast<SetMeshFn>(fn)(comp, nade_mesh)) {
-        LOG_INFO(Lib_Move, "Grenade in hand: the grenade model was refused");
-    }
-    g_nade_actor_shown = true;
-    FollowNadeActor(gun);
-    // 19 Dec (G: hands shake while the pistol holds the grenade; steady with the model off):
-    // the model is fixed on the gun's root once (AttachToComponent, as the chest magazines)
-    // instead of being moved to the hand every frame.
-    g_nade_attached = false;
-    if (Readable(gun + 0x158, 8)) {
-        const u64 root = *reinterpret_cast<const u64*>(gun + 0x158);
-        if (root >= 0x1000000000ULL && Readable(root, 0x1c0)) {
-            using AttachFn = u8(PS4_SYSV_ABI*)(u64, u64, u64, u64);
-            const u8 ok = reinterpret_cast<AttachFn>(0x801a105c0ULL)(g_nade_actor, root,
-                                                                     0x8058974c8ULL, 0);
-            g_nade_attached = ok != 0;
-            // 19 Dec (G: no grenade in the hand once fixed on): the attach kept the old place as
-            // an offset from the gun, so the place in the hand is set again after it.
-            FollowNadeActor(gun);
-            LOG_INFO(Lib_Move, "Grenade in hand: own model fixed on the gun {:#x}: {}", root,
-                     g_nade_attached ? "ok" : "refused (follows each frame)");
-            const u64 own_root = Readable(g_nade_actor + 0x158, 8)
-                                     ? *reinterpret_cast<const u64*>(g_nade_actor + 0x158)
-                                     : 0;
-            if (own_root >= 0x1000000000ULL && Readable(own_root, 0x1c0)) {
-                const WorldPlace a = ReadWorld(own_root), h = ReadWorld(root);
-                LOG_INFO(Lib_Move,
-                         "Grenade in hand: model at ({:.0f} {:.0f} {:.0f}) size {:.3f}, hand at "
-                         "({:.0f} {:.0f} {:.0f}), visible flag {:#x}",
-                         a.pos.x, a.pos.y, a.pos.z, a.size.x, h.pos.x, h.pos.y, h.pos.z,
-                         *reinterpret_cast<const u8*>(g_nade_actor + 0x58));
-            }
-        }
-    }
-    return true;
-}
-// The borrowed part's own mesh, and how far the grab has gone (see GrenadeInHand).
-static Kept g_nade_own_mesh{};
-static bool g_nade_tried = false;
-static bool g_nade_waiting = false;
-static void GrenadeInHand(u64 gun, u64 pawn) {
-    using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
-    using SetVisible = void(PS4_SYSV_ABI*)(u64, bool, bool);
-    bool& tried = g_nade_tried;
-    bool& waiting = g_nade_waiting;
-    static u32 resets_at_grab = 0;
-    const auto ok_obj = [](u64 p, u64 size) {
-        return p >= 0x1000000000ULL && Readable(p, size) &&
-               InTitleData(*reinterpret_cast<const u64*>(p));
-    };
-    const auto is_static_mesh = [&](u64 c) {
-        if (!ok_obj(c, 0x6a0)) {
-            return false;
-        }
-        const u64 vt = *reinterpret_cast<const u64*>(c);
-        return Readable(vt + 0x868, 8) &&
-               *reinterpret_cast<const u64*>(vt + 0x868) == 0x801d6e100ULL;
-    };
-    const auto tree = [&](u64 a) {
-        std::vector<u64> out;
-        if (!ok_obj(a, 0x160)) {
-            return out;
-        }
-        std::vector<u64> todo{*reinterpret_cast<const u64*>(a + 0x158)};
-        if (Readable(a + 0x3c8, 8)) {
-            todo.push_back(*reinterpret_cast<const u64*>(a + 0x3c8));
-        }
-        while (!todo.empty() && out.size() < 128) {
-            const u64 c = todo.back();
-            todo.pop_back();
-            if (!ok_obj(c, 0x1c0) || std::find(out.begin(), out.end(), c) != out.end()) {
-                continue;
-            }
-            out.push_back(c);
-            const u64 list = *reinterpret_cast<const u64*>(c + 0x110);
-            const s32 count = *reinterpret_cast<const s32*>(c + 0x118);
-            if (list >= 0x1000000000ULL && count > 0 && count < 64 &&
-                Readable(list, static_cast<u64>(count) * 8)) {
-                for (s32 i = 0; i < count; ++i) {
-                    todo.push_back(reinterpret_cast<const u64*>(list)[i]);
-                }
-            }
-        }
-        return out;
-    };
-    const auto set_mesh = [](u64 c, u64 mesh) {
-        const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(c) + 0x868);
-        reinterpret_cast<SetMeshFn>(fn)(c, mesh);
-    };
-    const bool want = g_grenade_held.load();
-    if (!want) {
-        HideNadeActor();
-    } else if (g_nade_actor_shown) {
-        if (!g_nade_attached) {
-            FollowNadeActor(gun);
-        }
-        return;
-    }
-    if (!want) {
-        waiting = false;
-        tried = false;
-        // The part and its own mesh only if they are still the same live objects (20 Dec crash:
-        // given back after a map change, through pointers into the destroyed world).
-        const u64 part = g_nade_part.at;
-        const bool part_there = part != 0 && StillThere(g_nade_part) && ok_obj(part, 0x6a0);
-        const bool mesh_there = StillThere(g_nade_own_mesh);
-        if (part != 0 && g_nade_follow) {
-            if (part_there) {
-                if (mesh_there) {
-                    set_mesh(part, g_nade_own_mesh.at);
-                }
-                SetWorld(part, g_nade_home.x, g_nade_home.y, g_nade_home.z);
-                // Hidden again only if it was hidden before (18 Dec: the rifle's grenade part was
-                // left hidden, so the rifle's grenades went too).
-                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(part, !g_nade_part_hidden, false);
-            }
-            LOG_INFO(Lib_Move, "Grenade in hand: borrowed part {:#x} {}", part,
-                     part_there ? "put back" : "gone (left alone)");
-            g_nade_follow = false;
-            g_nade_part_hidden = false;
-            g_nade_part = {};
-        }
-        if (g_nade_part.at != 0) {
-            if (part_there) {
-                if (mesh_there) {
-                    set_mesh(part, g_nade_own_mesh.at);
-                }
-                if (g_nade_turn[2] != 0.0f) {
-                    AddLocalTurn(part, 0.0f, 0.0f, -g_nade_turn[2]);
-                }
-                if (g_nade_turn[1] != 0.0f) {
-                    AddLocalTurn(part, 0.0f, -g_nade_turn[1], 0.0f);
-                }
-                if (g_nade_turn[0] != 0.0f) {
-                    AddLocalTurn(part, -g_nade_turn[0], 0.0f, 0.0f);
-                }
-                AddRelative(part, -g_nade_shift.x, -g_nade_shift.y, -g_nade_shift.z);
-                if (g_nade_part_hidden) {
-                    reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(part, false, false);
-                }
-            }
-            g_nade_turn[0] = g_nade_turn[1] = g_nade_turn[2] = 0.0f;
-            g_nade_shift = {0.0f, 0.0f, 0.0f};
-            g_nade_part_hidden = false;
-            LOG_INFO(Lib_Move, "Grenade in hand: gun part {:#x} {}", part,
-                     !part_there  ? "gone (left alone)"
-                     : mesh_there ? "has its own mesh back"
-                                  : "put back (its own mesh is gone)");
-            g_nade_part = {};
-        }
-        g_nade_own_mesh = {};
-        return;
-    }
-    if (g_nade_part.at != 0) {
-        if (ok_obj(g_nade_part.at, 0x1c0)) {
-            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(g_nade_part.at, true, false);
-            if (g_nade_follow) {
-                const u64 root = *reinterpret_cast<const u64*>(gun + 0x158);
-                if (ok_obj(root, 0x1b0)) {
-                    const WorldPlace h = ReadWorld(root);
-                    SetWorld(g_nade_part.at, h.pos.x, h.pos.y, h.pos.z);
-                }
-            }
-        }
-        return;
-    }
-    if (tried) {
-        return;
-    }
-    // Only once the game has itself begun the throw (it sets the throw spot).
-    if (!waiting) {
-        waiting = true;
-        resets_at_grab = g_spot_resets.load();
-        return;
-    }
-    if (g_spot_resets.load() == resets_at_grab) {
-        return;
-    }
-    if (!ok_obj(pawn, 0x1950) || !ok_obj(gun, 0x500)) {
-        return;
-    }
-    tried = true;
-    // 18 Dec: the second slot (flash, smoke) when it was picked (D-pad right), else the first.
-    s32 slot = g_tactical.load() ? 1 : 0;
-    if (FILE* f = OpenTuningFile("grenade_slot.txt")) {
-        if (std::fscanf(f, "%d", &slot) != 1) {
-            slot = 0;
-        }
-        std::fclose(f);
-    }
-    const u64 data = *reinterpret_cast<const u64*>(pawn + 0x1940);
-    const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1948);
-    if (data < 0x1000000000ULL || slot < 0 || slot >= count || count > 16 ||
-        !Readable(data, static_cast<u64>(count) * 8)) {
-        LOG_INFO(Lib_Move, "Grenade in hand: no equipment slot {} (of {})", slot, count);
-        return;
-    }
-    const u64 nade = reinterpret_cast<const u64*>(data)[slot];
-    u64 nade_mesh = 0;
-    for (const u64 c : tree(nade)) {
-        if (is_static_mesh(c)) {
-            nade_mesh = *reinterpret_cast<const u64*>(c + 0x698);
-            if (nade_mesh != 0) {
-                break;
-            }
-        }
-    }
-    const u64 gun_root = *reinterpret_cast<const u64*>(gun + 0x158);
-    if (nade_mesh < 0x1000000000ULL || !ok_obj(gun_root, 0x1b0)) {
-        LOG_INFO(Lib_Move, "Grenade in hand: no grenade mesh in slot {} ({:#x})", slot, nade_mesh);
-        return;
-    }
-    const WorldPlace hand = ReadWorld(gun_root);
-    u64 best = 0;
-    float best_d = 1e30f;
-    s32 n_mesh = 0;
-    // A part that was showing first (18 Dec: on the pistol the nearest was the hidden glowing
-    // rack ball, left lit after the throw); if the gun has none (18 Dec: a plain gun from a
-    // custom loadout), any static mesh part, hidden again on letting go.
-    // The gun's magazine too (18 Dec: a plain pistol's only solid parts are in its magazine).
-    std::vector<u64> parts;
-    for (const u64 c : tree(gun)) {
-        parts.push_back(c);
-    }
-    if (const u64 gun_mag = Readable(gun + 0x478, 8) ? *reinterpret_cast<const u64*>(gun + 0x478) : 0;
-        ok_obj(gun_mag, 0x200)) {
-        for (const u64 c : tree(gun_mag)) {
-            parts.push_back(c);
-        }
-    }
-    for (const bool shown_only : {true, false}) {
-        for (const u64 c : parts) {
-            const bool shown = IsShownPart(c);
-            if (!is_static_mesh(c) || *reinterpret_cast<const u64*>(c + 0x698) == 0 ||
-                (shown_only && !shown)) {
-                continue;
-            }
-            ++n_mesh;
-            const WorldPlace p = ReadWorld(c);
-            const float dx = p.pos.x - hand.pos.x, dy = p.pos.y - hand.pos.y,
-                        dz = p.pos.z - hand.pos.z;
-            const float d = dx * dx + dy * dy + dz * dz;
-            // Not one parked far away (18 Dec: a part 10^15 cm off was moved there and lost).
-            if (d < best_d && d < 150.0f * 150.0f) {
-                best_d = d;
-                best = c;
-                g_nade_part_hidden = !shown;
-            }
-        }
-        if (best != 0) {
-            break;
-        }
-    }
-    if (best == 0) {
-        // nade_model.txt "0" in the tuning folder: no model of its own (18 Dec test: G's
-        // arms shake with the pistol's grenade; is it this model?).
-        bool model_on = true;
-        if (FILE* f = OpenTuningFile("nade_model.txt")) {
-            model_on = std::fgetc(f) != '0';
-            std::fclose(f);
-        }
-        if (!model_on) {
-            LOG_INFO(Lib_Move, "Grenade in hand: own model switched off (nade_model.txt)");
-            return;
-        }
-        // 19 Dec (G: "use the magazine as the grenade"; the StaticMeshActor never showed with the
-        // pistol): a copy of the gun's own magazine, made the way the chest magazines are (they
-        // show), its parts given the grenade's model.
-        {
-            using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
-            using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
-            using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
-            using AttachFn = u8(PS4_SYSV_ABI*)(u64, u64, u64, u64);
-            using SetBoolFn = void(PS4_SYSV_ABI*)(u64, u8);
-            static u64 mag_world = 0;
-            const u64 vt = *reinterpret_cast<const u64*>(gun);
-            const u64 world_fn = *reinterpret_cast<const u64*>(vt + 0x140);
-            const u64 world = InTitleCode(world_fn) ? reinterpret_cast<GetWorldFn>(world_fn)(gun) : 0;
-            u64 cls = *reinterpret_cast<const u64*>(gun + 0x470);
-            if (cls == 0) {
-                cls = *reinterpret_cast<const u64*>(gun + 0x438);
-            }
-            if (world >= 0x1000000000ULL && cls >= 0x1000000000ULL && Readable(cls, 0x40)) {
-                if (world != mag_world || !ok_obj(g_nade_actor, 0x200)) {
-                    alignas(16) u8 params[0x40]{};
-                    reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
-                    params[0x28] = 1;
-                    alignas(16) float xf[12]{hand.rot.x, hand.rot.y, hand.rot.z, hand.rot.w,
-                                             hand.pos.x, hand.pos.y, hand.pos.z, 0.0f,
-                                             1.0f, 1.0f, 1.0f, 0.0f};
-                    g_nade_actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
-                    g_nade_actor_kept = Keep(g_nade_actor);
-                    mag_world = world;
-                    g_nade_actor_world = world;
-                    LOG_INFO(Lib_Move, "Grenade in hand: a magazine made to carry the grenade: {:#x}",
-                             g_nade_actor);
-                    if (ok_obj(g_nade_actor, 0x200)) {
-                        reinterpret_cast<SetBoolFn>(0x801a0e0f0ULL)(g_nade_actor, 0); // no collision
-                        const u64 hide_fn = *reinterpret_cast<const u64*>(
-                            *reinterpret_cast<const u64*>(g_nade_actor) + 0x2c0);
-                        if (InTitleCode(hide_fn)) {
-                            reinterpret_cast<SetBoolFn>(hide_fn)(g_nade_actor, 0); // not hidden
-                        }
-                    }
-                }
-                if (ok_obj(g_nade_actor, 0x200)) {
-                    s32 swapped = 0;
-                    for (const u64 c : tree(g_nade_actor)) {
-                        if (!is_static_mesh(c)) {
-                            continue;
-                        }
-                        if (swapped == 0) {
-                            *reinterpret_cast<u8*>(c + 0x1be) = 2; // movable
-                            set_mesh(c, nade_mesh);
-                            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, true, false);
-                        } else {
-                            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, false, false);
-                        }
-                        ++swapped;
-                    }
-                    reinterpret_cast<AttachFn>(0x801a105c0ULL)(g_nade_actor, gun_root,
-                                                               0x8058974c8ULL, 0);
-                    // Placed on the hand every frame as well (as the chest magazines are).
-                    g_nade_attached = false;
-                    g_nade_actor_shown = true;
-                    FollowNadeActor(gun);
-                    LOG_INFO(Lib_Move,
-                             "Grenade in hand: magazine {:#x} carries the grenade ({} static mesh "
-                             "part(s), first given the grenade's model)",
-                             g_nade_actor, swapped);
-                    if (swapped > 0) {
-                        return;
-                    }
-                    HideNadeActor();
-                    g_nade_actor = 0;
-                }
-            }
-        }
-        const bool made = ShowNadeActor(gun, nade_mesh);
-        LOG_INFO(Lib_Move, "Grenade in hand: the gun has no static mesh part to borrow; {}",
-                 made ? "the grenade's own model is shown instead" : "no model could be made");
-        return;
-    }
-    g_nade_own_mesh = Keep(*reinterpret_cast<const u64*>(best + 0x698));
-    g_nade_part = Keep(best);
-    set_mesh(best, nade_mesh);
-    if (g_nade_part_hidden) {
-        reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(best, true, false);
-    }
-    // Into the palm (18 Dec, G: "floating about 3 inches above the hand"): moved by the hand's
-    // offset from it, in its parent's axes, with USceneComponent::K2_AddRelativeLocation
-    // (0x1d2ed20: this, delta in xmm0/xmm1, sweep, hit result, teleport); taken back on letting go.
-    // nade_rot.txt in the tuning folder (read at each grab, so it is tuned while playing): a
-    // line per gun in the hand (the first for gun 0, the rifle; the second for gun 1, the pistol),
-    // each pitch yaw roll in degrees then optionally x y z in centimetres along the hand's axes.
-    // 18 Dec: from the rifle it sits the right way up, from the pistol upside down (its part
-    // faces the other way), so the pistol's default is a half turn.
-    {
-        float t[3]{0.0f, 0.0f, g_held_gun == 1 ? 180.0f : 0.0f};
-        float extra[3]{0.0f, 0.0f, 0.0f};
-        if (FILE* f = OpenTuningFile("nade_rot.txt")) {
-            char line[256];
-            for (u32 n = 0; std::fgets(line, sizeof(line), f) != nullptr; ++n) {
-                if (n != g_held_gun) {
-                    continue;
-                }
-                float v[6]{};
-                const int got = std::sscanf(line, "%f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3],
-                                            &v[4], &v[5]);
-                if (got >= 3) {
-                    t[0] = v[0];
-                    t[1] = v[1];
-                    t[2] = v[2];
-                }
-                if (got == 6) {
-                    extra[0] = v[3];
-                    extra[1] = v[4];
-                    extra[2] = v[5];
-                }
-                break;
-            }
-            std::fclose(f);
-        }
-        const u64 parent = *reinterpret_cast<const u64*>(best + 0x100);
-        if (ok_obj(parent, 0x1b0)) {
-            const WorldPlace pp = ReadWorld(parent);
-            const WorldPlace bp = ReadWorld(best);
-            const Core::Vr::Vec3 e = Core::Vr::Rotate(hand.rot, {extra[0], extra[1], extra[2]});
-            const Core::Vr::Vec3 d = Core::Vr::Rotate(
-                Core::Vr::Conjugate(pp.rot), {hand.pos.x + e.x - bp.pos.x,
-                                              hand.pos.y + e.y - bp.pos.y,
-                                              hand.pos.z + e.z - bp.pos.z});
-            const auto safe = [](float s) { return std::abs(s) > 1e-3f ? s : 1.0f; };
-            g_nade_shift = {d.x / safe(pp.size.x), d.y / safe(pp.size.y), d.z / safe(pp.size.z)};
-            AddRelative(best, g_nade_shift.x, g_nade_shift.y, g_nade_shift.z);
-        }
-        // Its up (local z) in the hand's axes, before and after the turn, to see it took.
-        const auto up_in_hand = [&] {
-            return Core::Vr::Rotate(Core::Vr::Conjugate(hand.rot),
-                                    Core::Vr::Rotate(ReadWorld(best).rot, {0.0f, 0.0f, 1.0f}));
-        };
-        const Core::Vr::Vec3 up0 = up_in_hand();
-        if (t[0] != 0.0f) {
-            AddLocalTurn(best, t[0], 0.0f, 0.0f);
-        }
-        if (t[1] != 0.0f) {
-            AddLocalTurn(best, 0.0f, t[1], 0.0f);
-        }
-        if (t[2] != 0.0f) {
-            AddLocalTurn(best, 0.0f, 0.0f, t[2]);
-        }
-        g_nade_turn[0] = t[0];
-        g_nade_turn[1] = t[1];
-        g_nade_turn[2] = t[2];
-        const Core::Vr::Vec3 up1 = up_in_hand();
-        LOG_INFO(Lib_Move,
-                 "Grenade in hand: gun {} turned ({} {} {}), moved ({} {} {}) cm; its up in the "
-                 "hand's axes ({:.2f} {:.2f} {:.2f}) then ({:.2f} {:.2f} {:.2f})",
-                 g_held_gun, t[0], t[1], t[2], extra[0], extra[1], extra[2], up0.x, up0.y, up0.z,
-                 up1.x, up1.y, up1.z);
-    }
-    reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(best, true, false);
-    LOG_INFO(Lib_Move,
-             "Grenade in hand: gun part {:#x} ({:.0f} cm from the hand, of {} mesh parts) wears "
-             "the grenade mesh {:#x} from slot {} (its own {:#x})",
-             best, std::sqrt(best_d), n_mesh, nade_mesh, slot, g_nade_own_mesh.at);
-}
-
-// What the pawn keeps for its equipment (looking for a grenade model to hold, 18 Dec): the eight
-// pointers after the Weapons array, and what each one is.
-static void LogEquipment(u64 pawn) {
-    if (pawn < 0x1000000000ULL || !Readable(pawn + 0x1938, 0x60)) {
-        return;
-    }
-    const u64* p = reinterpret_cast<const u64*>(pawn + 0x1938);
-    for (int k = 0; k < 12; ++k) {
-        const u64 v = p[k];
-        std::string what = "-";
-        if (v >= 0x1000000000ULL && Readable(v, 8)) {
-            const u64 vt = *reinterpret_cast<const u64*>(v);
-            what = fmt::format("vtable {:#x}{}", vt, InTitleData(vt) ? " (object)" : "");
-            if (!InTitleData(vt) && Readable(v, 0x10)) {
-                // An array's data: its first two entries.
-                const u64* a = reinterpret_cast<const u64*>(v);
-                for (int i = 0; i < 2; ++i) {
-                    if (a[i] >= 0x1000000000ULL && Readable(a[i], 0x400)) {
-                        const u64 avt = *reinterpret_cast<const u64*>(a[i]);
-                        const u64 root = *reinterpret_cast<const u64*>(a[i] + 0x158);
-                        what += fmt::format(" [{}]: {:#x} vtable {:#x} root {:#x}", i, a[i], avt,
-                                            root);
-                    }
-                }
-            }
-        }
-        LOG_INFO(Lib_Move, "Grenade: pawn +{:#x} = {:#x} {}", 0x1938 + k * 8, v, what);
-    }
-}
-
-bool LeftHandNearGun() {
-    // Within 15 cm of the gun, taken as a rod from the gun hand to a little past the front
-    // grip: a squeeze there is on the gun, never a grenade (anywhere else throws as before).
-    std::lock_guard lock{g_left_mutex};
-    if (!g_left_valid || !g_grip_known) {
-        return false;
-    }
-    const Core::Vr::Vec3 off = Core::Vr::Rotate(g_right_rot, g_grip_local);
-    const float ax = off.x * 1.3f, ay = off.y * 1.3f, az = off.z * 1.3f;
-    const float px = g_left[0] - g_right[0], py = g_left[1] - g_right[1],
-                pz = g_left[2] - g_right[2];
-    const float len2 = ax * ax + ay * ay + az * az;
-    const float t =
-        len2 > 1.0f ? std::clamp((px * ax + py * ay + pz * az) / len2, 0.0f, 1.0f) : 0.0f;
-    const float dx = px - t * ax, dy = py - t * ay, dz = pz - t * az;
-    return dx * dx + dy * dy + dz * dz < 15.0f * 15.0f;
-}
 
 static bool InTitleCode(u64 address) {
     return address >= 0x800000000ULL && address < 0x804b7c000ULL;
@@ -3110,7 +2247,7 @@ static void WhiteParts(u64 world) {
     // Only while reloading (19 Dec, G: "I thought it appears when you're reloading. It's there
     // all the time now"): from a magazine on its way to the gun until the handle is pulled.
     const bool reloading = g_needs_rack.load() || g_mag_to_well_cm.load() >= 0.0f;
-    const bool want = enabled && reloading && gun >= 0x1000000000ULL && !g_grenade_held.load() &&
+    const bool want = enabled && reloading && gun >= 0x1000000000ULL &&
                       Readable(gun, 0x160);
     // Only the held gun's piece shows.
     const u64 shown = want ? gun : 0;
@@ -3308,6 +2445,10 @@ static void WhiteParts(u64 world) {
              gun, part->kind, z.len, z.wide, z.tall, xf[4], xf[5], xf[6],
              piece->attached ? "yes" : "no");
 }
+// The full VR mode's game state comes from the player's own character (as the arm hook finds it)
+// and its controller, both kept as objects and checked before every read (see TendModeState).
+static std::mutex g_mode_mutex;
+static Kept g_mode_pawn{}, g_mode_controller{}, g_mode_weapon{};
 // 20 Dec (crash 12:14:56 at 0x8010162de): a grenade thrown as the round ended, 0.3 s after the
 // arm hook last ran, left the hidden gun to be shown again at the next arm update, 78 s later in
 // another map, through pointers into the destroyed one. What is kept from one frame to the next
@@ -3318,29 +2459,14 @@ static u64 g_kept_pawn_ref = 0; // the anim's weak pointer to its pawn: index, s
 static std::atomic<s64> g_arm_tick_ms{0};
 static void ForgetKeptObjects(const char* why) {
     LOG_INFO(Lib_Move,
-             "Kept objects: {}: dropped without touching them (gun {:#x} and {} hidden parts, "
-             "grenade part {:#x}, grenade model {:#x}, magazine in hand {:#x}, unracked "
+             "Kept objects: {}: dropped without touching them (magazine in hand {:#x}, unracked "
              "magazine {:#x}, held gun {:#x})",
-             why, g_hidden_gun.at, g_gun_shown.size(), g_nade_part.at, g_nade_actor, g_hand_mag,
-             g_unracked_mag, g_held_gun_ptr);
-    g_gun_shown.clear();
-    g_hidden_gun = {};
-    g_hidden_mag = {};
-    g_nade_part = {};
-    g_nade_own_mesh = {};
-    g_nade_part_hidden = false;
-    g_nade_follow = false;
-    g_nade_shift = {0.0f, 0.0f, 0.0f};
-    g_nade_turn[0] = g_nade_turn[1] = g_nade_turn[2] = 0.0f;
-    g_nade_tried = false;
-    g_nade_waiting = false;
-    g_nade_actor = 0;
-    g_nade_actor_kept = {};
-    g_nade_actor_world = 0;
-    g_nade_actor_shown = false;
-    g_nade_attached = false;
-    if (g_grenade_held.load()) {
-        g_grenade_cancel.store(true); // the headset side puts its grenade away too
+             why, g_hand_mag, g_unracked_mag, g_held_gun_ptr);
+    {
+        std::lock_guard lock{g_mode_mutex};
+        g_mode_pawn = {};
+        g_mode_controller = {};
+        g_mode_weapon = {};
     }
     g_hand_mag = 0;
     g_parked_gun = 0;
@@ -3397,8 +2523,7 @@ static void CheckKeptWorld(u64 anim, u64 pawn, u64 world) {
     g_arm_tick_ms.store(RackNowMs());
 }
 // Every frame on the game's thread, also where the arm hook does not run (end of a round, the
-// lobby, menus): a grenade let go while the arm is not updated gets the gun back at once if its
-// world is still there, and everything kept is dropped once that world is gone.
+// lobby, menus): everything kept is dropped once its world is gone.
 static void TendLeftovers() {
     const s64 last = g_arm_tick_ms.load();
     if (last == 0 || RackNowMs() - last < 250 || g_kept_world.at == 0 || g_objs.count <= 0) {
@@ -3408,16 +2533,180 @@ static void TendLeftovers() {
         ForgetKeptObjects("its world is gone");
         g_kept_world = {};
         g_kept_pawn_ref = 0;
-        return;
     }
-    if (!g_grenade_held.load() &&
-        (g_hidden_gun.at != 0 || g_nade_part.at != 0 || g_nade_actor_shown)) {
-        LOG_INFO(Lib_Move, "Grenade: let go while the arm is not updated ({} ms): gun put back "
-                           "now, its world still there",
-                 RackNowMs() - last);
-        GrenadeInHand(0, 0);
-        HideGunForGrenade(0);
+}
+// The d-pad direction that toggles the gun's attachment. CycleWeaponMod (pawn 0x381c400) calls the
+// gun's vt+0xb78 (0x3973b10) with the direction (0 up, 1 down, 2 left, 3 right), which looks
+// through the gun's mods (+0x440, 0x40 each: the slot's FName at +0x00, the mod at +0x38) for the
+// one in the slot that direction names (+0x7b8, +0x7c0, +0x7c8, +0x7d0: filled by the game for the
+// hand that holds the gun) and toggles it when it is an FWWeaponMod (its class at 0x5910a80) whose
+// vt+0x2d0 says it can be. The same look, without the toggle; up when none is found.
+static Core::Vr::FullVr::Dir UtilityDir(u64 weapon) {
+    using Dir = Core::Vr::FullVr::Dir;
+    using CallBool = u8(PS4_SYSV_ABI*)(u64);
+    static constexpr Dir Order[4]{Dir::Up, Dir::Down, Dir::Left, Dir::Right};
+    const u64 vt = *reinterpret_cast<const u64*>(weapon);
+    const u64 mod_class = *reinterpret_cast<const u64*>(0x805910a80ULL);
+    if (!Readable(vt + 0xb78, 8) || *reinterpret_cast<const u64*>(vt + 0xb78) != 0x803973b10ULL ||
+        !Readable(weapon, 0x7d8) || mod_class < 0x1000000000ULL || !Readable(mod_class, 0x98)) {
+        return Dir::Up;
     }
+    const u64 data = *reinterpret_cast<const u64*>(weapon + 0x440);
+    const s32 count = *reinterpret_cast<const s32*>(weapon + 0x448);
+    if (data < 0x1000000000ULL || count <= 0 || count > 64 ||
+        !Readable(data, static_cast<u64>(count) * 0x40)) {
+        return Dir::Up;
+    }
+    const s32 depth = *reinterpret_cast<const s32*>(mod_class + 0x90);
+    u32 found = 0;
+    for (u32 d = 0; d < 4; ++d) {
+        const u64 name = *reinterpret_cast<const u64*>(weapon + 0x7b8 + 8 * d);
+        for (s32 i = 0; i < count && name != 0; ++i) {
+            const u64 entry = data + static_cast<u64>(i) * 0x40;
+            const u64 mod = *reinterpret_cast<const u64*>(entry + 0x38);
+            if (*reinterpret_cast<const u64*>(entry) != name || mod < 0x1000000000ULL ||
+                !Readable(mod, 0x18) || !InTitleData(*reinterpret_cast<const u64*>(mod))) {
+                continue;
+            }
+            const u64 cls = *reinterpret_cast<const u64*>(mod + 0x10);
+            if (cls < 0x1000000000ULL || !Readable(cls, 0x98) ||
+                depth > *reinterpret_cast<const s32*>(cls + 0x90)) {
+                continue;
+            }
+            const u64 chain = *reinterpret_cast<const u64*>(cls + 0x88);
+            if (chain < 0x1000000000ULL || !Readable(chain + 8 * static_cast<u64>(depth), 8) ||
+                *reinterpret_cast<const u64*>(chain + 8 * static_cast<u64>(depth)) !=
+                    mod_class + 0x88) {
+                continue;
+            }
+            const u64 can = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(mod) + 0x2d0);
+            if (InTitleCode(can) && reinterpret_cast<CallBool>(can)(mod) != 0) {
+                found |= 1u << d;
+            }
+        }
+    }
+    Dir dir = Dir::Up;
+    for (u32 d = 0; d < 4; ++d) {
+        if ((found & (1u << d)) != 0) {
+            dir = Order[d];
+            break;
+        }
+    }
+    LOG_INFO(Lib_Move, "VR mode: gun {:#x} toggles an attachment with d-pad{}{}{}{}{}", weapon,
+             (found & 1) != 0 ? " up" : "", (found & 2) != 0 ? " down" : "",
+             (found & 4) != 0 ? " left" : "", (found & 8) != 0 ? " right" : "",
+             found == 0 ? ": none found, up is sent" : "");
+    return dir;
+}
+
+static std::mutex g_mode_game_mutex;
+static Core::Vr::FullVr::Game g_mode_game{};
+static s64 g_mode_game_ms = 0;
+
+// Every frame on the game's thread: what the full VR mode needs from the game. Only through the
+// player's own controller and character as kept (see TendWeapon), each checked to be the same live
+// object first: the controller with no character is the death cam; the character it has must be
+// the kept one, or nothing is read from it.
+static void TendModeState() {
+    using WeakGet = u64(PS4_SYSV_ABI*)(u64);
+    using CallBool = u8(PS4_SYSV_ABI*)(u64);
+    using CallBoolInt = u8(PS4_SYSV_ABI*)(u64, s32);
+    Core::Vr::FullVr::Game game;
+    Kept pawn_k, controller_k;
+    {
+        std::lock_guard lock{g_mode_mutex};
+        pawn_k = g_mode_pawn;
+        controller_k = g_mode_controller;
+    }
+    const bool world = g_kept_world.at != 0 && g_objs.count > 0 && StillThere(g_kept_world);
+    if (world && controller_k.at != 0 && StillThere(controller_k) &&
+        Readable(controller_k.at + 0x348, 8)) {
+        const u64 pawn = *reinterpret_cast<const u64*>(controller_k.at + 0x348);
+        if (pawn == 0) {
+            game.death_cam = true;
+        } else if (pawn == pawn_k.at && StillThere(pawn_k) && Readable(pawn, 0x1ea0)) {
+            const u8* p = reinterpret_cast<const u8*>(pawn);
+            const u64 vt = *reinterpret_cast<const u64*>(pawn);
+            const auto slot = [vt](u64 at, u64 want) {
+                return Readable(vt + at, 8) && *reinterpret_cast<const u64*>(vt + at) == want;
+            };
+            const bool knocked = p[0x1a79] != 0;
+            game.in_match = true;
+            game.eagle_eye = *reinterpret_cast<const u64*>(pawn + 0x1e00) != 0 && !knocked;
+            if (slot(0x16d8, 0x80381ebb0ULL)) {
+                game.previewing =
+                    reinterpret_cast<CallBool>(0x80381ebb0ULL)(pawn) != 0; // IsPreviewing
+            }
+            if (slot(0x1728, 0x80381fb60ULL)) {
+                for (s32 s = 0; s < 2 && game.detonator_slot < 0; ++s) {
+                    // HasActiveDeployable: only a placed C4 is kept there.
+                    if (reinterpret_cast<CallBoolInt>(0x80381fb60ULL)(pawn, s) != 0) {
+                        game.detonator_slot = s;
+                    }
+                }
+            }
+            const u64 list = *reinterpret_cast<const u64*>(pawn + 0x1928);
+            const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1930);
+            const s32 index = *reinterpret_cast<const s32*>(pawn + 0x1938);
+            u64 weapon = 0;
+            if (list >= 0x1000000000ULL && index >= 0 && index < count && count < 16 &&
+                Readable(list, static_cast<u64>(count) * 8)) {
+                weapon = reinterpret_cast<const u64*>(list)[index];
+            }
+            if (weapon >= 0x1000000000ULL && Readable(weapon, 0x700) &&
+                InTitleData(*reinterpret_cast<const u64*>(weapon))) {
+                const u64 wvt = *reinterpret_cast<const u64*>(weapon);
+                // UnderbarrelWeapon (+0x6f4), as the gun's own vt+0xb90 (0x3974010) gets it.
+                if (Readable(wvt + 0xb90, 8) &&
+                    *reinterpret_cast<const u64*>(wvt + 0xb90) == 0x803974010ULL) {
+                    game.underbarrel = reinterpret_cast<WeakGet>(0x800803df0ULL)(weapon + 0x6f4) != 0;
+                }
+                static Core::Vr::FullVr::Dir utility = Core::Vr::FullVr::Dir::Up;
+                if (g_mode_weapon.at != weapon || !StillThere(g_mode_weapon)) {
+                    g_mode_weapon = Keep(weapon);
+                    utility = UtilityDir(weapon);
+                }
+                game.utility = utility;
+            }
+            // Left, right and default interact components: the focused interactable (+0xae8).
+            for (const u64 at : {u64{0xae0}, u64{0xae8}, u64{0xaf0}}) {
+                const u64 c = *reinterpret_cast<const u64*>(pawn + at);
+                if (c >= 0x1000000000ULL && Readable(c, 0xaf0) &&
+                    InTitleData(*reinterpret_cast<const u64*>(c)) &&
+                    reinterpret_cast<WeakGet>(0x800803df0ULL)(c + 0xae8) != 0) {
+                    game.interact_focus = true;
+                }
+            }
+            static bool was_knocked = false;
+            if (knocked != was_knocked) {
+                was_knocked = knocked;
+                LOG_INFO(Lib_Move, "VR mode: {}", knocked ? "knocked down" : "up again");
+            }
+        }
+    }
+    std::lock_guard lock{g_mode_game_mutex};
+    const auto& was = g_mode_game;
+    if (game.in_match != was.in_match || game.death_cam != was.death_cam ||
+        game.eagle_eye != was.eagle_eye || game.detonator_slot != was.detonator_slot ||
+        game.underbarrel != was.underbarrel || game.interact_focus != was.interact_focus ||
+        game.previewing != was.previewing) {
+        LOG_INFO(Lib_Move,
+                 "VR mode: in match {}, death cam {}, Eagle Eye {}, previewing {}, detonator slot "
+                 "{}, underbarrel {}, something to interact with {}",
+                 game.in_match, game.death_cam, game.eagle_eye, game.previewing,
+                 game.detonator_slot, game.underbarrel, game.interact_focus);
+    }
+    g_mode_game = game;
+    g_mode_game_ms = RackNowMs();
+}
+
+Core::Vr::FullVr::Game ModeGame() {
+    std::lock_guard lock{g_mode_game_mutex};
+    // Not read lately (the game is loading, or the mode is off): nothing is known.
+    if (g_mode_game_ms == 0 || RackNowMs() - g_mode_game_ms > 500) {
+        return {};
+    }
+    return g_mode_game;
 }
 static void TendWeapon(u64 anim) {
     using WeakGet = u64(PS4_SYSV_ABI*)(u64);
@@ -3440,6 +2729,16 @@ static void TendWeapon(u64 anim) {
     CheckKeptWorld(anim, pawn_now, world_now);
     if (world_now >= 0x1000000000ULL) {
         g_grenade_pawn.store(pawn_now);
+        if (FullModeWanted() && Readable(pawn_now, 0x358)) {
+            const u64 controller = *reinterpret_cast<const u64*>(pawn_now + 0x350);
+            std::lock_guard lock{g_mode_mutex};
+            if (g_mode_pawn.at != pawn_now) {
+                g_mode_pawn = Keep(pawn_now);
+            }
+            if (controller >= 0x1000000000ULL && g_mode_controller.at != controller) {
+                g_mode_controller = Keep(controller);
+            }
+        }
     }
     {
         // The reload's magazines and the gun model they sit on, kept between events: let go of
@@ -3493,30 +2792,18 @@ static void TendWeapon(u64 anim) {
         // rifle's glow followed onto the pistol).
         g_needs_rack.store(g_unracked_mag != 0 && g_held_gun == g_unracked_index);
         g_rack_stamp_ms.store(RackNowMs());
-        if (ManualReloadWanted()) {
+        if (FullModeWanted()) {
             PlaceRackPart();
             TendHandMagazine();
         }
-        if (HandGrenadesWanted()) {
-            // The borrowed part gets its own mesh back before the gun's parts are shown again
-            // (18 Dec: two crashes came right after "parts shown again", before the part was
-            // given back).
-            GrenadeInHand(g_held_gun_ptr, g_grenade_pawn.load());
-            HideGunForGrenade(g_held_gun_ptr);
-            static bool logged_equipment = false;
-            if (g_grenade_held.load() && !logged_equipment) {
-                logged_equipment = true;
-                LogEquipment(g_grenade_pawn.load());
-            }
-        }
-        if (ManualReloadWanted() && anim >= 0x1000000000ULL && Readable(anim + 0x20, 8)) {
+        if (FullModeWanted() && anim >= 0x1000000000ULL && Readable(anim + 0x20, 8)) {
             PlaceChestMags(*reinterpret_cast<const u64*>(anim + 0x20));
         }
     }
     const bool eject = g_eject_wanted.exchange(false);
     const bool events = g_mag_events_waiting.load();
     // Every frame: the white piece on the gun's moving part.
-    if (world_now != 0 && ManualReloadWanted()) {
+    if (world_now != 0 && FullModeWanted()) {
         WhiteParts(world_now);
     }
     if (!eject && !events && n % 60 != 0) {
@@ -3527,11 +2814,11 @@ static void TendWeapon(u64 anim) {
         g_grenade_pawn.store(pawn);
         TendDust(pawn);
     }
-    // The rest is for the reload and the grenades: the guns are looked up only for them.
-    if (!ManualReloadWanted() && !HandGrenadesWanted()) {
+    // The rest is for the full VR mode: the guns are looked up only for it.
+    if (!FullModeWanted()) {
         return;
     }
-    if (HandGrenadesWanted() && pawn >= 0x1000000000ULL && Readable(pawn, 0x18e0)) {
+    if (pawn >= 0x1000000000ULL && Readable(pawn, 0x18e0)) {
         // Grenade step 2 (17 Dec): the throw spot. ThrowEquipmentSpeed +0x1870,
         // ThrowEquipmentRelativeTransform +0x1880 (rotation x y z w, place x y z, scale x y z),
         // and the pawn's ThrowEquipment / ServerThrowEquipment_Implementation (vt+0x1718,
@@ -3604,9 +2891,8 @@ static void TendWeapon(u64 anim) {
                         }
                     }
                 }
-                // Only with manual reload on (SHADPS4_VR_MANUAL_RELOAD=1, the launcher's
-                // "Reload" setting); with auto reload the game's own empty-trigger reload stays.
-                if (ManualReloadWanted() && o[0x7a9] == 1) {
+                // Reloading is by hand in the full VR mode (the only one this part runs for).
+                if (o[0x7a9] == 1) {
                     o[0x7a9] = 0;
                     LOG_INFO(Lib_Move, "Free arm: switched off the auto reload of gun {} ({:#x})",
                              k, w);
@@ -3640,9 +2926,7 @@ static void TendWeapon(u64 anim) {
                         best = static_cast<s32>(k);
                     }
                 }
-                // Not while a grenade is out (18 Dec: the gun is hidden then and the rifle part
-                // held at the hand made it look like the rifle, calling the pistol's grenade off).
-                if (best >= 0 && static_cast<u32>(best) != g_held_gun && !g_grenade_held.load()) {
+                if (best >= 0 && static_cast<u32>(best) != g_held_gun) {
                     LOG_INFO(Lib_Move,
                              "Free arm: gun {} is in the hand ({:.2f} m from the controller; "
                              "gun 0 at {:.2f}, gun 1 at {:.2f})",
@@ -3844,7 +3128,7 @@ static void PlaceLeftArm(u8* data, u64 anim) {
         TendWeapon(anim);
         g_last_left_hand = {hand.pose.position.x, hand.pose.position.y, hand.pose.position.z};
         g_have_left_hand = true;
-        if (HandGrenadesWanted()) {
+        if (FullModeWanted()) {
             PlaceGrenadeSpot(g_last_left_hand);
         }
         // The gun hand's forearm twist (17 Dec, G: twisting the gun hand, the gun goes through
@@ -4005,7 +3289,7 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
         // the left controller turns it.
         static bool have_local = false;
         static Core::Vr::Vec3 local{1.0f, 0.0f, 0.0f};
-        if (!g_grenade_held.load()) {
+        if (!g_equipment_held.load()) {
             have_local = false;
         }
         if (!have_local) {
@@ -4109,9 +3393,6 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
             InstallThrowLog(pawn);
             InstallArcStart();
         }
-        if (pawn == g_grenade_pawn.load()) {
-            g_spot_resets.fetch_add(1);
-        }
         if (pawn == g_grenade_pawn.load() && g_have_left_hand) {
             PlaceGrenadeSpot(g_last_left_hand);
             if ((seen++ % 120) == 0) {
@@ -4127,7 +3408,7 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
         return ORBIS_MOVE_ERROR_INVALID_ARG;
     }
     Probe("device info", handle);
-    if (FreeArm()) {
+    if (FullModeWanted()) {
         *info = {};
         info->sphere_radius = 0.0225f;
         return ORBIS_OK;
@@ -4151,7 +3432,7 @@ s32 PS4_SYSV_ABI sceMoveReadStateLatest(s32 handle, OrbisMoveData* data) {
                      __builtin_return_address(0));
         }
     }
-    if (FreeArm() && __builtin_return_address(0) == reinterpret_cast<void*>(0x8001ab090ULL)) {
+    if (FullModeWanted() && __builtin_return_address(0) == reinterpret_cast<void*>(0x8001ab090ULL)) {
         // Firewall's Move input device: its update loop keeps `this` at rbp-0xb8, and its
         // frame is rbp-0xe0, so `this` sits 0x30 above our return address slot.
         static std::atomic<u32> dumps{};
@@ -4189,7 +3470,8 @@ s32 PS4_SYSV_ABI sceMoveReadStateLatest(s32 handle, OrbisMoveData* data) {
         }
     }
     TendLeftovers();
-    if (FreeArm()) {
+    if (FullModeWanted()) {
+        TendModeState();
         HostState(data);
         return ORBIS_OK;
     }
@@ -4206,7 +3488,7 @@ s32 PS4_SYSV_ABI sceMoveReadStateRecent(s32 handle, s64 timestamp, OrbisMoveData
         return ORBIS_MOVE_ERROR_INVALID_ARG;
     }
     Probe("read recent", handle);
-    if (FreeArm()) {
+    if (FullModeWanted()) {
         HostState(data);
         *out_count = 1;
         return ORBIS_OK;

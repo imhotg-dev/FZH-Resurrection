@@ -270,12 +270,12 @@ Vec3 Runtime::DirectionToTracker(const Vec3& host) const {
 
 void Runtime::PlaceHead() {
     const u64 sequence = head.sequence + 1;
-    // SHADPS4_VR_HEAD_LIFT=1: the eyes sit about 10 cm above and 8 cm in front of the neck:
-    // pitched down, they drop by what that offset loses in height. Everything is raised by it
-    // (head and hands alike, so nothing moves against anything else). Only for looking down,
-    // never up.
+    // In the full VR mode (SHADPS4_VR_FULL_MODE=1): the eyes sit about 10 cm above and 8 cm in
+    // front of the neck: pitched down, they drop by what that offset loses in height. Everything
+    // is raised by it (head and hands alike, so nothing moves against anything else). Only for
+    // looking down, never up.
     static const bool lift = [] {
-        const char* value = std::getenv("SHADPS4_VR_HEAD_LIFT");
+        const char* value = std::getenv("SHADPS4_VR_FULL_MODE");
         return value != nullptr && value[0] == '1';
     }();
     {

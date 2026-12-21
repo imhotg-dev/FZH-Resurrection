@@ -138,9 +138,8 @@
       "title": "Mod",
       "subtitle": "Modifiche facoltative al gioco. Tutte spente all'inizio.",
       "comfort": "Comfort",
-      "weapons": "Armi",
       "interface": "Interfaccia",
-      "hands": "Mani"
+      "vrControls": "Controlli VR"
     },
     "gamepad": {
       "title": "Controller",
@@ -153,7 +152,25 @@
       "bindingsReset": "Ripristina predefiniti",
       "duplicate": "Due pulsanti del gioco usano lo stesso tasto: premendolo partono entrambi.",
       "unbound": "Un pulsante del gioco impostato su Nessuno non si può premere in partita.",
-      "viewReset": "Le due levette premute insieme ricentrano la visuale."
+      "viewReset": "Le due levette premute insieme ricentrano la visuale.",
+      "fixed": "Controlli VR completi",
+      "fixedNote": "I controlli VR completi sono accesi (schermata Mod), quindi la mappa dei tasti non vale. Arma nella mano destra. Equipaggiamento: stringi il grip sinistro sul lato sinistro del petto per il primo slot, sul lato destro per il secondo; lascia per lanciare o piazzare, lascia di nuovo nello stesso punto per annullare. Il C4 piazzato si fa esplodere con il grilletto sinistro mentre lo tieni lì. Da morto o in Eagle Eye la levetta destra cambia telecamera, giù esce e A mostra il prossimo obiettivo.",
+      "fixedRows": [
+        ["Grilletto destro", "R2", "Spara. Solo mentre impugni l'arma (fase 2)."],
+        ["Grip destro", "Niente", "Tiene l'arma; lasciato, l'arma va sul petto (fase 2)."],
+        ["Grip sinistro", "Niente da solo", "Afferra: impugnatura anteriore, caricatori, maniglia di armamento, equipaggiamento, detonatore, oggetti con cui interagire."],
+        ["Grilletto sinistro", "L1", "Con la mano sinistra sull'impugnatura anteriore di un fucile con arma sottocanna, la fa sparare. È anche il grilletto del detonatore. Altrimenti niente."],
+        ["B", "Quadrato", "Sgancio del caricatore."],
+        ["A", "Croce", "Interagisci, sempre disponibile."],
+        ["Y", "Triangolo", "Arma successiva."],
+        ["X", "R1", "Pagine del tablet da polso."],
+        ["Levetta sinistra e clic", "Movimento, L3", "Clic per correre."],
+        ["Levetta destra a sinistra o a destra", "Rotazione", "Come prima."],
+        ["Clic della levetta destra", "R3", "Corpo a corpo."],
+        ["Levetta destra giù", "Cerchio", "Accovacciati: una pressione per ogni spinta."],
+        ["Levetta destra su", "Croce direzionale", "Accessorio dell'arma acceso e spento."],
+        ["Menu", "Options", "Come prima."]
+      ]
     },
     "advanced": {
       "title": "Avanzate",
@@ -347,16 +364,12 @@
     "antialiasing": { "label": "Antialiasing", "note": "TAA smussa di più ma ammorbidisce l'immagine: alza la Nitidezza per compensare. MSAA resta nitido, con un effetto leggero." },
     "fpsCounter": { "label": "Contatore FPS", "note": "Fotogrammi al secondo, mostrato nella finestra di gioco." },
     "modFreeTurn": { "label": "Disattiva l'avviso FACE CAMERA", "note": "Toglie la scritta FACE CAMERA con le frecce, che copre la visuale quando ti giri di spalle. Vale dal prossimo avvio del gioco." },
-    "modControllerIcons": { "label": "Icone dei tasti del controller", "note": "Il gioco mostra i tasti dei tuoi controller, come impostati nella mappa dei tasti, al posto di quelli PlayStation. Il tutorial mantiene le immagini PlayStation. Vale dal prossimo avvio del gioco." },
-    "modGripDoubleLock": { "label": "Presa bloccata: doppia pressione", "note": "Acceso: premi due volte il tasto grip sinistro sull'impugnatura anteriore e la mano resta sull'arma anche dopo averlo lasciato; una pressione la stacca. Spento: la mano tiene l'arma solo finché tieni premuto il tasto. Vale dal prossimo avvio del gioco." },
-    "modManualReload": { "label": "Ricarica manuale", "note": "Acceso: ricarichi a mano. Togli il caricatore con la mano libera, prendine uno dal petto e inseriscilo; B fa cadere il caricatore. Spento: il gioco ricarica da solo. Vale dal prossimo avvio del gioco." },
+    "modControllerIcons": { "label": "Icone dei tasti del controller", "note": "Il gioco mostra i tasti dei tuoi controller, come impostati nella mappa dei tasti (o secondo lo schema fisso dei controlli VR completi), al posto di quelli PlayStation. Il tutorial mantiene le immagini PlayStation. Vale dal prossimo avvio del gioco." },
+    "modManualReload": { "label": "Controlli VR completi", "note": "Acceso: fanno tutto le mani. Il braccio sinistro segue il controller, ricarichi a mano (togli il caricatore, prendine uno dal petto, inseriscilo; B lo fa cadere), prendi l'equipaggiamento dai lati del petto con il grip sinistro e lo lasci per lanciarlo o piazzarlo, la vista si alza un poco quando guardi in basso così il corpo non la copre, e i tasti seguono uno schema fisso mostrato nella schermata Controller. Spento: il gioco funziona come sempre, con la tua mappa dei tasti. Vale dal prossimo avvio del gioco." },
     "checkUpdates": { "label": "Cerca aggiornamenti", "note": "Attivo: il launcher cerca una nuova versione all'avvio. Spento: non la cerca mai." },
     "frameStats": { "label": "Diagnostica fotogrammi", "note": "Registra i tempi dei fotogrammi per la diagnosi." },
     "usePrivateServer": { "label": "Usa un server privato", "note": "Se spento, giochi sul server della community." },
     "privateServer": { "label": "Indirizzo del server", "note": "Incolla l'indirizzo così come te l'ha dato chi gestisce il server." },
-    "modFreeArm": { "label": "Braccio sinistro libero", "note": "Il braccio sinistro segue il controller sinistro invece di restare sull'arma. Vale dal prossimo avvio del gioco." },
-    "modHandGrenades": { "label": "Granate dalla mano", "note": "Prendi una granata con il D-pad, tienila nella mano sinistra e lanciala con un lancio vero. Richiede Braccio sinistro libero. Vale dal prossimo avvio del gioco." },
-    "modHeadLift": { "label": "Alza la vista guardando in basso", "note": "Solleva un poco la vista quando guardi in basso, così il tuo corpo non la copre. Vale dal prossimo avvio del gioco." },
     "dust": { "label": "Polvere nell'aria", "note": "Aggiunge polvere sospesa nelle mappe. Vale dal prossimo avvio del gioco." },
     "cleanPicture": { "label": "Immagine pulita", "note": "Toglie grana, aberrazione cromatica, profondità di campo e sfocatura di movimento. Vale dal prossimo avvio del gioco." }
   },

@@ -107,15 +107,8 @@ export interface Settings {
   modFreeTurn: boolean;
   /** Mod: the game shows the headset controllers' buttons, as they are bound, where it shows PlayStation ones. */
   modControllerIcons: boolean;
-  /** Mod: reloading by hand; off, the game reloads itself (SHADPS4_VR_MANUAL_RELOAD=1). */
+  /** Mod: the full VR mode (free arm, reloading by hand, equipment from the body, head lift, fixed controls), stored under its old name (SHADPS4_VR_FULL_MODE=1). */
   modManualReload: boolean;
-  modGripDoubleLock: boolean;
-  /** Mod: the visible left arm follows the left controller (SHADPS4_VR_FREE_ARM=1). */
-  modFreeArm: boolean;
-  /** Mod: grenades from the left hand, only with modFreeArm (SHADPS4_VR_HAND_GRENADES=1). */
-  modHandGrenades: boolean;
-  /** Mod: the view raised a little when looking down (SHADPS4_VR_HEAD_LIFT=1). */
-  modHeadLift: boolean;
   /** Floating dust round the player (SHADPS4_VR_DUST=1). */
   dust: boolean;
   /** No film grain, colour fringing, depth of field or motion blur (pak entries). */
@@ -173,10 +166,6 @@ export const DEFAULT_SETTINGS: Settings = {
   modFreeTurn: false,
   modControllerIcons: false,
   modManualReload: false,
-  modGripDoubleLock: false,
-  modFreeArm: false,
-  modHandGrenades: false,
-  modHeadLift: false,
   dust: false,
   cleanPicture: true,
   checkUpdates: true,

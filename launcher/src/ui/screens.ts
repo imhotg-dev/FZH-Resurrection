@@ -27,7 +27,7 @@ import {
   updBanner,
 } from "./components";
 import { I } from "./icons";
-import { BIND_KEYS, GRIP_KEYS, SERVICES, licences, type ScreenId } from "./meta";
+import { BIND_KEYS, GRIP_KEYS, SERVICES, fixedControls, licences, type ScreenId } from "./meta";
 import { APP, DP, F, PR, S, SAVED, UPD, app, srvName } from "./state";
 
 /** The recovery email is hidden until shadNet can use it; the code path stays. */
@@ -94,16 +94,22 @@ export const SCREENS: Record<ScreenId, () => string> = {
       head(th("screen.gamepad.title"), th("screen.gamepad.subtitle")) +
       `<div class="b-two" style="margin-top:22px"><div class="b-col"><div class="b-rows"><div class="b-calh"><h6>${th("screen.gamepad.calibration")}</h6>${btn("data-grip", "screen.gamepad.reset", "btn sm")}</div>
    ${GRIP_KEYS.map((k) => row(k)).join("")}</div>${box(th("screen.gamepad.movement"), ["walkDirection"])}</div>
-   <div class="b-col"><div class="b-rows"><div class="b-calh"><h6>${th("screen.gamepad.bindings")}</h6>${btn("data-binds", "screen.gamepad.bindingsReset", "btn sm")}</div>
+   <div class="b-col">${
+     SAVED.modManualReload
+       ? `<div class="b-rows"><h6>${th("screen.gamepad.fixed")}</h6><p class="b-note b-sub">${th("screen.gamepad.fixedNote")}</p>${fixedControls()
+           .map(([input, button, note]) => btnRow(esc(input), esc(note), `<b>${esc(button)}</b>`))
+           .join("")}`
+       : `<div class="b-rows"><div class="b-calh"><h6>${th("screen.gamepad.bindings")}</h6>${btn("data-binds", "screen.gamepad.bindingsReset", "btn sm")}</div>
    <p class="b-note b-sub">${th("screen.gamepad.bindingsNote")}</p>${BIND_KEYS.map((k) => row(k)).join("")}${row("dpadShift")}
-   ${warning(new Set(used).size !== used.length, "screen.gamepad.duplicate")}${warning(used.length !== bound.length, "screen.gamepad.unbound")}<p class="b-note b-sub">${th("screen.gamepad.viewReset")}</p></div></div></div>`
+   ${warning(new Set(used).size !== used.length, "screen.gamepad.duplicate")}${warning(used.length !== bound.length, "screen.gamepad.unbound")}`
+   }<p class="b-note b-sub">${th("screen.gamepad.viewReset")}</p></div></div></div>`
     );
   },
 
   mods() {
     return (
       head(th("screen.mods.title"), th("screen.mods.subtitle")) +
-      `<div class="b-two even" style="margin-top:22px"><div class="b-col">${box(th("screen.mods.comfort"), ["modFreeTurn", "modHeadLift"])}${box(th("screen.mods.hands"), ["modFreeArm", "modHandGrenades"])}</div><div class="b-col">${box(th("screen.mods.weapons"), ["modManualReload", "modGripDoubleLock"])}${box(th("screen.mods.interface"), ["modControllerIcons"])}</div></div>`
+      `<div class="b-two even" style="margin-top:22px"><div class="b-col">${box(th("screen.mods.comfort"), ["modFreeTurn"])}${box(th("screen.mods.interface"), ["modControllerIcons"])}</div><div class="b-col">${box(th("screen.mods.vrControls"), ["modManualReload"])}</div></div>`
     );
   },
 

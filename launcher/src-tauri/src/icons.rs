@@ -20,11 +20,12 @@ const PIXEL_FORMAT: &[u8] = b"PF_B8G8R8A8\0";
 const FIRST_CONTACT: &str = "Firewall/Content/FirstContact/Art/UI/Global/Textures/";
 const MAIN: &str = "Firewall/Content/Main/Art/UI/Textures/";
 
-/// What a texture shows: a gamepad button, or the directional buttons.
+/// What a texture shows: a gamepad button, the directional buttons, or the down one alone.
 #[derive(Clone, Copy)]
 enum Shows {
     Button(&'static str),
     Dpad,
+    DpadDown,
 }
 
 /// The game's textures replaced: folder, name, the style of the icon and what it shows.
@@ -42,7 +43,7 @@ const TARGETS: &[(&str, &str, &str, Shows)] = &[
     (MAIN, "WeaponHUD/T_L2_01_ui", "label", Shows::Button("l2")),
     (MAIN, "Icons/SpectateIcons/FW_Spectator-Cam_Parts-Button_D-Pad", "dpad", Shows::Dpad),
     (MAIN, "Icons/SpectateIcons/T_DPad_Right_01", "dpad-right", Shows::Dpad),
-    (MAIN, "Icons/SpectateIcons/T_DPad_Down_01", "dpad-down", Shows::Dpad),
+    (MAIN, "Icons/SpectateIcons/T_DPad_Down_01", "dpad-down", Shows::DpadDown),
 ];
 
 struct Icon {
@@ -122,8 +123,9 @@ fn replaced(uexp: &[u8], icon: &Icon) -> Option<Vec<u8>> {
 }
 
 /// The icon of each texture for `spec` ("<button>=<input>,...;<shift input>", as
-/// `Settings::icons_spec` writes it): the texture's name in the pak without its extension, and the
-/// name of the icon. A button bound to nothing keeps the game's own picture.
+/// `Settings::icons_spec` writes it; "dpaddown=<input>" among the bindings gives d-pad down an input
+/// of its own): the texture's name in the pak without its extension, and the name of the icon. A
+/// button bound to nothing keeps the game's own picture.
 fn chosen(spec: &str) -> Vec<(String, String)> {
     let (bindings, shift) = spec.split_once(';').unwrap_or((spec, ""));
     let bound: HashMap<&str, &str> = bindings.split(',').filter_map(|b| b.split_once('=')).collect();
@@ -133,6 +135,7 @@ fn chosen(spec: &str) -> Vec<(String, String)> {
             let input = match shows {
                 Shows::Button(button) => *bound.get(button)?,
                 Shows::Dpad => shift,
+                Shows::DpadDown => bound.get("dpaddown").copied().unwrap_or(shift),
             };
             (!input.is_empty() && input != "none").then(|| (format!("{folder}{name}"), format!("{style}/{input}")))
         })
@@ -200,7 +203,7 @@ mod tests {
         for (_, _, style, shows) in TARGETS {
             let names: &[&str] = match shows {
                 Shows::Button(_) => &inputs,
-                Shows::Dpad => &["rgrip", "lgrip", "menu", "rstick"],
+                Shows::Dpad | Shows::DpadDown => &["rgrip", "lgrip", "menu", "rstick"],
             };
             for input in names {
                 assert!(all.contains_key(format!("{style}/{input}").as_str()), "{style}/{input}");
@@ -255,5 +258,26 @@ mod tests {
         // Bound to nothing or not named: the game's own picture stays.
         assert!(!swapped.contains_key("T_PlayStation_Circle_Button_256") && !swapped.contains_key("T_L2_01_ui"));
         assert!(of("").is_empty());
+    }
+
+    #[test]
+    fn the_full_vr_mode_has_icons_of_its_own() {
+        let of = |spec: &str| -> HashMap<String, String> {
+            chosen(spec).into_iter().map(|(t, i)| (t.rsplit('/').next().unwrap().to_string(), i)).collect()
+        };
+        let mode = crate::settings::Settings { mod_manual_reload: true, ..Default::default() }.icons_spec();
+        let m = of(&mode);
+        assert_eq!(m["T_PlayStation_Circle_Button_256"], "menu/rstick");
+        assert_eq!((m["T_L1_01_ui"].as_str(), m["T_L2_01_ui"].as_str()), ("label/lgrip", "label/lgrip"));
+        assert_eq!((m["T_Dualshock_Cross_01_Icon"].as_str(), m["T_Dualshock_Triangle_01_Icon"].as_str()), ("hud/a", "hud/y"));
+        assert_eq!(m["FW_Spectator-Cam_Parts-Button_D-Pad"], "dpad/rstick");
+        // D-pad down is A in the mode, which has no d-pad icon: the game's own picture stays.
+        assert!(!m.contains_key("T_DPad_Down_01"));
+        assert_eq!(m.len(), TARGETS.len() - 1);
+        // Every icon the mode names is in the file.
+        let all = icons();
+        assert!(m.values().all(|i| all.contains_key(i.as_str())));
+        // Without the mode the bindings decide, d-pad down with the others.
+        assert_eq!(of(DEFAULTS)["T_DPad_Down_01"], "dpad-down/rgrip");
     }
 }

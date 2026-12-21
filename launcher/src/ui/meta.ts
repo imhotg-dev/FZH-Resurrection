@@ -82,10 +82,6 @@ export const M: Partial<Record<SettingKey, SettingMeta>> = {
   modFreeTurn: { t: "tog" },
   modControllerIcons: { t: "tog" },
   modManualReload: { t: "tog", x: "experimental" },
-  modGripDoubleLock: { t: "tog" },
-  modFreeArm: { t: "tog" },
-  modHandGrenades: { t: "tog" },
-  modHeadLift: { t: "tog" },
   dust: { t: "tog" },
   cleanPicture: { t: "tog" },
   checkUpdates: { t: "tog" },
@@ -120,6 +116,9 @@ export const BINDS: Pick<Settings, (typeof BIND_KEYS)[number] | "dpadShift"> = {
   bindOptions: "menu",
   dpadShift: "rgrip",
 };
+
+/** The full VR mode's fixed controls: controller, what the game gets, a note (shown read-only). */
+export const fixedControls = (): [string, string, string][] => list("screen.gamepad.fixedRows") as [string, string, string][];
 
 /** Keys and the `key.*` text of what they do. */
 export const KEYS: [string[], string][] = [

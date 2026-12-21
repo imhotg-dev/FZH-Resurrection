@@ -28,6 +28,7 @@
 #include "common/singleton.h"
 #include "common/thread.h"
 #include "common/time_of_day.h"
+#include "core/vr/full_vr_controls.h"
 #include "core/vr/late_frame_wait.h"
 #include "core/vr/move_direction.h"
 #include "core/vr/openxr_banner_quad.h"
@@ -55,11 +56,6 @@
 #include "core/vr/picture_probe.h"
 
 namespace Core::Vr {
-
-// 18 Dec: the gun hand's trigger throws a held grenade; until it is let go it fires nothing.
-static bool g_eat_trigger = false;
-// The second grenade slot taken over the shoulder: its trigger held (1 L2, 2 R2, 0 none).
-static int g_force_trigger = 0;
 
 namespace {
 
@@ -458,21 +454,23 @@ struct OpenXrHost::Impl {
     int pad_hand{1};
     XrVector3f pad_offset{};
     Quat pad_rotation{};
-    // SHADPS4_VR_MANUAL_RELOAD=1: the reload button (SHADPS4_VR_RELOAD_BUTTON, square unless
-    // said otherwise) is pressed only once the other hand has changed the magazine.
+    // The full VR mode (SHADPS4_VR_FULL_MODE=1): the fixed controls of FullVr in place of the
+    // bindings, and the manual reload: square (B) is pressed only once the other hand has changed
+    // the magazine, and is the magazine release meanwhile.
+    bool full_mode{Libraries::Move::FullModeWanted()};
+    FullVr::Mapper full_vr;
+    FullVr::BodyPlaces body_places;
     std::optional<ManualReload> manual_reload;
     Libraries::Pad::OrbisPadButtonDataOffset reload_button{
         Libraries::Pad::OrbisPadButtonDataOffset::Square};
     ManualReload::Stage reload_logged{ManualReload::Stage::Loaded};
     bool reload_grip_was{};
-    // The arm hook (free arm, manual reload, dust) places both controllers every frame, and with
-    // the free arm the left one is the title's Move controller (Libraries::Move::ArmHookWanted).
+    // The arm hook (full VR mode, dust) places both controllers every frame, and in the full VR
+    // mode the left one is the title's Move controller (Libraries::Move::ArmHookWanted).
     bool arm_hook{Libraries::Move::ArmHookWanted()};
-    // SHADPS4_VR_HAND_GRENADES=1 with the free arm: the directional buttons take a grenade into
-    // the left hand (Libraries::Move::HandGrenadesWanted).
-    bool hand_grenades{Libraries::Move::HandGrenadesWanted()};
     // Which input of the headset's controllers is which button (SHADPS4_XR_BINDINGS,
-    // SHADPS4_XR_DPAD_SHIFT), and the same without directional buttons for the other layout.
+    // SHADPS4_XR_DPAD_SHIFT), and the same without directional buttons for the other layout. Not
+    // used in the full VR mode.
     Input::HeadsetBindings bindings;
     Input::HeadsetBindings plain_bindings{Input::HeadsetBindings::WithoutShift()};
     // The buttons already written to the log as pressed (one line a press, not one a frame).
@@ -1278,8 +1276,8 @@ struct OpenXrHost::Impl {
         const bool menu = pressed(act_options);
         const bool left_stick_in = pressed(act_l3);
         const bool right_stick_in = pressed(act_finger_press);
-        const float left_grip = std::max(pulled(act_l1), pad_hand == 0 ? 0.0f : test_grip);
-        const float right_grip = std::max(pulled(act_r1), pad_hand == 0 ? test_grip : 0.0f);
+        float left_grip = std::max(pulled(act_l1), pad_hand == 0 ? 0.0f : test_grip);
+        float right_grip = std::max(pulled(act_r1), pad_hand == 0 ? test_grip : 0.0f);
         const float left_trigger = pulled(act_l2);
         const float right_trigger = pulled(act_r2);
         const XrVector2f move = stick(act_move);
@@ -1346,7 +1344,9 @@ struct OpenXrHost::Impl {
             if (gamepad_layout) {
                 LOG_INFO(Core_Vr,
                          "VR gamepad layout: left stick moves, right stick turns, {}; {} hand aims",
-                         bindings.Describe(), pad_hand == 0 ? "left" : "right");
+                         full_mode ? std::string{"the full VR mode's fixed controls"}
+                                   : bindings.Describe(),
+                         pad_hand == 0 ? "left" : "right");
             } else {
                 LOG_INFO(Core_Vr,
                          "{}: the headset's controllers stand in for "
@@ -1375,59 +1375,132 @@ struct OpenXrHost::Impl {
         view_reset_held = view_reset;
 
         // Which input is which of the gamepad's buttons, and its directional buttons, which
-        // the headset's controllers have none of (see Input::HeadsetBindings).
-        Input::HeadsetBindings::State inputs;
-        const auto set = [&](In in, float value) {
-            inputs.in[static_cast<size_t>(in)] = value;
-        };
-        const auto held = [](bool down) { return down ? 1.0f : 0.0f; };
-        namespace Invite = ImGui::InviteXrInput;
-        set(In::RightA, held((right_a || test_press) && (withheld & Invite::A) == 0));
-        set(In::RightB, held(right_b && (withheld & Invite::B) == 0));
-        set(In::LeftX, held(left_x && !blow));
-        set(In::LeftY, held(left_y && !blow));
-        set(In::LeftGrip, left_grip);
-        set(In::RightGrip, right_grip);
-        set(In::LeftTrigger, left_trigger);
-        set(In::RightTrigger, right_trigger);
-        set(In::LeftStick, held(left_stick_in && !view_reset));
-        set(In::RightStick, held(right_stick_in && !view_reset));
-        set(In::Menu, held(menu && (withheld & Invite::Menu) == 0));
-        inputs.stick_x = finger.x;
-        inputs.stick_y = finger.y;
-        const auto bound = (gamepad_layout ? bindings : plain_bindings).Update(seconds, inputs);
-        const auto given = [&](Out out) { return bound.out[static_cast<size_t>(out)]; };
-        add(given(Out::Cross) > 0.5f, Buttons::Cross);
-        add(given(Out::Circle) > 0.5f, Buttons::Circle);
-        add(given(Out::Square) > 0.5f, Buttons::Square);
-        add(given(Out::Triangle) > 0.5f, Buttons::Triangle);
-        add(given(Out::L1) > 0.5f, Buttons::L1);
-        add(given(Out::R1) > 0.5f, Buttons::R1);
-        add(given(Out::L3) > 0.5f, Buttons::L3);
-        add(given(Out::R3) > 0.5f, gamepad_layout ? Buttons::R3 : Buttons::TouchPad);
-        add(given(Out::Options) > 0.5f, Buttons::Options);
-        using Dir = Input::HeadsetBindings::Dir;
-        add(bound.dpad == Dir::Up, Buttons::Up);
-        add(bound.dpad == Dir::Down, Buttons::Down);
-        add(bound.dpad == Dir::Left, Buttons::Left);
-        add(bound.dpad == Dir::Right, Buttons::Right);
-        if (arm_hook) {
-            // The left grip button holds the free arm's hand on the front grip (locked there by a
-            // double-press with SHADPS4_VR_GRIP_DOUBLE_LOCK), with or without the manual reload.
-            Libraries::Move::SetLeftGripHeld(left_grip >= 0.5f);
-            if (const int buzz = Libraries::Move::TakeGripBuzz(); buzz != 0) {
-                // A firm buzz in the left hand when it locks onto the front grip, a light tick
-                // when it lets go.
-                XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};
-                info.action = act_rumble;
-                info.subactionPath = hand_paths[0];
-                XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};
-                vibration.duration = buzz == 1 ? 120'000'000 : 40'000'000;
-                vibration.frequency = XR_FREQUENCY_UNSPECIFIED;
-                vibration.amplitude = buzz == 1 ? 0.8f : 0.4f;
-                xrApplyHapticFeedback(session, &info,
-                                      reinterpret_cast<const XrHapticBaseHeader*>(&vibration));
+        // the headset's controllers have none of (see Input::HeadsetBindings). In the full VR mode
+        // the scheme is fixed instead (see FullVr).
+        const bool mode_controls = full_mode && gamepad_layout;
+        Input::HeadsetBindings::Result bound;
+        FullVr::Output mode_out;
+        if (mode_controls) {
+            namespace Invite = ImGui::InviteXrInput;
+            const bool a = (right_a || test_press) && (withheld & Invite::A) == 0;
+            const bool b = right_b && (withheld & Invite::B) == 0;
+            const bool right_gun = pad_hand != 0;
+            FullVr::Controls in;
+            in.gun_lower = right_gun ? a : left_x;
+            in.gun_upper = right_gun ? b : left_y;
+            in.other_lower = right_gun ? left_x : a;
+            in.other_upper = right_gun ? left_y : b;
+            in.gun_grip = right_gun ? right_grip : left_grip;
+            in.other_grip = right_gun ? left_grip : right_grip;
+            in.gun_trigger = right_gun ? right_trigger : left_trigger;
+            in.other_trigger = right_gun ? left_trigger : right_trigger;
+            in.left_stick_click = left_stick_in && !view_reset;
+            in.right_stick_click = right_stick_in && !view_reset;
+            in.menu = menu && (withheld & Invite::Menu) == 0;
+            in.stick_x = finger.x;
+            in.stick_y = finger.y;
+            const int other = 1 - pad_hand;
+            FullVr::Hands hands;
+            std::optional<XrVector3f> head;
+            {
+                XrSpaceLocation seen{XR_TYPE_SPACE_LOCATION};
+                if (XR_SUCCEEDED(xrLocateSpace(view_space, local_space, time, &seen)) &&
+                    (seen.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
+                    head = seen.pose.position;
+                }
             }
+            if (const auto hand = LocateGrip(other, time); hand && head) {
+                // The body faces the room's forward, as the chest magazines do (played seated).
+                hands.other_slot = body_places.SlotAt({hand->x, hand->y, hand->z},
+                                                      {head->x, head->y, head->z},
+                                                      {0.0f, 0.0f, -1.0f}, right_gun);
+            }
+            hands.other_on_gun = (other == 0 && Libraries::Move::LeftHandOnFrontGrip()) ||
+                                 OtherHandByGun(time);
+            hands.other_busy = manual_reload &&
+                               (manual_reload->GetStage() != ManualReload::Stage::Loaded ||
+                                manual_reload->HoldingPulled());
+            const FullVr::Game game = Libraries::Move::ModeGame();
+            mode_out = full_vr.Update(seconds, in, game, hands);
+            if (mode_out.other_grip_owned) {
+                // The squeeze is the mode's: the reload and the free arm do not see it.
+                (other == 0 ? left_grip : right_grip) = 0.0f;
+            }
+            if (mode_out.place_entered) {
+                Pulse(other, 0.3f, 20'000'000);
+            }
+            Libraries::Move::SetEquipmentHeld(full_vr.OtherHold() ==
+                                              FullVr::Mapper::Hold::Equipment);
+            static constexpr std::array<std::pair<u32, Buttons>, 13> Map{{
+                {FullVr::Cross, Buttons::Cross},       {FullVr::Circle, Buttons::Circle},
+                {FullVr::Square, Buttons::Square},     {FullVr::Triangle, Buttons::Triangle},
+                {FullVr::L1, Buttons::L1},             {FullVr::R1, Buttons::R1},
+                {FullVr::L3, Buttons::L3},             {FullVr::R3, Buttons::R3},
+                {FullVr::Options, Buttons::Options},   {FullVr::Up, Buttons::Up},
+                {FullVr::Down, Buttons::Down},         {FullVr::Left, Buttons::Left},
+                {FullVr::Right, Buttons::Right},
+            }};
+            for (const auto& [from, to] : Map) {
+                add((mode_out.buttons & from) != 0, to);
+            }
+            static FullVr::Mapper::Hold hold_logged = FullVr::Mapper::Hold::None;
+            if (full_vr.OtherHold() != hold_logged) {
+                hold_logged = full_vr.OtherHold();
+                static constexpr std::array<const char*, 7> Holds{
+                    "nothing", "equipment", "cancelling", "detonator", "nothing (slot 0 is the "
+                    "underbarrel's)", "interact", "Afterlife"};
+                LOG_INFO(Core_Vr, "VR mode: the free hand holds {} (slot {}, place {})",
+                         Holds[static_cast<size_t>(hold_logged)], full_vr.HeldSlot(),
+                         hands.other_slot);
+            }
+            static bool hand_logged = false;
+            if (!right_gun && !hand_logged) {
+                hand_logged = true;
+                LOG_INFO(Core_Vr, "VR mode: the gun is in the left hand; the free arm, the front "
+                                  "grip, the throw from the hand and the chest magazines are made "
+                                  "for a right gun hand and stay so");
+            }
+        } else {
+            Input::HeadsetBindings::State inputs;
+            const auto set = [&](In in, float value) {
+                inputs.in[static_cast<size_t>(in)] = value;
+            };
+            const auto held = [](bool down) { return down ? 1.0f : 0.0f; };
+            namespace Invite = ImGui::InviteXrInput;
+            set(In::RightA, held((right_a || test_press) && (withheld & Invite::A) == 0));
+            set(In::RightB, held(right_b && (withheld & Invite::B) == 0));
+            set(In::LeftX, held(left_x && !blow));
+            set(In::LeftY, held(left_y && !blow));
+            set(In::LeftGrip, left_grip);
+            set(In::RightGrip, right_grip);
+            set(In::LeftTrigger, left_trigger);
+            set(In::RightTrigger, right_trigger);
+            set(In::LeftStick, held(left_stick_in && !view_reset));
+            set(In::RightStick, held(right_stick_in && !view_reset));
+            set(In::Menu, held(menu && (withheld & Invite::Menu) == 0));
+            inputs.stick_x = finger.x;
+            inputs.stick_y = finger.y;
+            bound = (gamepad_layout ? bindings : plain_bindings).Update(seconds, inputs);
+            const auto given = [&](Out out) { return bound.out[static_cast<size_t>(out)]; };
+            add(given(Out::Cross) > 0.5f, Buttons::Cross);
+            add(given(Out::Circle) > 0.5f, Buttons::Circle);
+            add(given(Out::Square) > 0.5f, Buttons::Square);
+            add(given(Out::Triangle) > 0.5f, Buttons::Triangle);
+            add(given(Out::L1) > 0.5f, Buttons::L1);
+            add(given(Out::R1) > 0.5f, Buttons::R1);
+            add(given(Out::L3) > 0.5f, Buttons::L3);
+            add(given(Out::R3) > 0.5f, gamepad_layout ? Buttons::R3 : Buttons::TouchPad);
+            add(given(Out::Options) > 0.5f, Buttons::Options);
+            using Dir = Input::HeadsetBindings::Dir;
+            add(bound.dpad == Dir::Up, Buttons::Up);
+            add(bound.dpad == Dir::Down, Buttons::Down);
+            add(bound.dpad == Dir::Left, Buttons::Left);
+            add(bound.dpad == Dir::Right, Buttons::Right);
+        }
+        const auto given = [&](Out out) { return bound.out[static_cast<size_t>(out)]; };
+        if (arm_hook) {
+            // The left grip button holds the free arm's hand on the front grip.
+            Libraries::Move::SetLeftGripHeld(left_grip >= 0.5f);
         }
         if (manual_reload) {
             // The reload button the player presses does nothing: the hands reload (see
@@ -1499,31 +1572,7 @@ struct OpenXrHost::Impl {
             manual_reload->SetOnFrontGrip(
                 other_hand == 0 && Libraries::Move::LeftHandOnFrontGrip(), seconds);
             {
-                // Right by the gun, in real metres: within 12 cm of a rod from the gun hand
-                // 45 cm along its aim (17 Dec: the game-units guess was far too big, and every
-                // squeeze at the hip counted as on the gun, so no grenades).
-                bool by_gun = false;
-                XrSpaceLocation gun{XR_TYPE_SPACE_LOCATION};
-                const auto other = at(LocateGrip(other_hand, time));
-                if (other && grip_spaces[pad_hand] != XR_NULL_HANDLE &&
-                    XR_SUCCEEDED(xrLocateSpace(grip_spaces[pad_hand], local_space, time, &gun)) &&
-                    (gun.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0 &&
-                    (gun.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
-                    const XrQuaternionf& o = gun.pose.orientation;
-                    const Vec3 barrel =
-                        Core::Vr::Rotate(Quat{o.x, o.y, o.z, o.w}, Vec3{0.0f, 0.0f, -0.45f});
-                    const float tx = other->x - gun.pose.position.x,
-                                ty = other->y - gun.pose.position.y,
-                                tz = other->z - gun.pose.position.z;
-                    const float bb = barrel.x * barrel.x + barrel.y * barrel.y +
-                                     barrel.z * barrel.z;
-                    const float t = std::clamp(
-                        (tx * barrel.x + ty * barrel.y + tz * barrel.z) / bb, 0.0f, 1.0f);
-                    const float dx = tx - t * barrel.x, dy = ty - t * barrel.y,
-                                dz = tz - t * barrel.z;
-                    by_gun = dx * dx + dy * dy + dz * dz < 0.12f * 0.12f;
-                }
-                manual_reload->SetNearGun(by_gun);
+                manual_reload->SetNearGun(OtherHandByGun(time));
             }
             {
                 // How the gun is turned: the magazine well is learnt on it (17 Dec).
@@ -1780,7 +1829,7 @@ struct OpenXrHost::Impl {
                 }
                 last_stage = stage;
             }
-            if (done.grip_taken) {
+            if (done.grip_taken && !mode_controls) {
                 buttons &= ~(other_hand == 0 ? Buttons::L1 : Buttons::R1);
             }
             {
@@ -1816,105 +1865,6 @@ struct OpenXrHost::Impl {
                          Stages[static_cast<size_t>(reload_logged)],
                          done.press ? " (reload pressed)" : "");
             }
-        }
-        if (hand_grenades) {
-            const int other_hand = 1 - pad_hand;
-            // Grenades (17 Dec, G): only a squeeze that starts over the shoulder (at head
-            // height or above, off the gun) takes one. The game's grenade button is then
-            // held for as long as the grip is (the game shows its arc), and letting go
-            // throws it, wherever the hand has moved to. A squeeze anywhere else never
-            // throws a grenade.
-            static bool grip_was = false;
-            static bool grenade = false;
-            // 18 Dec (G: "forget the shoulder"): D-pad up (the right grip with the stick
-            // pushed up) takes the first equipment slot (frag, held on L1), D-pad right the
-            // second (flash or smoke, held on L2). Those two D-pad presses go to the game no
-            // more. The arc then stays on the left hand until the gun hand's trigger throws.
-            static bool tactical = false;
-            static bool up_was = false;
-            static bool right_was = false;
-            const bool up_now =
-                (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Up)) != 0;
-            const bool right_now =
-                (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Right)) != 0;
-            buttons &= ~Buttons::Up;
-            buttons &= ~Buttons::Right;
-            // 18 Dec (G: a grenade called off stayed in the hand and the rifle would not come
-            // back): pressing the D-pad up or right again while one is taken puts it away.
-            if (grenade && ((up_now && !up_was) || (right_now && !right_was))) {
-                LOG_INFO(Core_Vr, "Grenade: put away with the D-pad");
-                grenade = false;
-                up_was = up_now;
-                right_was = right_now;
-            } else if (!grenade && ((up_now && !up_was) || (right_now && !right_was))) {
-                tactical = right_now && !right_was;
-                Libraries::Move::SetGrenadeTactical(tactical);
-                grenade = true;
-                LOG_INFO(Core_Vr, "Grenade: {} taken with the D-pad",
-                         tactical ? "second slot (flash, smoke)" : "first slot (frag)");
-            }
-            up_was = up_now;
-            right_was = right_now;
-            // 18 Dec (G cancelled with Y, the game's triangle): the game puts the grenade
-            // away, so the mod lets go of it too (the press still reaches the game).
-            static bool triangle_was = false;
-            const bool triangle_now =
-                (static_cast<u32>(buttons) & static_cast<u32>(Buttons::Triangle)) != 0;
-            // 19 Dec (G: Y no longer calls the throw off): the grenade button was let go in
-            // the same frame as the triangle press, which the game took as a throw. It is now
-            // held on for 0.4 s after Y, so the game sees its cancel first.
-            static auto cancel_hold_until = std::chrono::steady_clock::time_point{};
-            if (grenade && triangle_now && !triangle_was) {
-                LOG_INFO(Core_Vr, "Grenade: put away with triangle (Y)");
-                grenade = false;
-                cancel_hold_until =
-                    std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
-            }
-            triangle_was = triangle_now;
-            const bool cancel_holding = std::chrono::steady_clock::now() < cancel_hold_until;
-            const auto grenade_button =
-                other_hand == 0 ? (tactical ? Buttons::L2 : Buttons::L1)
-                                : (tactical ? Buttons::R2 : Buttons::R1);
-            bool squeezed = grenade;
-            // 18 Dec (G): once taken the arc stays (letting go of the grip no longer throws);
-            // the grenade is thrown with the gun hand's trigger, which then never fires the
-            // gun until it is let go.
-            const float main_trigger = other_hand == 0 ? right_trigger : left_trigger;
-            static bool trigger_was = false;
-            const bool trigger_now = main_trigger >= 0.5f;
-            if (grenade && trigger_now && !trigger_was) {
-                LOG_INFO(Core_Vr, "Grenade: trigger pressed, thrown");
-                grenade = false;
-                g_eat_trigger = true;
-            }
-            trigger_was = trigger_now;
-            if (grenade && Libraries::Move::TakeGrenadeCancel()) {
-                LOG_INFO(Core_Vr, "Grenade: called off (weapon changed)");
-                grenade = false;
-            }
-            // 19 Dec (G: "as I threw the grenade, I shot the pistol as well"): the gun's
-            // trigger stays eaten for 0.6 s after a throw as well as until it is let go, so
-            // the press that throws never reaches the gun shown again.
-            static auto eat_until = std::chrono::steady_clock::time_point{};
-            if (grenade) {
-                g_eat_trigger = true;
-                eat_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
-            } else if (main_trigger < 0.1f &&
-                       std::chrono::steady_clock::now() >= eat_until) {
-                g_eat_trigger = false;
-            }
-            grip_was = squeezed;
-            squeezed = grenade;
-            Libraries::Move::SetGrenadeHeld(grenade && squeezed);
-            if ((grenade && squeezed) || cancel_holding) {
-                buttons |= grenade_button;
-            } else {
-                buttons &= ~grenade_button;
-            }
-            // A trigger button is held through its axis (see the axes below).
-            g_force_trigger = ((grenade && squeezed) || cancel_holding) && tactical
-                                  ? (other_hand == 0 ? 1 : 2)
-                                  : 0;
         }
         if (arm_hook && grip_spaces[0] != XR_NULL_HANDLE) {
             // The left controller for the arm hook, and with the free arm as the title's Move
@@ -1968,7 +1918,9 @@ struct OpenXrHost::Impl {
                 Runtime::Instance().UpdateMainHand(main);
             }
         }
-        if (bound.stick_taken) {
+        if (mode_controls) {
+            finger = {mode_out.stick_x, mode_out.stick_y};
+        } else if (bound.stick_taken) {
             finger = {0.0f, 0.0f};
         }
 
@@ -2030,12 +1982,10 @@ struct OpenXrHost::Impl {
             axis(-walk.y),
             gamepad_layout ? axis(finger.x) : 128,
             gamepad_layout ? axis(-finger.y) : 128,
-            g_force_trigger == 1                ? u8{255}
-            : g_eat_trigger && pad_hand == 0    ? u8{0}
-                                                : trigger(given(Out::L2)),
-            g_force_trigger == 2                ? u8{255}
-            : g_eat_trigger && pad_hand != 0    ? u8{0}
-                                                : trigger(given(Out::R2)),
+            // (In the full VR mode L2 is only ever the second equipment slot's button.)
+            mode_controls ? ((mode_out.buttons & FullVr::L2) != 0 ? 255 : 0)
+                          : trigger(given(Out::L2)),
+            mode_controls ? trigger(mode_out.r2) : trigger(given(Out::R2)),
         };
         // (The trigger buttons follow from the axes where they are applied.)
         if (axes[4] > 0) {
@@ -2851,6 +2801,29 @@ struct OpenXrHost::Impl {
     }
 
     /// Where a hand holds something, by where the runtime has the controller of that hand.
+    /// The hand not holding the gun is right by it, in real metres: within 12 cm of a rod from
+    /// the gun hand 45 cm along its aim (17 Dec: the game-units guess was far too big, and every
+    /// squeeze at the hip counted as on the gun).
+    bool OtherHandByGun(XrTime time) {
+        XrSpaceLocation gun{XR_TYPE_SPACE_LOCATION};
+        const auto other = LocateGrip(1 - pad_hand, time);
+        if (!other || grip_spaces[pad_hand] == XR_NULL_HANDLE ||
+            XR_FAILED(xrLocateSpace(grip_spaces[pad_hand], local_space, time, &gun)) ||
+            (gun.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) == 0 ||
+            (gun.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) == 0) {
+            return false;
+        }
+        const XrQuaternionf& o = gun.pose.orientation;
+        const Vec3 barrel = Core::Vr::Rotate(Quat{o.x, o.y, o.z, o.w}, Vec3{0.0f, 0.0f, -0.45f});
+        const float tx = other->x - gun.pose.position.x, ty = other->y - gun.pose.position.y,
+                    tz = other->z - gun.pose.position.z;
+        const float bb = barrel.x * barrel.x + barrel.y * barrel.y + barrel.z * barrel.z;
+        const float t =
+            std::clamp((tx * barrel.x + ty * barrel.y + tz * barrel.z) / bb, 0.0f, 1.0f);
+        const float dx = tx - t * barrel.x, dy = ty - t * barrel.y, dz = tz - t * barrel.z;
+        return dx * dx + dy * dy + dz * dz < 0.12f * 0.12f;
+    }
+
     std::optional<XrVector3f> LocateGrip(int hand, XrTime time) {
         if (grip_spaces[hand] == XR_NULL_HANDLE) {
             return std::nullopt;
@@ -3714,36 +3687,14 @@ bool OpenXrHost::Connect() {
                                    about(0.0f, 0.0f, 1.0f, -roll * ToRadians)));
         }
     }
-    if (EnvFlag("SHADPS4_VR_MANUAL_RELOAD", false)) {
-        using Buttons = Libraries::Pad::OrbisPadButtonDataOffset;
-        const char* name = std::getenv("SHADPS4_VR_RELOAD_BUTTON");
-        const std::string_view wanted = name != nullptr ? name : "square";
-        static constexpr std::array<std::pair<std::string_view, Buttons>, 8> Known{{
-            {"square", Buttons::Square},
-            {"cross", Buttons::Cross},
-            {"circle", Buttons::Circle},
-            {"triangle", Buttons::Triangle},
-            {"l1", Buttons::L1},
-            {"r1", Buttons::R1},
-            {"l3", Buttons::L3},
-            {"r3", Buttons::R3},
-        }};
-        bool found = false;
-        for (const auto& [known, button] : Known) {
-            if (known == wanted) {
-                impl->reload_button = button;
-                found = true;
-            }
-        }
+    if (impl->full_mode) {
         ManualReload::Settings reload;
         reload.near_weapon = EnvFloat("SHADPS4_VR_RELOAD_NEAR", reload.near_weapon);
         reload.insert = EnvFloat("SHADPS4_VR_RELOAD_INSERT", reload.insert);
         impl->manual_reload.emplace(reload);
-        LOG_INFO(Core_Vr,
-                 "Manual reload on: the {} button waits for the other hand to pull the magazine "
-                 "out by the weapon, take one from the chest and push it in{}",
-                 found ? wanted : std::string_view{"square"},
-                 found ? "" : " (SHADPS4_VR_RELOAD_BUTTON not known, square used)");
+        LOG_INFO(Core_Vr, "Full VR mode on: fixed controls in place of the button map; square (B) "
+                          "waits for the other hand to pull the magazine out by the weapon, take "
+                          "one from the chest and push it in");
     }
     impl->predict_ms = EnvFloat("SHADPS4_XR_PREDICT_MS", 20.0f);
     impl->lose_after = EnvFloat("SHADPS4_XR_LOSE_AFTER", 0.0f);

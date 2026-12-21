@@ -138,9 +138,8 @@
       "title": "Mods",
       "subtitle": "Optional changes to the game. All off by default.",
       "comfort": "Comfort",
-      "weapons": "Weapons",
       "interface": "Interface",
-      "hands": "Hands"
+      "vrControls": "VR controls"
     },
     "gamepad": {
       "title": "Controllers",
@@ -153,7 +152,25 @@
       "bindingsReset": "Restore defaults",
       "duplicate": "Two game buttons use the same controller button: pressing it presses both.",
       "unbound": "A game button set to None cannot be pressed in the game.",
-      "viewReset": "Both sticks pressed in together recentre the view."
+      "viewReset": "Both sticks pressed in together recentre the view.",
+      "fixed": "Full VR controls",
+      "fixedNote": "Full VR controls are on (Mods screen), so the button map does not apply. Gun in the right hand. Equipment: squeeze the left grip at the left of your chest for the first slot, at the right for the second; let go to throw or place, let go back in the same place to cancel. A placed C4 is set off with the left trigger while you hold it there. After death or in Eagle Eye the right stick switches cameras, down leaves, and A shows the next objective.",
+      "fixedRows": [
+        ["Right trigger", "R2", "Fire. Only while the gun is held (phase 2)."],
+        ["Right grip", "Nothing", "Holds the gun; released, the gun goes to the chest (phase 2)."],
+        ["Left grip", "Nothing by itself", "Grabs: front grip, magazines, charging handle, equipment, detonator, things to interact with."],
+        ["Left trigger", "L1", "With the left hand on the front grip of a rifle with an underbarrel weapon, fires it. Also the detonator's trigger. Otherwise nothing."],
+        ["B", "Square", "Magazine release."],
+        ["A", "Cross", "Interact, always available."],
+        ["Y", "Triangle", "Next weapon."],
+        ["X", "R1", "Wrist tablet pages."],
+        ["Left stick and click", "Move, L3", "Click to sprint."],
+        ["Right stick left or right", "Turn", "Unchanged."],
+        ["Right stick click", "R3", "Melee."],
+        ["Right stick down", "Circle", "Crouch: one press for each push."],
+        ["Right stick up", "D-pad", "Weapon attachment on and off."],
+        ["Menu", "Options", "Unchanged."]
+      ]
     },
     "advanced": {
       "title": "Advanced",
@@ -347,16 +364,12 @@
     "antialiasing": { "label": "Antialiasing", "note": "TAA smooths the most but softens the image: raise Sharpness to compensate. MSAA stays sharp, with a subtle effect." },
     "fpsCounter": { "label": "FPS counter", "note": "Frames per second, shown in the game window." },
     "modFreeTurn": { "label": "Disable the FACE CAMERA warning", "note": "Removes the FACE CAMERA text and arrows that cover the view when you turn your back. Applies the next time the game starts." },
-    "modControllerIcons": { "label": "Controller button icons", "note": "The game shows your controller buttons, as set in the button map, in place of the PlayStation ones. The tutorial keeps its PlayStation pictures. Applies the next time the game starts." },
-    "modGripDoubleLock": { "label": "Grip lock: double-press", "note": "On: double-press the left grip button at the front of the gun and your hand stays on it after you let go; one press takes it off. Off: your hand holds the gun only while you hold the button. Applies the next time the game starts." },
-    "modManualReload": { "label": "Manual reload", "note": "On: reload by hand. Pull the magazine with your free hand, take a fresh one from your chest and push it in; B drops the magazine. Off: the game reloads itself, as it always has. Applies the next time the game starts." },
+    "modControllerIcons": { "label": "Controller button icons", "note": "The game shows your controller buttons, as set in the button map (or as the fixed layout of Full VR controls has them), in place of the PlayStation ones. The tutorial keeps its PlayStation pictures. Applies the next time the game starts." },
+    "modManualReload": { "label": "Full VR controls", "note": "On: your hands do the work. Your left arm follows your controller, you reload by hand (pull the magazine, take one from your chest, push it in; B drops it), you take equipment from the sides of your chest with the left grip and let go to throw or place it, the view rises a little when you look down so your body does not cover it, and the buttons follow a fixed layout shown on the Controllers screen. Off: the game plays as it always has, with your button map. Applies the next time the game starts." },
     "checkUpdates": { "label": "Check for updates", "note": "On: the launcher looks for a new version when it starts. Off: it never looks." },
     "frameStats": { "label": "Frame diagnostics", "note": "Logs frame timing for troubleshooting." },
     "usePrivateServer": { "label": "Use a private server", "note": "Off: you play on the community server." },
     "privateServer": { "label": "Server address", "note": "Paste the address exactly as the owner gave it to you." },
-    "modFreeArm": { "label": "Free left arm", "note": "Your left arm follows your left controller instead of staying on the gun. Applies the next time the game starts." },
-    "modHandGrenades": { "label": "Grenades from the hand", "note": "Take a grenade with the D-pad, hold it in your left hand and throw it with a real throw. Needs Free left arm. Applies the next time the game starts." },
-    "modHeadLift": { "label": "Head lift when looking down", "note": "Raises the view a little when you look down, so your own body does not cover it. Applies the next time the game starts." },
     "dust": { "label": "Dust in the air", "note": "Adds floating dust to the maps. Applies the next time the game starts." },
     "cleanPicture": { "label": "Clean picture", "note": "Turns off film grain, colour fringing, depth of field and motion blur. Applies the next time the game starts." }
   },

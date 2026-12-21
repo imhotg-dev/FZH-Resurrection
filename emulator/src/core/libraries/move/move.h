@@ -6,6 +6,7 @@
 #include <cstdio>
 #include "common/types.h"
 #include "core/libraries/system/userservice.h"
+#include "core/vr/full_vr_controls.h"
 
 namespace Core::Loader {
 class SymbolsResolver;
@@ -51,14 +52,20 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym);
 /// written, the built-in values apply) or when the file cannot be opened.
 std::FILE* OpenTuningFile(const char* name, const char* mode = "r");
 
-/// The character's arm update is hooked (SHADPS4_VR_FREE_ARM, SHADPS4_VR_MANUAL_RELOAD or
-/// SHADPS4_VR_DUST is "1"): it needs both controllers' places every frame.
+/// The full VR mode is on (SHADPS4_VR_FULL_MODE=1): free left arm, manual reload, equipment from
+/// the body and the fixed controls (Core::Vr::FullVr). Off, nothing of it is installed.
+bool FullModeWanted();
+/// The character's arm update is hooked (SHADPS4_VR_FULL_MODE or SHADPS4_VR_DUST is "1"): it
+/// needs both controllers' places every frame.
 bool ArmHookWanted();
-/// Grenades are taken with the directional buttons and thrown from the left hand
-/// (SHADPS4_VR_HAND_GRENADES=1 with SHADPS4_VR_FREE_ARM=1).
-bool HandGrenadesWanted();
 
-/// For SHADPS4_VR_FREE_ARM: what the pretend Move controller reports, from the headset's
+/// The full VR mode's view of the game this frame, read on the game's own thread; nothing (not in
+/// a match) when it has not been read lately.
+Core::Vr::FullVr::Game ModeGame();
+/// The free hand holds a grenade or a placeable out (its slot's button held).
+void SetEquipmentHeld(bool held);
+
+/// For the full VR mode: what the pretend Move controller reports, from the headset's
 /// left controller. `accel` in g and `gyro` in radians a second, in the controller's own axes.
 void SetHostState(const float accel[3], const float gyro[3], u16 buttons, u16 trigger);
 
@@ -68,13 +75,6 @@ void RequestEjectMagazine();
 
 /// The free arm has the left hand on the weapon's front grip.
 bool LeftHandOnFrontGrip();
-/// A grenade is in hand (taken over the shoulder, not yet thrown): the gun is hidden meanwhile.
-void SetGrenadeHeld(bool held);
-bool TakeGrenadeCancel();
-/// The second equipment slot (flash, smoke) is the one taken over the shoulder.
-void SetGrenadeTactical(bool tactical);
-/// The left hand is locked onto the front grip (squeezed on).
-bool FrontGripLocked();
 /// The left hand is nearer the gun's magazine than its front grip.
 bool HandNearerMagazine();
 
@@ -122,10 +122,4 @@ float MagazineToWellCm();
 
 /// The left controller's grip button is held (a firm hold on the front grip).
 void SetLeftGripHeld(bool held);
-
-/// 1: the hand just locked onto the front grip, 2: just let go of it, 0: neither (once each).
-int TakeGripBuzz();
-
-/// The left hand is on or right by the gun (a squeeze there is never a grenade).
-bool LeftHandNearGun();
 } // namespace Libraries::Move
