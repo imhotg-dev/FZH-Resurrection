@@ -2450,6 +2450,9 @@ static void WeaponMarkers(u64 world) {
         done_world = world;
         done_gen = g_world_gen;
         guns.clear(); // the old map's blocks went with it, never touched again
+        // ... and the cube and its material may have gone with it too: loaded again. (Live, 21
+        // Dec: three crashes at the first mark of a second round, in the freed material.)
+        cls = cube = mat = 0;
     }
     const auto show = [](const Kept& mark, bool visible) {
         if (!StillThere(mark)) {
@@ -3391,7 +3394,9 @@ static Kept Make(u64 world, u64 pawn, bool skeletal, u64 mesh, const char* what)
         }
     } else {
         static u64 cube = 0, white = 0;
-        if (cube == 0) {
+        static u32 loaded_gen = 0;
+        if (cube == 0 || loaded_gen != g_world_gen) {
+            loaded_gen = g_world_gen; // a new map may have freed them
             cube = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, u"/Engine/BasicShapes/Cube.Cube",
                                                             nullptr, 0, 0, true);
             white = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(
