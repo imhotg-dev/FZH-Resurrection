@@ -239,13 +239,13 @@ mod tests {
     #[test]
     fn every_icon_of_the_file_reads_and_every_target_has_its_icons() {
         let all = icons();
-        assert_eq!(all.len(), 67);
+        assert_eq!(all.len(), 77);
         for (name, icon) in &all {
             let mut rows = Vec::new();
             ZlibDecoder::new(icon.packed).read_to_end(&mut rows).unwrap();
             assert_eq!(rows.len(), icon.width * icon.width * 4, "{name}");
         }
-        let inputs = ["a", "b", "x", "y", "lgrip", "rgrip", "ltrigger", "rtrigger", "lstick", "rstick", "menu"];
+        let inputs = ["a", "b", "x", "y", "lgrip", "rgrip", "ltrigger", "rtrigger", "lstick", "rstick", "menu", "rstickdown", "rstickup"];
         for (_, _, style, shows) in TARGETS {
             let names: &[&str] = match shows {
                 Shows::Button(_) | Shows::Menu(_) | Shows::Interact => &inputs,
@@ -333,7 +333,7 @@ mod tests {
         let mode = crate::settings::Settings { mod_manual_reload: true, ..Default::default() }.icons_spec();
         let m = of(&mode);
         // In a match: crouch on the stick, interacting with the free hand's grip, equipment on it.
-        assert_eq!((m["T_Dualshock_Circle_01_Icon"].as_str(), m["T_InteractPS4X_01_01_Icon"].as_str()), ("hud/rstick", "interact/lgrip"));
+        assert_eq!((m["T_Dualshock_Circle_01_Icon"].as_str(), m["T_InteractPS4X_01_01_Icon"].as_str()), ("hud/rstickdown", "interact/lgrip"));
         assert_eq!((m["T_L1_01_ui"].as_str(), m["T_L2_01_ui"].as_str()), ("label/lgrip", "label/lgrip"));
         assert_eq!((m["T_Dualshock_Cross_01_Icon"].as_str(), m["T_Dualshock_Triangle_01_Icon"].as_str()), ("hud/a", "hud/y"));
         assert_eq!(m["FW_Spectator-Cam_Parts-Button_D-Pad"], "dpad/rstick");

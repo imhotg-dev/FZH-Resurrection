@@ -37,7 +37,11 @@ INPUTS = {
     "lstick": ("L", "STICK"),
     "rstick": ("R", "STICK"),
     "menu": ("", "MENU"),
+    "rstickdown": ("R", "STICK"),
+    "rstickup": ("R", "STICK"),
 }
+# A stick pushed one way: its letter and the way (down the picture is +1).
+PUSHED = {"rstickdown": ("R", 1), "rstickup": ("R", -1)}
 SHIFTS = ("rgrip", "lgrip", "menu", "rstick")
 
 WHITE = (248, 248, 248, 255)
@@ -75,7 +79,9 @@ def bars(draw, x, y, width, fill):
 def sign(draw, name, x, y, size, fill, word_fill):
     """The sign of an input in a square of `size` centred on x, y."""
     big, word = INPUTS[name]
-    if not word:
+    if name in PUSHED:
+        pushed(draw, name, x, y, size, fill, word_fill)
+    elif not word:
         text(draw, x, y - size * 0.02, big, size * 0.62, fill)
     elif not big:
         bars(draw, x, y - size * 0.10, size * 0.46, fill)
@@ -83,6 +89,18 @@ def sign(draw, name, x, y, size, fill, word_fill):
     else:
         text(draw, x, y - size * 0.12, big, size * 0.46, fill)
         text(draw, x, y + size * 0.25, word, size * 0.19, word_fill)
+
+
+def pushed(draw, name, x, y, size, fill, word_fill):
+    """A stick seen from above, its cap pushed off centre with its letter cut out, and an arrow."""
+    letter, way = PUSHED[name]
+    ring = size * 0.43
+    draw.ellipse(scaled(x - ring, y - ring, x + ring, y + ring), outline=word_fill, width=round(size * 0.05 * SCALE))
+    cap = ring * 0.52
+    at = y + way * ring * 0.42
+    draw.ellipse(scaled(x - cap, at - cap, x + cap, at + cap), fill=fill)
+    text(draw, x, at - cap * 0.04, letter, cap * 1.25, CLEAR)
+    arrow(draw, x, y + way * size * 0.55, 0, way, size * 0.10, fill)
 
 
 def disc(size, name, radius, ring, face, fill, word_fill, ring_width=0.11, sign_size=1.45):
