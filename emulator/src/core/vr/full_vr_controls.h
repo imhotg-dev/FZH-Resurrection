@@ -168,6 +168,9 @@ struct Hands {
     /// The manual reload has the free hand (a magazine out of the gun or in the hand, or the hand
     /// at the charging handle while a rack is wanted).
     bool other_busy{};
+    /// The free hand holds a magazine or the gun's charging handle: it takes nothing from a place
+    /// on the body. (Busy without that, the magazine out of the gun, equipment can still be taken.)
+    bool other_committed{};
     /// The gun hand may interact (no gun in it, and away from where the guns hang).
     bool gun_free{true};
     /// The gun is in the gun hand: the trigger fires only then (see GunHold).
@@ -237,7 +240,7 @@ inline const char* WhyText(Why why) {
     case Why::Interact:
         return "something to interact with";
     case Why::NothingToInteract:
-        return "nothing there (no place, nothing to interact with)";
+        return "nothing else there, nothing in focus: interact all the same";
     case Why::OnTheGun:
         return "by the gun, not at its front grip";
     case Why::Magazine:
@@ -817,14 +820,14 @@ private:
                 hand.why = Why::Afterlife;
             } else if (!game.in_match) {
                 hand.why = Why::NotInMatch;
-            } else if (hands.other_busy) {
-                hand.why = Why::Reload;
-            } else if (hands.other_slot >= 0) {
+            } else if (hands.other_slot >= 0 && !hands.other_committed) {
                 if (HoldsItem(gun.hold)) {
                     hand.why = Why::OtherHandHasEquipment;
                 } else {
                     TakeFromPlace(hand, hands.other_slot, game);
                 }
+            } else if (hands.other_busy) {
+                hand.why = Why::Reload;
             } else if (hands.gun_held && hands.other_front_distance <= FrontTake &&
                        hands.other_front_distance <= hands.other_magazine_distance) {
                 hand.hold = Hold::FrontGrip;
@@ -833,11 +836,12 @@ private:
                 hand.why = hands.other_magazine_distance < hands.other_front_distance
                                ? Why::Magazine
                                : Why::OnTheGun;
-            } else if (game.interact_focus) {
-                hand.hold = Hold::Interact;
-                hand.why = Why::Interact;
             } else {
-                hand.why = Why::NothingToInteract;
+                // With nothing else there the grip interacts, whether or not the game has
+                // something in focus this frame (live, 21 Dec: the focus came and went within a
+                // second by doors and door blockers, and 61 of 68 squeezes found none).
+                hand.hold = Hold::Interact;
+                hand.why = game.interact_focus ? Why::Interact : Why::NothingToInteract;
             }
         }
         Tend(hand, now, let_go, trigger_pressed, hands.other_slot, game);
@@ -898,11 +902,12 @@ private:
                 }
             } else if (!hands.gun_free) {
                 hand.why = Why::Weapon;
-            } else if (game.interact_focus) {
-                hand.hold = Hold::Interact;
-                hand.why = Why::Interact;
             } else {
-                hand.why = Why::NothingToInteract;
+                // With nothing else there the grip interacts, whether or not the game has
+                // something in focus this frame (live, 21 Dec: the focus came and went within a
+                // second by doors and door blockers, and 61 of 68 squeezes found none).
+                hand.hold = Hold::Interact;
+                hand.why = game.interact_focus ? Why::Interact : Why::NothingToInteract;
             }
         }
         Tend(hand, now, let_go, trigger_pressed, place, game);

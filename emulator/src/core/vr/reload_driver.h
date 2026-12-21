@@ -58,6 +58,9 @@ public:
     /// Before the controls take the free hand's squeeze: whether it is the reload's this frame (a
     /// magazine out of the gun or in the hand, or the hand at the handle while a rack is wanted).
     bool FreeHandBusy(const Frame& frame) const;
+    /// The free hand has a magazine in it, or is at the handle while a rack is wanted: it takes
+    /// nothing else. (With the magazine only out of the gun, equipment can still be taken.)
+    bool FreeHandCommitted(const Frame& frame) const;
 
     Output Update(const Frame& frame);
 

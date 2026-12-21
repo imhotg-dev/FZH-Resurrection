@@ -87,6 +87,11 @@ void SetHostState(const float accel[3], const float gyro[3], u16 buttons, u16 tr
 /// magazine from the player's weapon (done on the game's thread at its next arm update).
 void RequestEjectMagazine();
 
+/// From the free hand's controller to where the game draws that hand, in the headset's space
+/// (metres): the game places it from its own gun hand, which sits off the gun controller. False
+/// when not known lately.
+bool SeenFreeHandShift(float out[3]);
+
 /// The free arm has the free hand on the weapon's front grip.
 bool FreeHandOnFrontGrip();
 /// The free hand is nearer the gun's magazine than its front grip.

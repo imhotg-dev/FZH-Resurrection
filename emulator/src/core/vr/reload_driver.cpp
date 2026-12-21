@@ -66,6 +66,23 @@ bool ReloadDriver::FreeHandBusy(const Frame& frame) const {
     return hand && rack.InReach(*hand);
 }
 
+bool ReloadDriver::FreeHandCommitted(const Frame& frame) const {
+    if (reload.GetStage() == ManualReload::Stage::Carrying || reload.HoldingPulled()) {
+        return true;
+    }
+    if (!frame.gun_held) {
+        return false;
+    }
+    if (rack.Holding()) {
+        return true;
+    }
+    if (!Libraries::Move::NeedsRack() || !frame.other_hand) {
+        return false;
+    }
+    const auto hand = InGunFrame(frame, *frame.other_hand);
+    return hand && rack.InReach(*hand);
+}
+
 void ReloadDriver::PlaceHandle(const Frame& frame) {
     Learnt& l = learnt[std::min(Libraries::Move::HeldGunIndex(), 15u)];
     const bool still = frame.gun_hand && gun_was &&

@@ -3656,13 +3656,30 @@ static void SlungGunCopy(u64 world, u64 pawn, u64 body) {
         const float to_holster =
             at ? Core::Vr::FullVr::Distance(*at, b.At(Core::Vr::FullVr::BodyPlaces::Holster))
                : 99.0f;
-        // ... and has stopped there (within 15 cm of where it hangs, still since the last frame).
+        // ... and has stopped there: about where it hangs, and still on the body since the last
+        // frame. (Live, 21 Dec: the headset's space and the game's were 10 to 17 cm apart, 3 on the
+        // bench, so a 15 cm limit was never met and the arm stayed on the gun; and the head is
+        // never still, so the gun is watched from the chest, where the miss is the same each frame.)
         static std::optional<Core::Vr::Vec3> last;
-        const bool still = at && last && Core::Vr::FullVr::Distance(*at, *last) < 0.005f;
-        last = at;
-        if (std::min(to_rifle, to_holster) > 0.15f || !still) {
+        std::optional<Core::Vr::Vec3> on_body;
+        if (const auto frame = BodyInTheWorld(); frame && at) {
+            on_body = Core::Vr::Rotate(Core::Vr::Conjugate(frame->level),
+                                       Core::Vr::FullVr::Minus(ReadWorld(root).pos, frame->neck));
+        }
+        const bool still =
+            on_body && last && Core::Vr::FullVr::Distance(*on_body, *last) < 1.0f; // cm
+        last = on_body;
+        static u32 waited = 0;
+        if (std::min(to_rifle, to_holster) > 0.40f || !still) {
+            if ((waited++ % 180) == 90) {
+                LOG_INFO(Lib_Move,
+                         "Slung gun: waiting for the gun to hang ({:.2f} m from the chest's place, "
+                         "{:.2f} m from the holster, {})",
+                         to_rifle, to_holster, still ? "still" : "moving");
+            }
             return;
         }
+        waited = 0;
     }
     const u64 mag_now = *reinterpret_cast<const u64*>(gun + 0x478);
     bool stale = gun != gun_kept.at || !StillThere(gun_kept) || mag_now != magazine;
@@ -4653,6 +4670,19 @@ static void ToRotator(const Core::Vr::Quat& q, float out[3]) {
 // LeftGrabSocket; bench 21 Dec) and goes with it: SlungGunCopy hides it, for this player only, and
 // shows a copy where it hangs. `gun` is what the arm hook was told the gun hand is (where its grip
 // is on the hanging gun), `place` maps the headset's space to the struct's.
+static std::array<std::atomic<float>, 3> g_seen_shift{};
+static std::atomic<s64> g_seen_shift_ms{-10'000};
+bool SeenFreeHandShift(float out[3]) {
+    if (RackNowMs() - g_seen_shift_ms.load() > 500) {
+        return false;
+    }
+    for (int i = 0; i < 3; ++i) {
+        out[i] = g_seen_shift[i].load();
+    }
+    const float length = std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+    return std::isfinite(length) && length < 0.35f;
+}
+
 template <typename Place>
 static void FreeGunArm(float* f, const Core::Vr::DeviceState& real,
                        const Core::Vr::DeviceState& gun, const Place& place, float turn) {
@@ -4788,6 +4818,16 @@ static void PlaceFreeArm(u8* data, u64 anim) {
             g_map.gun = {gun.pose.position.x, gun.pose.position.y, gun.pose.position.z};
             g_map.gun_rot = gun.pose.orientation;
             g_map.gun_ue = gun_ue;
+            // The game draws the free hand from its own gun hand, which is not where the gun
+            // controller is (live, 21 Dec: 10 to 17 cm above it), so the hand the player sees is
+            // that far from the free controller.
+            const Core::Vr::Vec3 seen = StructToTracker({gun_ue.x - right_guess.x,
+                                                         gun_ue.y - right_guess.y,
+                                                         gun_ue.z - right_guess.z});
+            g_seen_shift[0].store(seen.x);
+            g_seen_shift[1].store(seen.y);
+            g_seen_shift[2].store(seen.z);
+            g_seen_shift_ms.store(RackNowMs());
         }
     }
     // The hand that throws: the free one, or the gun hand when it holds the equipment (the gun

@@ -288,6 +288,23 @@ void InteractByGrip() {
     in.other_grip = 1.0f;
     const Output out = m.Update(1.2, in, game, hands);
     CHECK(!Has(out, Cross) && !out.other_grip_owned);
+    // Mid-reload with nothing in the hand, a place on the body still gives its equipment; with a
+    // magazine in the hand it does not.
+    in.other_grip = 0.0f;
+    m.Update(1.3, in, game, hands);
+    hands.other_slot = 1;
+    in.other_grip = 1.0f;
+    CHECK(Has(m.Update(1.4, in, game, hands), L2));
+    in.other_grip = 0.0f;
+    m.Update(1.5, in, game, hands);
+    m.Update(3.0, in, game, hands);
+    hands.other_committed = true;
+    in.other_grip = 1.0f;
+    CHECK(!Has(m.Update(3.1, in, game, hands), L2));
+    hands.other_committed = false;
+    hands.other_slot = -1;
+    in.other_grip = 0.0f;
+    m.Update(3.2, in, game, hands);
     // The gun hand's grip too, with the gun hanging.
     Mapper g;
     Controls gun;
@@ -737,7 +754,8 @@ void WhyANothingSqueeze() {
     Mapper m;
     Controls in;
     in.other_grip = 1.0f;
-    m.Update(0.0, in, Alive(), {});
+    // Nothing in focus: the grip interacts all the same.
+    CHECK(Has(m.Update(0.0, in, Alive(), {}), Cross));
     CHECK(m.OtherWhy() == Why::NothingToInteract);
     Hands busy;
     busy.other_busy = true;

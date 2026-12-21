@@ -1475,8 +1475,14 @@ struct OpenXrHost::Impl {
             };
             const std::optional<Vec3> other_at = at(LocateGrip(other, time));
             const std::optional<Vec3> gun_at = at(LocateGrip(pad_hand, time));
-            other_place = other_at && body
-                              ? FullVr::BodyPlaces::SlotAt(*other_at, *body, other_place)
+            // A place on the body is taken where the player sees the free hand, which the game
+            // draws a little off the controller (Libraries::Move::SeenFreeHandShift).
+            std::optional<Vec3> other_seen = other_at;
+            if (float shift[3]; other_at && Libraries::Move::SeenFreeHandShift(shift)) {
+                other_seen = FullVr::Plus(*other_at, Vec3{shift[0], shift[1], shift[2]});
+            }
+            other_place = other_seen && body
+                              ? FullVr::BodyPlaces::SlotAt(*other_seen, *body, other_place)
                               : -1;
             hands.other_slot = other_place;
             // The gun hand takes equipment too while the gun hangs (the places never reach a
@@ -1503,9 +1509,11 @@ struct OpenXrHost::Impl {
             hands.gun_free = gun.gun_free;
             hands.other_on_gun =
                 gun.held && (Libraries::Move::FreeHandOnFrontGrip() || OtherHandByGun(time));
-            hands.other_busy =
-                manual_reload &&
-                manual_reload->FreeHandBusy(ReloadFrame(time, seconds, game, 0.0f, false));
+            if (manual_reload) {
+                const auto frame = ReloadFrame(time, seconds, game, 0.0f, false);
+                hands.other_busy = manual_reload->FreeHandBusy(frame);
+                hands.other_committed = manual_reload->FreeHandCommitted(frame);
+            }
             // The front grip is along the gun as the game shows it (the told gun's barrel from the
             // gun hand), not along the controller's grip axis.
             const bool pistol = game.weapon >= 0 && game.weapon == game.pistol;
@@ -1526,7 +1534,7 @@ struct OpenXrHost::Impl {
             }
             mode_out = full_vr.Update(seconds, in, game, hands);
             if (mode_out.other_pressed || mode_out.gun_pressed) {
-                LogSqueeze(mode_out.other_pressed, game, hands, other_at, gun_at, body);
+                LogSqueeze(mode_out.other_pressed, game, hands, other_seen, gun_at, body);
             }
             if (mode_out.front_taken) {
                 Pulse(other, 0.45f, 25'000'000);
