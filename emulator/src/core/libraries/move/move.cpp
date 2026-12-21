@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <utility>
 #include <vector>
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -1100,6 +1101,29 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
             LOG_INFO(Lib_Move, "Free arm: magazine in, the chamber is empty: rack it");
         }
     };
+    // How far a magazine just put on the gun is from where magazines sit on it, and what it is
+    // fixed on: seen in place, not gone.
+    const auto seated = [&](u64 mag) {
+        const u64 root = Readable(mag, 0x160) ? *reinterpret_cast<const u64*>(mag + 0x158) : 0;
+        if (root < 0x1000000000ULL || !Readable(root, 0x1b0) || !g_home_known ||
+            g_mag_home_parent == 0) {
+            LOG_INFO(Lib_Move, "Free arm: seated magazine {:#x}: its place is not known", mag);
+            return;
+        }
+        const WorldPlace gun_w = ReadWorld(g_mag_home_parent);
+        const WorldPlace mag_w = ReadWorld(root);
+        const Core::Vr::Vec3 h = Core::Vr::Rotate(
+            gun_w.rot, {g_home_local.x * gun_w.size.x, g_home_local.y * gun_w.size.y,
+                        g_home_local.z * gun_w.size.z});
+        const float dx = mag_w.pos.x - (gun_w.pos.x + h.x);
+        const float dy = mag_w.pos.y - (gun_w.pos.y + h.y);
+        const float dz = mag_w.pos.z - (gun_w.pos.z + h.z);
+        LOG_INFO(Lib_Move,
+                 "Free arm: seated magazine {:#x} is {:.1f} cm from its place in the gun, on "
+                 "{:#x} (the gun's model {:#x}), size {:.2f}",
+                 mag, std::sqrt(dx * dx + dy * dy + dz * dz),
+                 *reinterpret_cast<const u64*>(root + 0x100), g_mag_home_parent, mag_w.size.x);
+    };
     for (const MagazineEvent event : events) {
         switch (event) {
         case MagazineEvent::Hold:
@@ -1138,6 +1162,7 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
                                                      g_hand_mag, gun_root, socket, 2, 2, 1, 0);
                 LOG_INFO(Lib_Move, "Free arm: the magazine went back into the gun ({})",
                          ok ? "attached" : "not attached");
+                seated(g_hand_mag);
             }
             g_hand_mag = 0;
             break;
@@ -1207,6 +1232,7 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
                     g_hand_mag, g_mag_home_parent, g_mag_home_socket, 2, 2, 1, 0);
                 LOG_INFO(Lib_Move, "Free arm: the pouch magazine went into the gun ({})",
                          ok ? "attached" : "not attached");
+                seated(g_hand_mag);
                 g_hand_mag = 0;
                 g_fresh_in_hand = false;
                 break;
@@ -1255,7 +1281,7 @@ struct RackPart {
     u64 asset{};
     bool found{};
     Core::Vr::Vec3 local{}; // in the gun mesh's own space, cm
-    u64 bone{};             // the moving part's bone name (FName), for the white piece
+    u64 bone{};             // the moving part's bone name (FName), for the mark on it
     s32 kind{-1};           // which wanted name matched (3 = a pistol's slide)
     Core::Vr::Vec3 axis{1.0f, 0.0f, 0.0f}; // towards the muzzle, in the mesh's space
 };
@@ -1271,20 +1297,69 @@ struct SpaceMap {
     Core::Vr::Vec3 head{};
     Core::Vr::Quat head_rot{0.0f, 0.0f, 0.0f, 1.0f};
     Core::Vr::Vec3 gun{};
+    Core::Vr::Quat gun_rot{0.0f, 0.0f, 0.0f, 1.0f};
+    Core::Vr::Vec3 right_ue{}; // the game's right hand, in the same space as head_ue
 };
 static SpaceMap g_map{};
 static std::mutex g_rack_spot_mutex;
-static std::optional<Core::Vr::Vec3> g_rack_spot;
+struct HandSpot {
+    Core::Vr::Vec3 at;
+    Core::Vr::Vec3 axis;
+};
+static std::optional<HandSpot> g_rack_spot;
 
-bool RackPartSpot(float out[3]) {
+bool RackPartSpot(float out[3], float axis[3]) {
     std::lock_guard lock{g_rack_spot_mutex};
     if (!g_rack_spot) {
         return false;
     }
-    out[0] = g_rack_spot->x;
-    out[1] = g_rack_spot->y;
-    out[2] = g_rack_spot->z;
+    out[0] = g_rack_spot->at.x;
+    out[1] = g_rack_spot->at.y;
+    out[2] = g_rack_spot->at.z;
+    axis[0] = g_rack_spot->axis.x;
+    axis[1] = g_rack_spot->axis.y;
+    axis[2] = g_rack_spot->axis.z;
     return true;
+}
+
+// The game's space (from the body mesh, scaled, as head_ue and right_ue are given) to the
+// tracker's axes: a way, not a place.
+static Core::Vr::Vec3 StructToTracker(const Core::Vr::Vec3& s) {
+    const float dx = g_map.c * s.x + g_map.s * s.y;
+    const float dy = -g_map.s * s.x + g_map.c * s.y;
+    return {dy / 100.0f, s.z / 100.0f, -dx / 100.0f};
+}
+static Core::Vr::Vec3 BodyLocal(const Core::Vr::Vec3& world) {
+    const auto safe = [](float v) { return std::abs(v) > 1e-4f ? v : 1.0f; };
+    const Core::Vr::Vec3 r = Core::Vr::Rotate(
+        Core::Vr::Conjugate(g_map.body.rot),
+        {world.x - g_map.body.pos.x, world.y - g_map.body.pos.y, world.z - g_map.body.pos.z});
+    return {r.x / safe(g_map.body.size.x), r.y / safe(g_map.body.size.y),
+            r.z / safe(g_map.body.size.z)};
+}
+
+// Where a point of the game's world is from the gun controller, in that controller's own axes
+// (metres). Measured from the game's right hand, as the free arm places the left hand from it
+// (PlaceLeftArm): the player reaches for what they see relative to the gun in their hand. (Measured
+// from the head instead, 21 Dec: every rack spot came out 16-18 cm off, as far as the game's gun
+// is from the controller, and 73 of 78 squeezes at the handle were refused.)
+static std::optional<Core::Vr::Vec3> FromGunHand(const Core::Vr::Vec3& world) {
+    if (!g_map.ok) {
+        return std::nullopt;
+    }
+    const Core::Vr::Vec3 b = BodyLocal(world);
+    const Core::Vr::Vec3 t = StructToTracker(
+        {b.x - g_map.right_ue.x, b.y - g_map.right_ue.y, b.z - g_map.right_ue.z});
+    return Core::Vr::Rotate(Core::Vr::Conjugate(g_map.gun_rot), t);
+}
+// A way in the game's world, in the gun controller's axes.
+static Core::Vr::Vec3 WayFromGunHand(const Core::Vr::Vec3& world_way) {
+    const auto safe = [](float v) { return std::abs(v) > 1e-4f ? v : 1.0f; };
+    const Core::Vr::Vec3 r = Core::Vr::Rotate(Core::Vr::Conjugate(g_map.body.rot), world_way);
+    const Core::Vr::Vec3 t = StructToTracker({r.x / safe(g_map.body.size.x),
+                                              r.y / safe(g_map.body.size.y),
+                                              r.z / safe(g_map.body.size.z)});
+    return Core::Vr::Rotate(Core::Vr::Conjugate(g_map.gun_rot), t);
 }
 
 static std::optional<Core::Vr::Vec3> ToTracker(const Core::Vr::Vec3& world) {
@@ -1475,9 +1550,10 @@ static const RackPart* FindRackPart(u64 gun_mesh) {
     return nullptr;
 }
 
-// Each frame while a rack is wanted: where the moving part is, in the tracker's space.
+// Each frame while a rack is wanted: where the moving part is and which way it is pulled (towards
+// the gun's back), from the gun controller in its own axes.
 static void PlaceRackPart() {
-    std::optional<Core::Vr::Vec3> spot;
+    std::optional<HandSpot> spot;
     if (g_unracked_mag != 0 && g_unracked_gun != 0) {
         const u64 gun_mesh = g_mag_home_parent != 0
                                  ? g_mag_home_parent
@@ -1498,27 +1574,23 @@ static void PlaceRackPart() {
             const Core::Vr::Vec3 r = Core::Vr::Rotate(
                 w.rot, {part->local.x * w.size.x, part->local.y * w.size.y,
                         part->local.z * w.size.z});
-            const auto at = ToTracker({w.pos.x + r.x, w.pos.y + r.y, w.pos.z + r.z});
-            const auto gun_at = ToTracker(w.pos);
-            if (at && gun_at) {
-                // The gun as we map it should be by the gun controller; if not, the map is
-                // wrong, and the old guess stands.
-                const float dx = gun_at->x - g_map.gun.x, dy = gun_at->y - g_map.gun.y,
-                            dz = gun_at->z - g_map.gun.z;
-                const float off = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const auto at = FromGunHand({w.pos.x + r.x, w.pos.y + r.y, w.pos.z + r.z});
+            const Core::Vr::Vec3 muzzle = WayFromGunHand(Core::Vr::Rotate(w.rot, part->axis));
+            const float len = std::sqrt(muzzle.x * muzzle.x + muzzle.y * muzzle.y +
+                                        muzzle.z * muzzle.z);
+            if (at) {
+                const float off = std::sqrt(at->x * at->x + at->y * at->y + at->z * at->z);
                 static u32 logged = 0;
                 if ((logged++ % 90) == 0) {
                     LOG_INFO(Lib_Move,
-                             "Free arm: moving part mapped to ({:.2f} {:.2f} {:.2f}); the gun "
-                             "maps {:.2f} m from the gun controller{}",
-                             at->x, at->y, at->z, off, off > 0.35f ? ": not used" : "");
+                             "Free arm: moving part at ({:.2f} {:.2f} {:.2f}) from the gun "
+                             "controller, pulled along ({:.2f} {:.2f} {:.2f}){}",
+                             at->x, at->y, at->z, -muzzle.x / std::max(len, 1e-4f),
+                             -muzzle.y / std::max(len, 1e-4f), -muzzle.z / std::max(len, 1e-4f),
+                             off > 0.35f || len < 1e-4f ? ": not used" : "");
                 }
-                if (off <= 0.35f) {
-                    // From the head, in the head's own axes (17 Dec: this tracker space is not
-                    // the headset layer's: the glow landed 1.2 m behind the player).
-                    spot = Core::Vr::Rotate(Core::Vr::Conjugate(g_map.head_rot),
-                                            {at->x - g_map.head.x, at->y - g_map.head.y,
-                                             at->z - g_map.head.z});
+                if (off <= 0.35f && len >= 1e-4f) {
+                    spot = HandSpot{*at, {-muzzle.x / len, -muzzle.y / len, -muzzle.z / len}};
                 }
             }
         }
@@ -1679,12 +1751,7 @@ static s32 MagRounds(u64 mag) {
     return InTitleCode(fn) ? reinterpret_cast<CallInt>(fn)(mag) : -1;
 }
 
-static std::atomic<s32> g_hand_rounds{-1};
 static std::optional<Core::Vr::Vec3> g_mag_spot; // under g_rack_spot_mutex
-
-s32 HandMagazineRounds() {
-    return g_hand_rounds.load();
-}
 
 bool MagazineSpot(float out[3]) {
     std::lock_guard lock{g_rack_spot_mutex};
@@ -1697,10 +1764,9 @@ bool MagazineSpot(float out[3]) {
     return true;
 }
 
-// Each frame: the rounds in the magazine in the hand, and where the held gun's magazine is
-// (from the head, in the head's axes, as the rack spot), so B can drop it into a hand there.
+// Each frame: where the held gun's magazine is (from the gun controller, in its axes, as the rack
+// spot), so B can drop it into a hand there.
 static void TendHandMagazine() {
-    g_hand_rounds.store(g_hand_mag != 0 ? MagRounds(g_hand_mag) : -1);
     std::optional<Core::Vr::Vec3> spot;
     const u64 gun = g_held_gun_ptr;
     if (g_map.ok && gun >= 0x1000000000ULL && Readable(gun, 0x500)) {
@@ -1713,15 +1779,10 @@ static void TendHandMagazine() {
                 // took the hand instead).
                 const WorldPlace m = ReadWorld(root);
                 const Core::Vr::Vec3 down = Core::Vr::Rotate(m.rot, {0.0f, 0.0f, -8.0f});
-                const auto at = ToTracker({m.pos.x + down.x, m.pos.y + down.y, m.pos.z + down.z});
-                if (at) {
-                    const float dx = at->x - g_map.gun.x, dy = at->y - g_map.gun.y,
-                                dz = at->z - g_map.gun.z;
-                    if (dx * dx + dy * dy + dz * dz <= 0.45f * 0.45f) {
-                        spot = Core::Vr::Rotate(Core::Vr::Conjugate(g_map.head_rot),
-                                                {at->x - g_map.head.x, at->y - g_map.head.y,
-                                                 at->z - g_map.head.z});
-                    }
+                const auto at =
+                    FromGunHand({m.pos.x + down.x, m.pos.y + down.y, m.pos.z + down.z});
+                if (at && at->x * at->x + at->y * at->y + at->z * at->z <= 0.45f * 0.45f) {
+                    spot = at;
                 }
             }
         }
@@ -2150,22 +2211,40 @@ static bool StillThere(const Kept& kept) {
     }
     return kept.serial == 0 || *reinterpret_cast<const u32*>(item + 0x10) == kept.serial;
 }
-// The gun's moving reload part shown white (19 Dec, G: "the moving parts that are part of the
-// firing sequence coloured white, like we've got on our game"). The guns are one model with one
-// skin, so a white box is fixed over the charging handle (or a pistol's slide) on its own bone,
-// and moves with it. white_parts.txt in the tuning folder, read every 3 s while playing:
-//   material <path>                         the box's look (default a white light material)
-//   handle <long> <wide> <tall> <fwd> <up>  cm, for charging handles, cocking levers, bolts
-//   slide  <long> <wide> <tall> <fwd> <up>  cm, for a pistol's slide
-//   off                                     no white pieces
-struct WhitePiece {
+// What the held gun needs before it fires, shown on the gun itself (full VR mode): a small white
+// block under the magazine well while it has no magazine or an empty one, on the charging handle
+// or slide while a rack is wanted, nothing once it is ready. The blocks are this player's own: a
+// StaticMeshActor made at run time does not replicate (only the movement switch of one placed in a
+// map would turn that on), so no other player sees them, and nothing of the gun is changed. One
+// pair per gun, made the first time it is needed and fixed on the gun's model (on the moving
+// part's bone and on the magazine's socket), so it moves with the gun; after that only shown or
+// hidden. (This replaces 19 Dec's white piece on the moving part, which only white_parts.txt
+// switched on, and the glow and the round counter over the left hand.)
+enum class GunNeeds : int { Nothing = 0, Magazine = 1, Rack = 2 };
+
+struct GunMarks {
     u64 gun{};
-    u64 mesh{};
-    u64 actor{};
-    bool attached{};
-    u32 version{}; // the white_parts.txt read it was last placed with
+    Kept gun_kept{};
+    // The gun's model with its moving part (none found: no mark on the handle).
+    Kept model{};
+    RackPart part{};
+    bool model_looked{};
+    // Where its magazine sits: the model and socket it is fixed on, its place and turn there.
+    Kept well_parent{};
+    u64 well_socket{};
+    Core::Vr::Vec3 well_local{};
+    Core::Vr::Quat well_rot{0.0f, 0.0f, 0.0f, 1.0f};
+    bool well_known{};
+    Kept handle_mark{};
+    Kept well_mark{};
+    bool handle_failed{};
+    bool well_failed{};
+    bool handle_shown{};
+    bool well_shown{};
+    u32 next_try{};
 };
-static void WhiteParts(u64 world) {
+
+static void WeaponMarkers(u64 world) {
     using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
     using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
     using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
@@ -2176,145 +2255,147 @@ static void WhiteParts(u64 world) {
     using SetMatFn = void(PS4_SYSV_ABI*)(u64, s32, u64);
     using AttachFn = u8(PS4_SYSV_ABI*)(u64, u64, u64, u64);
     using SetBoolFn = void(PS4_SYSV_ABI*)(u64, u8);
+    // A block of the given size (cm: along the gun, across, up) at a place in the world.
     struct Size {
-        float len, wide, tall, fwd, up;
+        float len, wide, tall;
     };
-    // Off unless white_parts.txt asks for it (19 Dec: not yet reliable; the orb is the cue).
-    static bool enabled = false;
-    static std::string material =
-        "/Game/Main/Art/Environment/Arch/FakeNews/Stage_Walls/Materials/"
-        "MI_WhiteLight_01.MI_WhiteLight_01";
-    static Size handle{2.5f, 4.0f, 1.5f, 0.0f, 0.0f};
-    static Size slide{5.0f, 2.8f, 2.8f, 0.0f, 0.0f};
+    static constexpr Size HandleSize{3.0f, 3.5f, 1.5f};
+    static constexpr Size WellSize{3.0f, 3.0f, 1.2f};
+    // How far down from the magazine's socket the well's block hangs (a rifle's well opens just
+    // under the receiver; a pistol's at the bottom of its grip).
+    static constexpr float WellDrop = 3.0f;
+    static constexpr float PistolWellDrop = 4.0f;
     static u64 done_world = 0;
-    static std::vector<WhitePiece> pieces;
-    static u64 cube = 0, mat = 0, cls = 0;
-    static std::string loaded_material;
-    static auto last_read = std::chrono::steady_clock::now() - std::chrono::seconds(10);
-    static u64 last_shown = 0;
-    static u32 version = 1;
+    static u32 done_gen = 0;
+    static std::vector<GunMarks> guns;
+    static u64 cls = 0, cube = 0, mat = 0;
+    static u32 frame = 0;
+    ++frame;
     if (world == 0) {
         return;
     }
-    static u32 done_gen = 0;
     if (world != done_world || done_gen != g_world_gen) {
         done_world = world;
         done_gen = g_world_gen;
-        pieces.clear(); // the old map's actors went with it
-        last_shown = 0;
+        guns.clear(); // the old map's blocks went with it, never touched again
     }
-    bool replace = false;
-    const auto now = std::chrono::steady_clock::now();
-    if (now - last_read > std::chrono::seconds(3)) {
-        last_read = now;
-        if (FILE* f = OpenTuningFile("white_parts.txt")) {
-            bool on = true;
-            Size h = handle, s = slide;
-            std::string m = material;
-            char line[512];
-            while (std::fgets(line, sizeof(line), f) != nullptr) {
-                char word[400]{};
-                Size z{};
-                if (std::sscanf(line, "handle %f %f %f %f %f", &z.len, &z.wide, &z.tall, &z.fwd,
-                                &z.up) == 5) {
-                    h = z;
-                } else if (std::sscanf(line, "slide %f %f %f %f %f", &z.len, &z.wide, &z.tall,
-                                       &z.fwd, &z.up) == 5) {
-                    s = z;
-                } else if (std::sscanf(line, "material %399s", word) == 1) {
-                    m = word;
-                } else if (std::strncmp(line, "off", 3) == 0) {
-                    on = false;
-                }
-            }
-            std::fclose(f);
-            replace = on != enabled || m != material ||
-                      std::memcmp(&h, &handle, sizeof(Size)) != 0 ||
-                      std::memcmp(&s, &slide, sizeof(Size)) != 0;
-            if (replace) {
-                ++version; // every gun's piece is placed again when next shown
-            }
-            enabled = on;
-            handle = h;
-            slide = s;
-            material = m;
-        }
-    }
-    const auto show = [](u64 actor, bool visible) {
-        if (actor < 0x1000000000ULL || !Readable(actor, 0x160)) {
+    const auto show = [](const Kept& mark, bool visible) {
+        if (!StillThere(mark)) {
             return;
         }
-        const u64 fn =
-            *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(actor) + 0x2c0);
+        const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(mark.at) + 0x2c0);
         if (InTitleCode(fn)) {
-            reinterpret_cast<SetBoolFn>(fn)(actor, visible ? 0 : 1);
+            reinterpret_cast<SetBoolFn>(fn)(mark.at, visible ? 0 : 1);
         }
     };
-    const u64 gun = g_held_gun_ptr;
-    // Only while reloading (19 Dec, G: "I thought it appears when you're reloading. It's there
-    // all the time now"): from a magazine on its way to the gun until the handle is pulled.
-    const bool reloading = g_needs_rack.load() || g_mag_to_well_cm.load() >= 0.0f;
-    const bool want = enabled && reloading && gun >= 0x1000000000ULL &&
-                      Readable(gun, 0x160);
-    // Only the held gun's piece shows.
-    const u64 shown = want ? gun : 0;
-    if (shown != last_shown || replace) {
-        for (const WhitePiece& p : pieces) {
-            show(p.actor, p.gun == shown);
+
+    u64 gun = g_held_gun_ptr;
+    GunNeeds needs = GunNeeds::Nothing;
+    if (gun >= 0x1000000000ULL && Readable(gun, 0x500) &&
+        InTitleData(*reinterpret_cast<const u64*>(gun))) {
+        if (g_unracked_mag != 0 && gun == g_unracked_gun) {
+            needs = GunNeeds::Rack;
+        } else {
+            const u64 mag = *reinterpret_cast<const u64*>(gun + 0x478);
+            if (mag == 0 || MagRounds(mag) == 0) {
+                needs = GunNeeds::Magazine;
+            }
         }
-        last_shown = shown;
+    } else {
+        gun = 0;
     }
-    if (!want) {
+    static GunNeeds was = GunNeeds::Nothing;
+    if (std::exchange(was, needs) != needs) {
+        static constexpr std::array<const char*, 3> Needs{"nothing", "a magazine", "a rack"};
+        LOG_INFO(Lib_Move, "Gun marks: gun {:#x} needs {}", gun, Needs[static_cast<int>(needs)]);
+    }
+
+    GunMarks* marks = nullptr;
+    if (gun != 0) {
+        for (GunMarks& g : guns) {
+            if (g.gun == gun) {
+                marks = &g;
+            }
+        }
+        if (marks != nullptr && !StillThere(marks->gun_kept)) {
+            *marks = GunMarks{.gun = gun, .gun_kept = Keep(gun)};
+        } else if (marks == nullptr) {
+            guns.push_back({.gun = gun, .gun_kept = Keep(gun)});
+            marks = &guns.back();
+        }
+    }
+    for (GunMarks& g : guns) {
+        const bool handle = &g == marks && needs == GunNeeds::Rack;
+        const bool well = &g == marks && needs == GunNeeds::Magazine;
+        if (g.handle_shown != handle && g.handle_mark.at != 0) {
+            show(g.handle_mark, handle);
+            g.handle_shown = handle;
+        }
+        if (g.well_shown != well && g.well_mark.at != 0) {
+            show(g.well_mark, well);
+            g.well_shown = well;
+        }
+    }
+    if (marks == nullptr) {
         return;
     }
-    WhitePiece* piece = nullptr;
-    for (WhitePiece& p : pieces) {
-        if (p.gun == gun) {
-            piece = &p;
+
+    // Where its magazine sits, from the one in it (not one in the hand).
+    if (!marks->well_known) {
+        const u64 mag = *reinterpret_cast<const u64*>(gun + 0x478);
+        const u64 root = mag >= 0x1000000000ULL && mag != g_hand_mag && Readable(mag, 0x160)
+                             ? *reinterpret_cast<const u64*>(mag + 0x158)
+                             : 0;
+        const u64 parent = root >= 0x1000000000ULL && Readable(root, 0x1b0)
+                               ? *reinterpret_cast<const u64*>(root + 0x100)
+                               : 0;
+        if (parent >= 0x1000000000ULL && Readable(parent, 0x1b0) &&
+            InTitleData(*reinterpret_cast<const u64*>(parent))) {
+            const WorldPlace p = ReadWorld(parent);
+            const WorldPlace m = ReadWorld(root);
+            const Core::Vr::Quat back = Core::Vr::Conjugate(p.rot);
+            const auto safe = [](float s) { return std::abs(s) > 1e-3f ? s : 1.0f; };
+            const Core::Vr::Vec3 r =
+                Core::Vr::Rotate(back, {m.pos.x - p.pos.x, m.pos.y - p.pos.y, m.pos.z - p.pos.z});
+            marks->well_local = {r.x / safe(p.size.x), r.y / safe(p.size.y), r.z / safe(p.size.z)};
+            marks->well_rot = Core::Vr::Normalize(Core::Vr::Multiply(back, m.rot));
+            marks->well_parent = Keep(parent);
+            marks->well_socket = *reinterpret_cast<const u64*>(root + 0x108);
+            marks->well_known = true;
+            LOG_INFO(Lib_Move,
+                     "Gun marks: gun {:#x} holds its magazine on {:#x} (socket name {:#x}) at "
+                     "({:.1f} {:.1f} {:.1f})",
+                     gun, parent, marks->well_socket, marks->well_local.x, marks->well_local.y,
+                     marks->well_local.z);
         }
     }
-    if (piece != nullptr && piece->actor >= 0x1000000000ULL && piece->version != version) {
-        replace = true; // sizes changed since this gun's piece was placed
+
+    const bool want_handle = needs == GunNeeds::Rack && marks->handle_mark.at == 0 &&
+                             !marks->handle_failed;
+    const bool want_well = needs == GunNeeds::Magazine && marks->well_mark.at == 0 &&
+                           !marks->well_failed && marks->well_known;
+    if ((!want_handle && !want_well) || frame < marks->next_try) {
+        return;
     }
-    if (piece != nullptr && piece->actor != 0 && !replace) {
-        return; // made and fixed on: it moves with the gun by itself
-    }
-    if (!replace) {
-        static u32 tick = 0; // a look for the model every 2 s at most
-        if ((tick++ % 120) != 0) {
-            return;
-        }
-    }
-    // The gun's model and its moving part.
-    u64 mesh = *reinterpret_cast<const u64*>(gun + 0x158);
-    const RackPart* part = mesh >= 0x1000000000ULL ? FindRackPart(mesh) : nullptr;
-    if ((part == nullptr || !part->found) && g_mag_home_parent >= 0x1000000000ULL &&
-        g_unracked_gun == gun && Readable(g_mag_home_parent, 0xa00)) {
-        mesh = g_mag_home_parent;
-        part = FindRackPart(mesh);
-    }
-    // 19 Dec test: the gun's root is not its model ("no moving part found" on every gun), so the
-    // gun's own fields are looked through for the component that carries the gun's skeleton.
-    // 19 Dec test 2: the model first found (+0x3c8) put the piece 1.5 m in front of the player:
-    // the gun has more than one model. The one used is the one at the gun controller (as
-    // PlaceRackPart checks), else none.
-    const auto at_hand = [](u64 c) {
-        if (!Readable(c, 0x1b0)) {
-            return 99.0f;
-        }
-        const auto t = ToTracker(ReadWorld(c).pos);
-        if (!t) {
-            return 99.0f;
-        }
-        const float dx = t->x - g_map.gun.x, dy = t->y - g_map.gun.y, dz = t->z - g_map.gun.z;
-        return std::sqrt(dx * dx + dy * dy + dz * dz);
-    };
-    if (part != nullptr && part->found && at_hand(mesh) > 0.35f) {
-        part = nullptr;
-    }
-    if (part == nullptr || !part->found) {
-        part = nullptr;
-        for (u64 off = 0x160; off < 0x800; off += 8) {
+    marks->next_try = frame + 120; // looked for again in 2 s at most
+
+    // The gun's model with its moving part: the one at the gun controller (a gun has more than
+    // one model; 19 Dec: the first one found was 1.5 m in front of the player).
+    if (!marks->model_looked || !StillThere(marks->model)) {
+        const auto at_hand = [](u64 c) {
+            if (!Readable(c, 0x1b0)) {
+                return 99.0f;
+            }
+            const auto t = ToTracker(ReadWorld(c).pos);
+            if (!t) {
+                return 99.0f;
+            }
+            const float dx = t->x - g_map.gun.x, dy = t->y - g_map.gun.y, dz = t->z - g_map.gun.z;
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        };
+        u64 found = 0;
+        const RackPart* part = nullptr;
+        for (u64 off = 0x158; off < 0x800 && found == 0; off += 8) {
             if (!Readable(gun + off, 8)) {
                 break;
             }
@@ -2324,133 +2405,139 @@ static void WhiteParts(u64 world) {
                 continue;
             }
             const RackPart* p = FindRackPart(c);
-            if (p != nullptr && p->found) {
-                const float d = at_hand(c);
-                LOG_INFO(Lib_Move,
-                         "White parts: gun {:#x} has a model at +{:#x} ({:#x}), {:.2f} m from the "
-                         "gun controller",
-                         gun, off, c, d);
-                if (d <= 0.35f) {
-                    mesh = c;
-                    part = p;
-                    break;
-                }
+            if (p != nullptr && p->found && p->bone != 0 && at_hand(c) <= 0.35f) {
+                found = c;
+                part = p;
+            }
+        }
+        if (found != 0) {
+            marks->model = Keep(found);
+            marks->part = *part;
+            marks->model_looked = true;
+            LOG_INFO(Lib_Move, "Gun marks: gun {:#x} has its moving part (kind {}) on model {:#x}",
+                     gun, part->kind, found);
+        } else {
+            static u32 misses = 0;
+            if ((misses++ % 20) == 0) {
+                LOG_INFO(Lib_Move, "Gun marks: gun {:#x}: no model with a moving part at the hand",
+                         gun);
             }
         }
     }
-    if (piece == nullptr) {
-        pieces.push_back({.gun = gun});
-        piece = &pieces.back();
+
+    if (cls == 0) {
+        u64 name = 0;
+        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, u"StaticMeshActor", 1);
+        cls = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
+        cube = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, u"/Engine/BasicShapes/Cube.Cube",
+                                                        nullptr, 0, 0, true);
+        mat = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(
+            0, 0,
+            u"/Game/Main/Art/Environment/Arch/FakeNews/Stage_Walls/Materials/"
+            u"MI_WhiteLight_01.MI_WhiteLight_01",
+            nullptr, 0, 0, true);
+        LOG_INFO(Lib_Move, "Gun marks: block class {:#x}, cube {:#x}, white light {:#x}", cls,
+                 cube, mat);
     }
-    if (part == nullptr || !part->found || part->bone == 0 || !Readable(mesh, 0x1b0)) {
-        // Looked for again in 2 s (the gun may not be at the hand yet).
-        static u32 misses = 0;
-        if ((misses++ % 20) == 0) {
-            LOG_INFO(Lib_Move, "White parts: gun {:#x}: no model with a moving part at the hand",
-                     gun);
-        }
+    if (cls < 0x1000000000ULL || cube < 0x1000000000ULL) {
+        marks->handle_failed = marks->well_failed = true;
         return;
     }
-    // Made once per gun.
-    if (piece->actor < 0x1000000000ULL) {
-        if (cls == 0) {
-            u64 name = 0;
-            reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, u"StaticMeshActor", 1);
-            cls = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
-            cube = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, u"/Engine/BasicShapes/Cube.Cube",
-                                                            nullptr, 0, 0, true);
-        }
-        if (loaded_material != material) {
-            loaded_material = material;
-            std::u16string wm(material.begin(), material.end());
-            mat = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, wm.c_str(), nullptr, 0, 0, true);
-            LOG_INFO(Lib_Move, "White parts: material {} ({:#x})", material, mat);
-        }
-        if (cls < 0x1000000000ULL || cube < 0x1000000000ULL) {
-            piece->actor = 1;
-            LOG_INFO(Lib_Move, "White parts: cannot make one (class {:#x}, cube {:#x})", cls,
-                     cube);
-            return;
-        }
+    // A block at a place in the world, then fixed on `parent` at `socket`, keeping that place.
+    const auto make = [&](const Core::Vr::Quat& rot, const Core::Vr::Vec3& at, const Size& size,
+                          const Core::Vr::Vec3& scale, u64 parent, u64 socket) -> Kept {
         alignas(16) u8 params[0x40]{};
         reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
         params[0x28] = 1;
-        alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.01f, 0.01f, 0.01f, 0};
-        const u64 actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
+        alignas(16) float hidden[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.01f, 0.01f, 0.01f, 0};
+        const u64 actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, hidden, params);
         const u64 comp = actor >= 0x1000000000ULL && Readable(actor, 0x160)
                              ? *reinterpret_cast<const u64*>(actor + 0x158)
                              : 0;
         if (comp < 0x1000000000ULL || !Readable(comp, 0x6a0)) {
-            piece->actor = 1;
-            LOG_INFO(Lib_Move, "White parts: piece not made ({:#x})", actor);
-            return;
+            LOG_INFO(Lib_Move, "Gun marks: block not made ({:#x})", actor);
+            return {};
         }
         *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
         reinterpret_cast<SetBoolFn>(0x801a0e0f0ULL)(actor, 0); // no collision
-        const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x868);
-        const bool ok = InTitleCode(fn) && reinterpret_cast<SetMeshFn>(fn)(comp, cube);
-        piece->actor = actor;
-        piece->attached = false;
-        LOG_INFO(Lib_Move, "White parts: piece {:#x} made for gun {:#x} ({})", actor, gun,
-                 ok ? "cube set" : "cube refused");
-    } else if (loaded_material != material) {
-        loaded_material = material;
-        std::u16string wm(material.begin(), material.end());
-        mat = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, wm.c_str(), nullptr, 0, 0, true);
-        LOG_INFO(Lib_Move, "White parts: material {} ({:#x})", material, mat);
-    }
-    const u64 comp = *reinterpret_cast<const u64*>(piece->actor + 0x158);
-    if (mat >= 0x1000000000ULL && comp >= 0x1000000000ULL && Readable(comp, 0x6a0)) {
-        const u64 mfn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x518);
-        if (InTitleCode(mfn)) {
-            reinterpret_cast<SetMatFn>(mfn)(comp, 0, mat);
+        const u64 cvt = *reinterpret_cast<const u64*>(comp);
+        const u64 mesh_fn = *reinterpret_cast<const u64*>(cvt + 0x868);
+        const bool meshed = InTitleCode(mesh_fn) && reinterpret_cast<SetMeshFn>(mesh_fn)(comp, cube);
+        const u64 mat_fn = *reinterpret_cast<const u64*>(cvt + 0x518);
+        if (mat >= 0x1000000000ULL && InTitleCode(mat_fn)) {
+            reinterpret_cast<SetMatFn>(mat_fn)(comp, 0, mat);
         }
+        alignas(16) float xf[12]{rot.x,
+                                 rot.y,
+                                 rot.z,
+                                 rot.w,
+                                 at.x,
+                                 at.y,
+                                 at.z,
+                                 0.0f,
+                                 size.len / 100.0f * scale.x,
+                                 size.wide / 100.0f * scale.y,
+                                 size.tall / 100.0f * scale.z,
+                                 0.0f};
+        reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(actor, xf, 0, 0, 0);
+        const bool fixed =
+            reinterpret_cast<AttachFn>(0x801a105c0ULL)(actor, parent, 0x8058974c8ULL, socket) != 0;
+        reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(actor, xf, 0, 0, 0);
+        LOG_INFO(Lib_Move,
+                 "Gun marks: block {:#x} made at ({:.0f} {:.0f} {:.0f}), {}, fixed on {:#x}: {}",
+                 actor, at.x, at.y, at.z, meshed ? "cube set" : "cube refused", parent,
+                 fixed ? "yes" : "no");
+        return Keep(actor);
+    };
+
+    if (want_handle) {
+        if (!marks->model_looked || !StillThere(marks->model)) {
+            return; // tried again later
+        }
+        const RackPart& part = marks->part;
+        const WorldPlace w = ReadWorld(marks->model.at);
+        const Core::Vr::Vec3 a = part.axis;
+        Core::Vr::Quat along{0.0f, -a.z, a.y, 1.0f + a.x}; // turns the block's X onto the barrel
+        if (along.w < 1e-4f) {
+            along = {0.0f, 0.0f, 1.0f, 0.0f};
+        }
+        along = Core::Vr::Normalize(along);
+        const Core::Vr::Vec3 r = Core::Vr::Rotate(
+            w.rot, {part.local.x * w.size.x, part.local.y * w.size.y, part.local.z * w.size.z});
+        marks->handle_mark =
+            make(Core::Vr::Multiply(w.rot, along), {w.pos.x + r.x, w.pos.y + r.y, w.pos.z + r.z},
+                 HandleSize, w.size, marks->model.at, part.bone);
+        marks->handle_failed = marks->handle_mark.at == 0;
+        marks->handle_shown = false;
     }
-    // Where the part is now: the bone's place on the model, turned to lie along the barrel.
-    const Size& z = part->kind == 3 ? slide : handle;
-    const Core::Vr::Vec3 a = part->axis;
-    Core::Vr::Quat along{0.0f, -a.z, a.y, 1.0f + a.x}; // turns the box's X onto the barrel
-    if (along.w < 1e-4f) {
-        along = {0.0f, 0.0f, 1.0f, 0.0f};
+    if (want_well) {
+        if (!StillThere(marks->well_parent)) {
+            marks->well_known = false; // learnt again from the next magazine in it
+            return;
+        }
+        const WorldPlace p = ReadWorld(marks->well_parent.at);
+        const Core::Vr::Quat rot = Core::Vr::Normalize(Core::Vr::Multiply(p.rot, marks->well_rot));
+        const float drop = marks->model_looked && marks->part.kind == 3 ? PistolWellDrop : WellDrop;
+        const Core::Vr::Vec3 home = Core::Vr::Rotate(
+            p.rot, {marks->well_local.x * p.size.x, marks->well_local.y * p.size.y,
+                    marks->well_local.z * p.size.z});
+        const Core::Vr::Vec3 down = Core::Vr::Rotate(rot, {0.0f, 0.0f, -drop * p.size.z});
+        marks->well_mark = make(rot,
+                                {p.pos.x + home.x + down.x, p.pos.y + home.y + down.y,
+                                 p.pos.z + home.z + down.z},
+                                WellSize, p.size, marks->well_parent.at, marks->well_socket);
+        marks->well_failed = marks->well_mark.at == 0;
+        marks->well_shown = false;
     }
-    along = Core::Vr::Normalize(along);
-    const Core::Vr::Vec3 local{part->local.x + a.x * z.fwd, part->local.y + a.y * z.fwd,
-                               part->local.z + a.z * z.fwd + z.up};
-    const WorldPlace w = ReadWorld(mesh);
-    const Core::Vr::Vec3 r =
-        Core::Vr::Rotate(w.rot, {local.x * w.size.x, local.y * w.size.y, local.z * w.size.z});
-    const Core::Vr::Quat q = Core::Vr::Multiply(w.rot, along);
-    alignas(16) float xf[12]{q.x,
-                             q.y,
-                             q.z,
-                             q.w,
-                             w.pos.x + r.x,
-                             w.pos.y + r.y,
-                             w.pos.z + r.z,
-                             0.0f,
-                             z.len / 100.0f * w.size.x,
-                             z.wide / 100.0f * w.size.y,
-                             z.tall / 100.0f * w.size.z,
-                             0.0f};
-    reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(piece->actor, xf, 0, 0, 0);
-    if (piece->mesh != mesh) {
-        piece->attached = false; // on another of the gun's models before
+    // Shown at once if still wanted (the loop above shows and hides from the next frame on).
+    if (marks->handle_mark.at != 0 && !marks->handle_shown && needs == GunNeeds::Rack) {
+        show(marks->handle_mark, true);
+        marks->handle_shown = true;
     }
-    if (!piece->attached) {
-        // Fixed on the moving part's bone, keeping the place just set (as the grenade).
-        piece->attached =
-            reinterpret_cast<AttachFn>(0x801a105c0ULL)(piece->actor, mesh, 0x8058974c8ULL,
-                                                       part->bone) != 0;
-        reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(piece->actor, xf, 0, 0, 0);
+    if (marks->well_mark.at != 0 && !marks->well_shown && needs == GunNeeds::Magazine) {
+        show(marks->well_mark, true);
+        marks->well_shown = true;
     }
-    piece->mesh = mesh;
-    piece->version = version;
-    show(piece->actor, true);
-    LOG_INFO(Lib_Move,
-             "White parts: on gun {:#x}, part {} ({:.1f} x {:.1f} x {:.1f} cm) at ({:.0f} {:.0f} "
-             "{:.0f}), fixed on its bone: {}",
-             gun, part->kind, z.len, z.wide, z.tall, xf[4], xf[5], xf[6],
-             piece->attached ? "yes" : "no");
 }
 // The full VR mode's game state comes from the player's own character (as the arm hook finds it)
 // and its controller, both kept as objects and checked before every read (see TendModeState).
@@ -2486,7 +2573,6 @@ static void ForgetKeptObjects(const char* why) {
     g_chambered = true;
     g_needs_rack.store(false);
     g_mag_to_well_cm.store(-1.0f);
-    g_hand_rounds.store(-1);
     g_held_gun_ptr = 0;
     g_grenade_pawn.store(0);
     g_rack_parts = {};
@@ -2862,9 +2948,9 @@ static void TendWeapon(u64 anim) {
     }
     const bool eject = g_eject_wanted.exchange(false);
     const bool events = g_mag_events_waiting.load();
-    // Every frame: the white piece on the gun's moving part.
+    // Every frame: what the held gun needs, shown on it.
     if (world_now != 0 && FullModeWanted()) {
-        WhiteParts(world_now);
+        WeaponMarkers(world_now);
     }
     if (!eject && !events && n % 60 != 0) {
         return;
@@ -3182,6 +3268,8 @@ static void PlaceLeftArm(u8* data, u64 anim) {
             g_map.head = {head.pose.position.x, head.pose.position.y, head.pose.position.z};
             g_map.head_rot = head.pose.orientation;
             g_map.gun = {gun.pose.position.x, gun.pose.position.y, gun.pose.position.z};
+            g_map.gun_rot = gun.pose.orientation;
+            g_map.right_ue = right_ue;
         }
     }
     if (anim != 0) {

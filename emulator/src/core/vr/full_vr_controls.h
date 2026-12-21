@@ -111,7 +111,8 @@ struct Hands {
     int other_slot{-1};
     /// The free hand is on the gun (its front grip, or right by it).
     bool other_on_gun{};
-    /// The manual reload has the free hand (a magazine out of the gun or in the hand).
+    /// The manual reload has the free hand (a magazine out of the gun or in the hand, or the hand
+    /// at the charging handle while a rack is wanted).
     bool other_busy{};
     /// The gun hand may interact (no gun in it, and away from where the guns hang).
     bool gun_free{true};

@@ -100,16 +100,15 @@ void SendMagazineEvent(MagazineEvent event);
 /// A magazine went into a gun with an empty chamber: it fires once racked (Rack event).
 bool NeedsRack();
 
-/// While a rack is wanted: where the gun's own charging handle / slide is, from the head in
-/// the head's own axes (metres). False when not known (then a guessed spot is used).
-bool RackPartSpot(float out[3]);
-/// Where the held gun's magazine is, from the head in the head's axes (metres), if known.
+/// While a rack is wanted: where the gun's own charging handle / slide is, and the way it is
+/// pulled (unit, towards the gun's back), from the right controller in its own axes (metres).
+/// False when not known.
+bool RackPartSpot(float out[3], float axis[3]);
+/// Where the held gun's magazine is, from the right controller in its own axes (metres), if known.
 bool MagazineSpot(float out[3]);
 /// How far the left hand is from the gun's magazine (metres, -1 unknown): nearer it than the
 /// front grip, the hand does not take the grip.
 void SetHandToMagazine(float metres);
-/// The rounds in the magazine in the left hand, or -1 with none.
-s32 HandMagazineRounds();
 
 /// Once: the last reach to the pouch found no spare magazine.
 bool TakePouchEmpty();

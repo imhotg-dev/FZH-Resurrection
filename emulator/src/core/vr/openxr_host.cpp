@@ -32,10 +32,9 @@
 #include "core/vr/late_frame_wait.h"
 #include "core/vr/move_direction.h"
 #include "core/vr/openxr_banner_quad.h"
-#include "core/vr/openxr_glow_quad.h"
 #include "core/vr/openxr_host.h"
 #include "core/libraries/move/move.h"
-#include "core/vr/manual_reload.h"
+#include "core/vr/reload_driver.h"
 #include "input/controller.h"
 #include "input/headset_bindings.h"
 #include "input/pad_gestures.h"
@@ -402,8 +401,6 @@ struct OpenXrHost::Impl {
     vk::Format swapchain_format{vk::Format::eUndefined};
     bool swapchain_failed{};
     BannerQuad banner_quad;
-    GlowQuad rack_glow; // the charging handle / slide to pull
-    GlowQuad count_tag{true}; // the rounds in the magazine in the hand
 
     vk::CommandPool command_pool;
     std::array<vk::CommandBuffer, NumCommandBuffers> command_buffers;
@@ -470,12 +467,9 @@ struct OpenXrHost::Impl {
     // The gun hand's grip pose from its game pose (both of the right controller), last seen.
     std::optional<Pose> grip_from_pad;
     std::optional<float> chest_yaw;
-    unsigned reload_life{};
-    std::optional<ManualReload> manual_reload;
+    std::optional<ReloadDriver> manual_reload;
     Libraries::Pad::OrbisPadButtonDataOffset reload_button{
         Libraries::Pad::OrbisPadButtonDataOffset::Square};
-    ManualReload::Stage reload_logged{ManualReload::Stage::Loaded};
-    bool reload_grip_was{};
     // The arm hook (full VR mode, dust) places both controllers every frame, and in the full VR
     // mode the left one is the title's Move controller (Libraries::Move::ArmHookWanted).
     bool arm_hook{Libraries::Move::ArmHookWanted()};
@@ -1469,9 +1463,9 @@ struct OpenXrHost::Impl {
             hands.gun_free = gun.gun_free;
             hands.other_on_gun = gun.held && ((other == 0 && Libraries::Move::LeftHandOnFrontGrip()) ||
                                               OtherHandByGun(time));
-            hands.other_busy = manual_reload &&
-                               (manual_reload->GetStage() != ManualReload::Stage::Loaded ||
-                                manual_reload->HoldingPulled());
+            hands.other_busy =
+                manual_reload &&
+                manual_reload->FreeHandBusy(ReloadFrame(time, seconds, game, 0.0f, false));
             mode_out = full_vr.Update(seconds, in, game, hands);
             if (gun.triangle) {
                 mode_out.buttons |= FullVr::Triangle;
@@ -1568,379 +1562,22 @@ struct OpenXrHost::Impl {
             // The left grip button holds the free arm's hand on the front grip (of a gun in hand).
             Libraries::Move::SetLeftGripHeld(left_grip >= 0.5f && (!mode_controls || gun.held));
         }
-        if (manual_reload && mode_controls && game.life != reload_life) {
-            // A new character has a loaded gun and nothing in its hands.
-            reload_life = game.life;
-            manual_reload->Reset();
-        }
-        if (manual_reload && mode_controls && !gun.held) {
-            // Reloading needs the gun in the hand: meanwhile the reload waits where it is, and
-            // B (the magazine release) does nothing.
+        if (manual_reload && mode_controls) {
+            // The reload button the player presses does nothing by itself: it is the magazine
+            // release, the hands reload (see ReloadDriver), and the button is pressed for them
+            // when a magazine the game has to fetch goes in.
+            const bool release =
+                (static_cast<u32>(buttons) & static_cast<u32>(reload_button)) != 0;
             buttons &= ~reload_button;
-            rack_glow.Set(std::nullopt);
-            count_tag.Set(std::nullopt);
-        } else if (manual_reload && mode_controls) {
-            // The reload button the player presses does nothing: the hands reload (see
-            // ManualReload), and the button is pressed for them when the magazine goes in.
-            // It is the magazine release instead (17 Dec: on rifles whose magazine is by the
-            // front grip, pulling it by hand got mixed up with holding the gun).
-            {
-                static bool release_was = false;
-                const bool release =
-                    (static_cast<u32>(buttons) & static_cast<u32>(reload_button)) != 0;
-                if (release && !release_was) {
-                    // With the other hand squeezed at the magazine (not locked on the front
-                    // grip), it drops into that hand (17 Dec, G: to see its rounds).
-                    std::optional<Vec3> catch_at;
-                    float to_mag = -1.0f;
-                    const int catcher = 1 - pad_hand;
-                    const float catch_grip = catcher == 0 ? left_grip : right_grip;
-                    float spot[3];
-                    XrSpaceLocation eyes{XR_TYPE_SPACE_LOCATION};
-                    if (Libraries::Move::MagazineSpot(spot) &&
-                        XR_SUCCEEDED(xrLocateSpace(view_space, local_space, time, &eyes)) &&
-                        (eyes.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
-                        (eyes.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
-                        const XrQuaternionf& q = eyes.pose.orientation;
-                        const Vec3 r = Core::Vr::Rotate(Quat{q.x, q.y, q.z, q.w},
-                                                        Vec3{spot[0], spot[1], spot[2]});
-                        const Vec3 mag{eyes.pose.position.x + r.x, eyes.pose.position.y + r.y,
-                                       eyes.pose.position.z + r.z};
-                        if (const auto hand = LocateGrip(catcher, time)) {
-                            const float dx = hand->x - mag.x, dy = hand->y - mag.y,
-                                        dz = hand->z - mag.z;
-                            to_mag = std::sqrt(dx * dx + dy * dy + dz * dz);
-                            const bool locked =
-                                catcher == 0 && Libraries::Move::LeftHandOnFrontGrip();
-                            if (catch_grip >= 0.5f && !locked && to_mag <= 0.26f /* 17 Dec: a hand on the magazine read 17-22 cm from its top */) {
-                                catch_at = Vec3{hand->x, hand->y, hand->z};
-                            }
-                        }
-                    }
-                    if (manual_reload->ReleaseMagazine(catch_at)) {
-                        if (!catch_at) {
-                            Libraries::Move::RequestEjectMagazine();
-                        }
-                        LOG_INFO(Core_Vr,
-                                 "Manual reload: magazine released with the button ({}; the "
-                                 "other hand {:.2f} m from it, grip {:.1f})",
-                                 catch_at ? "into the hand" : "dropped", to_mag, catch_grip);
-                    }
-                }
-                release_was = release;
-            }
-            buttons &= ~reload_button;
-            const auto at = [](const std::optional<XrVector3f>& p) -> std::optional<Vec3> {
-                return p ? std::optional<Vec3>{Vec3{p->x, p->y, p->z}} : std::nullopt;
-            };
-            std::optional<Vec3> head;
-            {
-                XrSpaceLocation seen{XR_TYPE_SPACE_LOCATION};
-                if (XR_SUCCEEDED(xrLocateSpace(view_space, local_space, time, &seen)) &&
-                    (seen.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
-                    head = Vec3{seen.pose.position.x, seen.pose.position.y,
-                                seen.pose.position.z};
-                }
-            }
-            static constexpr std::array<const char*, 4> Stages{
-                "magazine in", "taking the magazine out", "magazine out",
-                "fresh magazine in hand"};
             const int other_hand = 1 - pad_hand;
-            manual_reload->SetOnFrontGrip(
-                other_hand == 0 && Libraries::Move::LeftHandOnFrontGrip(), seconds);
-            {
-                manual_reload->SetNearGun(OtherHandByGun(time));
+            const auto done = manual_reload->Update(ReloadFrame(
+                time, seconds, game, other_hand == 0 ? left_grip : right_grip, release));
+            if (done.press_reload) {
+                buttons |= reload_button;
             }
-            {
-                // How the gun is turned: the magazine well is learnt on it (17 Dec).
-                std::optional<Quat> gun_turn;
-                XrSpaceLocation turned{XR_TYPE_SPACE_LOCATION};
-                if (grip_spaces[pad_hand] != XR_NULL_HANDLE &&
-                    XR_SUCCEEDED(
-                        xrLocateSpace(grip_spaces[pad_hand], local_space, time, &turned)) &&
-                    (turned.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
-                    const XrQuaternionf& o = turned.pose.orientation;
-                    gun_turn = Quat{o.x, o.y, o.z, o.w};
-                }
-                manual_reload->SetWeaponTurn(gun_turn);
-                manual_reload->SetWeapon(Libraries::Move::HeldGunIndex());
-                // Every gun's magazine only comes out with B (17 Dec: the front hand on the
-                // rifle, and a two-handed hold on the pistol, sit right by the magazine).
-                // Except (17 Dec, G: "just grip the magazine and pull it out"): with the hand
-                // within 22 cm of where the game has the magazine and not on the front grip, a
-                // squeeze there and a pull down takes it out.
-                {
-                    bool by_mag = false;
-                    float to_mag = -1.0f;
-                    float spot[3];
-                    XrSpaceLocation eyes{XR_TYPE_SPACE_LOCATION};
-                    if (Libraries::Move::MagazineSpot(spot) &&
-                        XR_SUCCEEDED(xrLocateSpace(view_space, local_space, time, &eyes)) &&
-                        (eyes.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
-                        (eyes.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
-                        const XrQuaternionf& q = eyes.pose.orientation;
-                        const Vec3 r = Core::Vr::Rotate(Quat{q.x, q.y, q.z, q.w},
-                                                        Vec3{spot[0], spot[1], spot[2]});
-                        if (const auto hand = LocateGrip(1 - pad_hand, time)) {
-                            const float dx = hand->x - (eyes.pose.position.x + r.x),
-                                        dy = hand->y - (eyes.pose.position.y + r.y),
-                                        dz = hand->z - (eyes.pose.position.z + r.z);
-                            to_mag = std::sqrt(dx * dx + dy * dy + dz * dz);
-                            // Resting on the front grip (not locked) still pulls when the hand
-                            // is right at the magazine (17 Dec: squeezes 9-16 cm from its middle; 12 cm so a squeeze to lock the grip itself never pulls it
-                            // were refused as "on the front grip").
-                            // (17 Dec, later: the grip is only taken while squeezed, so a fresh
-                            // squeeze pulls the magazine when the hand is nearer it than the
-                            // front grip and within 18 cm of its middle.)
-                            by_mag = !Libraries::Move::LeftHandOnFrontGrip() &&
-                                     Libraries::Move::HandNearerMagazine() && to_mag <= 0.18f;
-                        }
-                    }
-                    Libraries::Move::SetHandToMagazine(to_mag);
-                    manual_reload->SetPullByHand(by_mag);
-                    {
-                        static bool was = false;
-                        const bool now = (1 - pad_hand == 0 ? left_grip : right_grip) >= 0.5f;
-                        if (now && !was) {
-                            LOG_INFO(Core_Vr,
-                                     "Manual reload: squeeze {:.2f} m from the magazine's middle "
-                                     "({}; on the front grip: {})",
-                                     to_mag, by_mag ? "can pull it" : "not for pulling",
-                                     Libraries::Move::LeftHandOnFrontGrip());
-                        }
-                        was = now;
-                    }
-                }
-                // Gun 0 (rifle): on top by the ammo counter; gun 1 (pistol): back of the slide.
-                manual_reload->SetRackSpot(Libraries::Move::HeldGunIndex() == 0
-                                               ? Vec3{-0.02f, 0.13f, -0.03f}
-                                               : Vec3{-0.02f, 0.10f, 0.01f});
-                const float game_cm = Libraries::Move::MagazineToWellCm();
-                manual_reload->SetNeedsRack(Libraries::Move::NeedsRack());
-                if (Libraries::Move::TakePouchEmpty()) {
-                    manual_reload->NoFreshMagazine();
-                    LOG_INFO(Core_Vr, "Manual reload: no spare magazines left in the pouch");
-                }
-                {
-                    // The white glow at the charging handle / slide while it wants pulling.
-                    std::optional<XrVector3f> glow;
-                    float part[3];
-                    bool part_known =
-                        Libraries::Move::NeedsRack() && Libraries::Move::RackPartSpot(part);
-                    if (part_known) {
-                        // It comes from the head, in the head's own axes.
-                        XrSpaceLocation eyes{XR_TYPE_SPACE_LOCATION};
-                        part_known =
-                            XR_SUCCEEDED(xrLocateSpace(view_space, local_space, time, &eyes)) &&
-                            (eyes.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
-                            (eyes.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
-                        if (part_known) {
-                            const XrQuaternionf& q = eyes.pose.orientation;
-                            const Vec3 r = Core::Vr::Rotate(Quat{q.x, q.y, q.z, q.w},
-                                                            Vec3{part[0], part[1], part[2]});
-                            part[0] = eyes.pose.position.x + r.x;
-                            part[1] = eyes.pose.position.y + r.y;
-                            part[2] = eyes.pose.position.z + r.z;
-                        }
-                    }
-                    manual_reload->SetRackWorld(part_known
-                                                    ? std::optional<Vec3>{Vec3{part[0], part[1],
-                                                                               part[2]}}
-                                                    : std::nullopt);
-                    if (part_known) {
-                        glow = XrVector3f{part[0], part[1], part[2]};
-                    } else if (Libraries::Move::NeedsRack() && gun_turn) {
-                        const auto w = LocateGrip(pad_hand, time);
-                        if (w) {
-                            const Vec3 h = Core::Vr::Rotate(*gun_turn, manual_reload->RackSpot());
-                            glow = XrVector3f{w->x + h.x, w->y + h.y, w->z + h.z};
-                        }
-                    }
-                    static bool glow_logged = false;
-                    if (glow.has_value() != glow_logged) {
-                        glow_logged = glow.has_value();
-                        if (glow) {
-                            LOG_INFO(Core_Vr,
-                                     "Manual reload: charging handle glow on at ({:.2f} {:.2f} "
-                                     "{:.2f}), head at ({:.2f} {:.2f} {:.2f})",
-                                     glow->x, glow->y, glow->z, head ? head->x : 0.0f,
-                                     head ? head->y : 0.0f, head ? head->z : 0.0f);
-                        } else {
-                            LOG_INFO(Core_Vr, "Manual reload: charging handle glow off");
-                        }
-                    }
-                    // 19 Dec (G: "still got the white orb instead of the part being painted"):
-                    // the orb is left out while the white parts are on (white_parts.txt without
-                    // "off"); the white piece on the part shows what to pull instead.
-                    {
-                        static bool white_parts = true;
-                        static auto checked = std::chrono::steady_clock::time_point{};
-                        const auto now = std::chrono::steady_clock::now();
-                        if (now - checked > std::chrono::seconds(3)) {
-                            checked = now;
-                            white_parts = true;
-                            if (FILE* f = Libraries::Move::OpenTuningFile("white_parts.txt")) {
-                                char line[512];
-                                while (std::fgets(line, sizeof(line), f) != nullptr) {
-                                    if (std::strncmp(line, "off", 3) == 0) {
-                                        white_parts = false;
-                                    }
-                                }
-                                std::fclose(f);
-                            } else {
-                                white_parts = false;
-                            }
-                        }
-                        if (white_parts) {
-                            glow.reset();
-                        }
-                    }
-                    rack_glow.Set(glow);
-                }
-                {
-                    // The rounds in the magazine in the hand, just above it (17 Dec).
-                    std::optional<XrVector3f> tag;
-                    const s32 rounds = Libraries::Move::HandMagazineRounds();
-                    const auto stage_now = manual_reload->GetStage();
-                    if (rounds >= 0 && (manual_reload->HoldingPulled() ||
-                                        stage_now == ManualReload::Stage::Carrying)) {
-                        if (const auto hand = LocateGrip(1 - pad_hand, time)) {
-                            tag = XrVector3f{hand->x, hand->y + 0.10f, hand->z};
-                        }
-                    }
-                    static s32 told = -2;
-                    const s32 now = tag ? rounds : -1;
-                    if (now != told) {
-                        told = now;
-                        LOG_INFO(Core_Vr, "Manual reload: rounds shown over the hand: {}", now);
-                    }
-                    count_tag.SetCount(rounds);
-                    count_tag.Set(tag);
-                }
-                manual_reload->SetGameWell(game_cm >= 0.0f
-                                               ? std::optional<float>{game_cm / 100.0f}
-                                               : std::nullopt);
-            }
-            const auto done = manual_reload->Update(
-                seconds, at(LocateGrip(pad_hand, time)), at(LocateGrip(other_hand, time)), head,
-                other_hand == 0 ? left_grip : right_grip);
-            if (done.let_go_at >= 0.0f) {
-                LOG_INFO(Core_Vr, "Manual reload: pouch magazine let go {:.2f} m from the gun's "
-                                  "magazine well ({})",
-                         done.let_go_at, done.let_go_in ? "counted as in" : "dropped");
-            }
-            if (done.rack_squeeze_at >= 0.0f) {
-                LOG_INFO(Core_Vr, "Manual reload: squeeze {:.2f} m from the charging handle ({})",
-                         done.rack_squeeze_at,
-                         done.rack_squeeze_at <= 0.12f ? "taken: pull back" : "too far");
-            }
-            if (done.racked) {
-                Libraries::Move::SendMagazineEvent(Libraries::Move::MagazineEvent::Rack);
-                LOG_INFO(Core_Vr, "Manual reload: charging handle pulled");
-            }
-            if (done.in_at >= 0.0f) {
-                LOG_INFO(Core_Vr, "Manual reload: pouch magazine in at {:.2f} m from the gun's "
-                                  "magazine well",
-                         done.in_at);
-            }
-            {
-                // A magazine from the pouch already in the hand goes in by itself: the game's
-                // reload is not pressed (it would take another spare one).
-                static bool fresh_press = false;
-                static bool was_pressing = false;
-                if (done.press && !was_pressing) {
-                    fresh_press = Libraries::Move::FreshMagazineInHand();
-                }
-                was_pressing = done.press;
-                if (done.press && !fresh_press) {
-                    buttons |= reload_button;
-                }
-            }
-            {
-                // The magazine just came out: the game drops its own one from the weapon.
-                static ManualReload::Stage last_stage = ManualReload::Stage::Loaded;
-                const auto stage = manual_reload->GetStage();
-                // The magazine in the left hand (17 Dec): the pulled one goes into the hand and
-                // drops when the hand lets go; one from the pouch appears in the hand and goes
-                // into the gun.
-                using Mag = Libraries::Move::MagazineEvent;
-                const bool hand_squeezed = (other_hand == 0 ? left_grip : right_grip) >= 0.5f;
-                static bool held_dropped = true;
-                if (stage == ManualReload::Stage::Empty &&
-                    (last_stage == ManualReload::Stage::Pulling ||
-                     last_stage == ManualReload::Stage::Loaded) &&
-                    manual_reload->HoldingPulled()) {
-                    Libraries::Move::SendMagazineEvent(Mag::Hold);
-                    held_dropped = false;
-                }
-                if (stage == ManualReload::Stage::Empty && !hand_squeezed && !held_dropped) {
-                    Libraries::Move::SendMagazineEvent(Mag::Drop);
-                    held_dropped = true;
-                }
-                if (stage == ManualReload::Stage::Carrying &&
-                    last_stage == ManualReload::Stage::Empty) {
-                    Libraries::Move::SendMagazineEvent(Mag::Fresh);
-                    held_dropped = true;
-                }
-                if (stage == ManualReload::Stage::Empty &&
-                    last_stage == ManualReload::Stage::Carrying) {
-                    Libraries::Move::SendMagazineEvent(Mag::Drop); // let go on the way
-                }
-                if (stage == ManualReload::Stage::Loaded &&
-                    last_stage == ManualReload::Stage::Carrying) {
-                    Libraries::Move::SendMagazineEvent(Mag::Insert);
-                }
-                if (done.returned) {
-                    Libraries::Move::SendMagazineEvent(Mag::Return);
-                    held_dropped = true;
-                } else if (stage == ManualReload::Stage::Loaded &&
-                           last_stage == ManualReload::Stage::Empty && !held_dropped) {
-                    // Loaded again some other way with one still in the hand: it goes (17
-                    // Dec: the Taylor's stayed in the hand, empty, and would not drop).
-                    Libraries::Move::SendMagazineEvent(Mag::Drop);
-                    held_dropped = true;
-                }
-                if (stage == ManualReload::Stage::Pulling &&
-                    last_stage == ManualReload::Stage::Loaded && other_hand == 0) {
-                    Libraries::Move::LearnMagazineHere();
-                }
-                last_stage = stage;
-            }
-            if (done.grip_taken && !mode_controls) {
-                buttons &= ~(other_hand == 0 ? Buttons::L1 : Buttons::R1);
-            }
-            {
-                // For tuning: how far the hands are apart, and from the chest, at each squeeze.
-                const bool squeezed = (other_hand == 0 ? left_grip : right_grip) >= 0.5f;
-                if (squeezed && !reload_grip_was) {
-                    const auto w = LocateGrip(pad_hand, time);
-                    const auto o = LocateGrip(other_hand, time);
-                    if (w && o) {
-                        const float dx = o->x - w->x, dy = o->y - w->y, dz = o->z - w->z;
-                        LOG_INFO(Core_Vr,
-                                 "Manual reload: grip squeezed {:.2f} m from the weapon hand, "
-                                 "{:.2f} m below the head ({}){}",
-                                 std::sqrt(dx * dx + dy * dy + dz * dz),
-                                 head ? head->y - o->y : 0.0f,
-                                 Stages[static_cast<size_t>(manual_reload->GetStage())],
-                                 done.grip_taken ? ", kept from the game" : "");
-                    } else {
-                        LOG_INFO(Core_Vr, "Manual reload: grip squeezed, a hand not seen");
-                    }
-                }
-                reload_grip_was = squeezed;
-            }
-            if (done.buzz != ManualReload::Buzz::None) {
-                Pulse(other_hand, 0.6f, 60'000'000);
-                if (done.buzz == ManualReload::Buzz::BothHands) {
-                    Pulse(pad_hand, 0.8f, 90'000'000);
-                }
-            }
-            if (manual_reload->GetStage() != reload_logged) {
-                reload_logged = manual_reload->GetStage();
-                LOG_INFO(Core_Vr, "Manual reload: {}{}",
-                         Stages[static_cast<size_t>(reload_logged)],
-                         done.press ? " (reload pressed)" : "");
+            for (int i = 0; i < done.pulse_count; ++i) {
+                const ReloadDriver::Pulse& p = done.pulses[i];
+                Pulse(p.gun_hand ? pad_hand : other_hand, p.amplitude, p.nanoseconds);
             }
         }
         if (arm_hook && grip_spaces[0] != XR_NULL_HANDLE) {
@@ -2356,8 +1993,6 @@ struct OpenXrHost::Impl {
         }
         DestroySwapchain();
         banner_quad.Destroy(graphics, QueueMutex());
-        rack_glow.Destroy(graphics, QueueMutex());
-        count_tag.Destroy(graphics, QueueMutex());
         if (instance != XR_NULL_HANDLE) {
             const auto destroy_hand_tracker =
                 GetFunction<PFN_xrDestroyHandTrackerEXT>(instance, "xrDestroyHandTrackerEXT");
@@ -2748,23 +2383,6 @@ struct OpenXrHost::Impl {
                         banner_quad.Layer(session, view_space, graphics, QueueMutex())) {
                     layers[layer_count++] = banner;
                 }
-                if (have_frame && local_space != XR_NULL_HANDLE && view_space != XR_NULL_HANDLE) {
-                    XrSpaceLocation eyes{XR_TYPE_SPACE_LOCATION};
-                    if (XR_SUCCEEDED(xrLocateSpace(view_space, local_space,
-                                                   frame_state.predictedDisplayTime, &eyes)) &&
-                        (eyes.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
-                        if (const auto* glow =
-                                rack_glow.Layer(session, local_space, eyes.pose.position,
-                                                graphics, QueueMutex())) {
-                            layers[layer_count++] = glow;
-                        }
-                        if (const auto* tag =
-                                count_tag.Layer(session, local_space, eyes.pose.position,
-                                                graphics, QueueMutex())) {
-                            layers[layer_count++] = tag;
-                        }
-                    }
-                }
             }
 
             XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
@@ -2978,6 +2596,51 @@ struct OpenXrHost::Impl {
             return *gun_slung;
         }
         return FullVr::Between(*gun_slung, *in_hand, gun.blend);
+    }
+
+    /// A hand's controller where it is held, place and turn, when both are known.
+    std::optional<Pose> LocateGripPose(int hand, XrTime time) {
+        static constexpr XrSpaceLocationFlags Needed =
+            XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT |
+            XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+        XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+        if (grip_spaces[hand] == XR_NULL_HANDLE ||
+            XR_FAILED(xrLocateSpace(grip_spaces[hand], local_space, time, &location)) ||
+            (location.locationFlags & Needed) != Needed) {
+            return std::nullopt;
+        }
+        const XrPosef& p = location.pose;
+        return Pose{{p.position.x, p.position.y, p.position.z},
+                    Normalize(Quat{p.orientation.x, p.orientation.y, p.orientation.z,
+                                   p.orientation.w})};
+    }
+
+    /// What the manual reload is told of the hands this frame.
+    ReloadDriver::Frame ReloadFrame(XrTime time, double seconds, const FullVr::Game& game,
+                                    float other_grip, bool release) {
+        const int other = 1 - pad_hand;
+        ReloadDriver::Frame frame;
+        frame.seconds = seconds;
+        frame.life = game.life;
+        frame.gun_held = gun.held;
+        frame.right_gun = pad_hand == 1;
+        frame.gun_hand = LocateGripPose(pad_hand, time);
+        if (const auto pad = LocatePad(time)) {
+            frame.gun_turn = pad->orientation;
+        }
+        if (const auto hand = LocateGrip(other, time)) {
+            frame.other_hand = Vec3{hand->x, hand->y, hand->z};
+        }
+        frame.other_grip = other_grip;
+        XrSpaceLocation eyes{XR_TYPE_SPACE_LOCATION};
+        if (XR_SUCCEEDED(xrLocateSpace(view_space, local_space, time, &eyes)) &&
+            (eyes.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
+            frame.head = Vec3{eyes.pose.position.x, eyes.pose.position.y, eyes.pose.position.z};
+        }
+        frame.release = release;
+        frame.near_gun = OtherHandByGun(time);
+        frame.on_front_grip = other == 0 && Libraries::Move::LeftHandOnFrontGrip();
+        return frame;
     }
 
     std::optional<XrVector3f> LocateGrip(int hand, XrTime time) {
@@ -3848,9 +3511,9 @@ bool OpenXrHost::Connect() {
         reload.near_weapon = EnvFloat("SHADPS4_VR_RELOAD_NEAR", reload.near_weapon);
         reload.insert = EnvFloat("SHADPS4_VR_RELOAD_INSERT", reload.insert);
         impl->manual_reload.emplace(reload);
-        LOG_INFO(Core_Vr, "Full VR mode on: fixed controls in place of the button map; square (B) "
-                          "waits for the other hand to pull the magazine out by the weapon, take "
-                          "one from the chest and push it in");
+        LOG_INFO(Core_Vr, "Full VR mode on: fixed controls in place of the button map; B "
+                          "releases the magazine, the other hand takes one from the hip, pushes it "
+                          "in and racks the gun when its chamber is empty");
     }
     impl->predict_ms = EnvFloat("SHADPS4_XR_PREDICT_MS", 20.0f);
     impl->lose_after = EnvFloat("SHADPS4_XR_LOSE_AFTER", 0.0f);

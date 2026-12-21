@@ -19,6 +19,8 @@
 #include "core/libraries/audio/audioout_backend.h"
 #include "core/libraries/audio/surround_virtualizer.h"
 #include "core/libraries/kernel/threads.h"
+#include "core/libraries/move/move.h"
+#include "core/vr/vr_cues.h"
 #include "core/vr/vr_runtime.h"
 #ifdef ENABLE_OPENXR_HOST
 #include "core/vr/openxr_host.h"
@@ -140,6 +142,7 @@ public:
     }
 
     ~SDLPortBackend() override {
+        Core::Vr::Cues::Release(this);
         Cleanup();
     }
 
@@ -164,6 +167,10 @@ public:
             }
         } else {
             convert(ptr, internal_buffer, buffer_frames, nullptr);
+        }
+        if (port_type == OrbisAudioOutPort::Main && Libraries::Move::FullModeWanted()) {
+            Core::Vr::Cues::Mix(this, static_cast<float*>(internal_buffer), buffer_frames,
+                                output_channels, sample_rate);
         }
         HandleTiming(current_time);
 
