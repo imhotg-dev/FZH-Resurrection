@@ -239,12 +239,12 @@ ReloadDriver::Output ReloadDriver::Update(const Frame& frame) {
         Libraries::Move::SendMagazineEvent(Mag::Rack);
         Buzz(out, false, 0.9f, 60'000'000);
         Buzz(out, true, 0.6f, 40'000'000);
-        Cues::Play(Cue::HandleBack);
+        Libraries::Move::PlayGunSound(GunSound::HandleBack);
         LOG_INFO(Core_Vr, "Manual reload: handle pulled back {:.3f} m: racked", racked.pull);
         break;
     case RackGesture::Event::Released:
         Buzz(out, false, 0.5f, 30'000'000);
-        Cues::Play(Cue::HandleForward);
+        Libraries::Move::PlayGunSound(GunSound::HandleForward);
         LOG_INFO(Core_Vr, "Manual reload: handle let go");
         break;
     case RackGesture::Event::Dropped:
@@ -289,6 +289,10 @@ ReloadDriver::Output ReloadDriver::Update(const Frame& frame) {
     // The magazine in the free hand (17 Dec): the pulled one goes into the hand and drops when
     // the hand lets go; one from the pouch appears in the hand and goes into the gun.
     const bool hand_squeezed = reload_grip >= 0.5f;
+    if (stage == ManualReload::Stage::Empty && (last_stage == ManualReload::Stage::Pulling ||
+                                                last_stage == ManualReload::Stage::Loaded)) {
+        Libraries::Move::PlayGunSound(GunSound::MagazineOut);
+    }
     if (stage == ManualReload::Stage::Empty &&
         (last_stage == ManualReload::Stage::Pulling || last_stage == ManualReload::Stage::Loaded) &&
         reload.HoldingPulled()) {
@@ -310,12 +314,12 @@ ReloadDriver::Output ReloadDriver::Update(const Frame& frame) {
         Libraries::Move::SendMagazineEvent(Mag::Insert);
         if (fresh_press) {
             // Snapped into the well (the game's own reload, when pressed, plays its own sounds).
-            Cues::Play(Cue::MagazineSeated);
+            Libraries::Move::PlayGunSound(GunSound::MagazineIn);
         }
     }
     if (done.returned) {
         Libraries::Move::SendMagazineEvent(Mag::Return);
-        Cues::Play(Cue::MagazineSeated);
+        Libraries::Move::PlayGunSound(GunSound::MagazineIn);
         held_dropped = true;
     } else if (stage == ManualReload::Stage::Loaded && last_stage == ManualReload::Stage::Empty &&
                !held_dropped) {

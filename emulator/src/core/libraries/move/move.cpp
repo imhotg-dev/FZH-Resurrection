@@ -14,13 +14,17 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 #ifdef _MSC_VER
 #include <intrin.h>
 #include <windows.h>
 #endif
+#include "core/vr/vr_cues.h"
 #include "core/vr/vr_runtime.h"
 #include <string_view>
 
@@ -4198,6 +4202,378 @@ static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
     }
 }
 
+// ---- The game's own sounds for what the hands do to the gun (21 Dec, G: "use the original
+// sounds, they are in the game") ----
+// The game posts them from the gun's reload animations (its RightHandWeaponAnimData and
+// LeftHandWeaponAnimData: ReloadAnim, ReloadFromEmptyAnim, a shotgun's ReloadLoopAnim and
+// ReloadOutroAnim). Each holds the Wwise plugin's AnimNotify_AkEvent notifies, one per action
+// (Event, the AkAudioEvent; Attach Name, root_ue). One is played the game's way: its own Notify
+// (UAnimNotify::Notify, vt+0x240 = 0x1b5e1c0), which runs the blueprint's Received_Notify:
+// GetAkComponent on the gun's mesh, then PostAkEvent. None of these is replicated (the 1.83
+// reflection records give PostAkEvent, GetAkComponent and Received_Notify no net flags): only this
+// player hears it, as with the game's own reload.
+namespace GunSounds {
+
+using Core::Vr::GunSound;
+
+static std::atomic<u32> g_wanted{0};
+static std::atomic<s64> g_wanted_ms{0};
+static constexpr u64 NotifyFn = 0x801b5e1c0ULL;
+
+// A name's text (FName: index, number) from the game's name table (GNames, the pointer at
+// 0x5698040: chunks of 0x4000 entries; an entry's +0 has bit 0 set for wide text, its text at
+// +0x10; read as FName::ToString 0x5d92c0 does).
+static std::string NameText(u64 name) {
+    const s32 index = static_cast<s32>(name & 0xffffffffULL);
+    const u32 number = static_cast<u32>(name >> 32);
+    if (index < 0 || index >= 0x200000 || !Readable(0x805698040ULL, 8)) {
+        return {};
+    }
+    const u64 table = *reinterpret_cast<const u64*>(0x805698040ULL);
+    const u64 chunk_at = table + static_cast<u64>(index >> 14) * 8;
+    if (table < 0x10000 || !Readable(chunk_at, 8)) {
+        return {};
+    }
+    const u64 chunk = *reinterpret_cast<const u64*>(chunk_at);
+    const u64 entry_at = chunk + static_cast<u64>(index & 0x3fff) * 8;
+    if (chunk < 0x10000 || !Readable(entry_at, 8)) {
+        return {};
+    }
+    const u64 entry = *reinterpret_cast<const u64*>(entry_at);
+    if (entry < 0x10000 || !Readable(entry, 0x12)) {
+        return {};
+    }
+    const bool wide = (*reinterpret_cast<const u32*>(entry) & 1) != 0;
+    const u64 width = wide ? 2 : 1;
+    std::string text;
+    for (u64 i = 0; i < 128 && Readable(entry + 0x10 + i * width, width); ++i) {
+        const u32 c = wide ? *reinterpret_cast<const u16*>(entry + 0x10 + i * 2)
+                           : *reinterpret_cast<const u8*>(entry + 0x10 + i);
+        if (c == 0) {
+            break;
+        }
+        text += c < 0x80 ? static_cast<char>(c) : '?';
+    }
+    if (number != 0) {
+        text += fmt::format("_{}", number - 1);
+    }
+    return text;
+}
+
+static std::string ObjectName(u64 object) {
+    return object >= 0x1000000000ULL && Readable(object, 0x20)
+               ? NameText(*reinterpret_cast<const u64*>(object + 0x18))
+               : std::string{"?"};
+}
+
+// A property of a class or struct, or of one it derives from (SuperStruct +0x30), by name; 0 when
+// there is none or it is not of the type named.
+static u64 FindProperty(u64 owner, const char16_t* name, u64 type) {
+    const u64 wanted = Pieces::Name(name);
+    for (u64 s = owner; s >= 0x1000000000ULL && Readable(s, 0x38);
+         s = *reinterpret_cast<const u64*>(s + 0x30)) {
+        const u64 prop =
+            reinterpret_cast<Pieces::FindFast>(0x8007e89e0ULL)(0, s, wanted, false, false, 0, 0);
+        if (prop >= 0x1000000000ULL && Readable(prop, 0x78)) {
+            return Pieces::ClassName(prop) == type ? prop : 0;
+        }
+    }
+    return 0;
+}
+static u32 OffsetOf(u64 prop) {
+    return prop != 0 ? *reinterpret_cast<const u32*>(prop + 0x44) : 0;
+}
+// What a struct or array property holds (UStructProperty::Struct, UArrayProperty::Inner: +0x70).
+static u64 Held(u64 prop) {
+    return prop != 0 ? *reinterpret_cast<const u64*>(prop + 0x70) : 0;
+}
+
+struct Types {
+    u64 object = Pieces::Name(u"ObjectProperty");
+    u64 structure = Pieces::Name(u"StructProperty");
+    u64 array = Pieces::Name(u"ArrayProperty");
+    u64 number = Pieces::Name(u"FloatProperty");
+    u64 script_struct = Pieces::Name(u"ScriptStruct");
+    u64 ak_notify = Pieces::Name(u"AnimNotify_AkEvent_C");
+    u64 ak_event = Pieces::Name(u"AkAudioEvent");
+};
+static const Types& Type() {
+    static const Types types;
+    return types;
+}
+
+struct Sound {
+    Kept notify{};
+    u64 anim{};
+    std::string event;
+    std::string anim_name;
+    float at{};
+};
+struct GunSet {
+    Kept gun{};
+    std::string gun_name;
+    std::array<std::optional<Sound>, 4> sounds{};
+    std::string missing; // why nothing was found, if so
+};
+
+// The notifies of an animation (AnimSequenceBase Notifies +0x78, FAnimNotifyEvent 0xa8 bytes:
+// Notify +0x48, LinkValue +0x24 in the 1.83 records; looked up by name and checked).
+struct Notifies {
+    u32 list{};
+    u32 size{};
+    u32 notify{};
+    u32 at{};
+    bool known{};
+};
+static const Notifies& NotifiesLayout(u64 anim) {
+    static Notifies layout;
+    static bool looked = false;
+    if (looked || anim < 0x1000000000ULL || !Readable(anim, 0x20)) {
+        return layout;
+    }
+    looked = true;
+    const Types& t = Type();
+    const u64 list = FindProperty(*reinterpret_cast<const u64*>(anim + 0x10), u"Notifies", t.array);
+    const u64 inner = Held(list);
+    const u64 event = inner >= 0x1000000000ULL && Readable(inner, 0x78) &&
+                              Pieces::ClassName(inner) == t.structure
+                          ? Held(inner)
+                          : 0;
+    if (event >= 0x1000000000ULL && Pieces::ClassName(event) == t.script_struct) {
+        layout.list = OffsetOf(list);
+        layout.size = *reinterpret_cast<const u32*>(inner + 0x34);
+        layout.notify = OffsetOf(FindProperty(event, u"Notify", t.object));
+        layout.at = OffsetOf(FindProperty(event, u"LinkValue", t.number));
+        layout.known = layout.list != 0 && layout.size >= 0x50 && layout.size <= 0x200 &&
+                       layout.notify != 0 && layout.notify + 8 <= layout.size &&
+                       layout.at + 4 <= layout.size;
+    }
+    LOG_INFO(Lib_Move,
+             "Gun sounds: animation notifies {} (list +{:#x}, {:#x} bytes each, notify +{:#x}, "
+             "time +{:#x})",
+             layout.known ? "found" : "not found", layout.list, layout.size, layout.notify,
+             layout.at);
+    return layout;
+}
+
+struct NotifyAt {
+    u64 notify{};
+    u64 anim{};
+};
+
+// The gun's reload animations, its gun hand's first, each once.
+static std::vector<u64> ReloadAnims(u64 gun) {
+    const Types& t = Type();
+    const u64 cls = *reinterpret_cast<const u64*>(gun + 0x10);
+    std::vector<u64> anims;
+    const auto add = [&](u64 anim) {
+        if (anim >= 0x1000000000ULL && Readable(anim, 0x20) &&
+            std::find(anims.begin(), anims.end(), anim) == anims.end()) {
+            anims.push_back(anim);
+        }
+    };
+    const std::array<const char16_t*, 2> sides =
+        GunHandRight() ? std::array{u"RightHandWeaponAnimData", u"LeftHandWeaponAnimData"}
+                       : std::array{u"LeftHandWeaponAnimData", u"RightHandWeaponAnimData"};
+    for (const char16_t* side : sides) {
+        const u64 prop = FindProperty(cls, side, t.structure);
+        const u64 data = Held(prop);
+        if (data < 0x1000000000ULL || Pieces::ClassName(data) != t.script_struct) {
+            continue;
+        }
+        const u64 base = gun + OffsetOf(prop);
+        const auto object = [&](const char16_t* name) {
+            const u64 p = FindProperty(data, name, t.object);
+            return p != 0 && Readable(base + OffsetOf(p), 8)
+                       ? *reinterpret_cast<const u64*>(base + OffsetOf(p))
+                       : 0;
+        };
+        add(object(u"ReloadAnim"));
+        add(object(u"ReloadFromEmptyAnim"));
+        if (const u64 loops = FindProperty(data, u"ReloadLoopAnim", t.array);
+            loops != 0 && Readable(base + OffsetOf(loops), 0x10)) {
+            const u64 list = *reinterpret_cast<const u64*>(base + OffsetOf(loops));
+            const s32 count = *reinterpret_cast<const s32*>(base + OffsetOf(loops) + 8);
+            for (s32 i = 0; i < count && i < 8 && Readable(list + i * 8, 8); ++i) {
+                add(reinterpret_cast<const u64*>(list)[i]);
+            }
+        }
+        add(object(u"ReloadOutroAnim"));
+    }
+    return anims;
+}
+
+static GunSet Resolve(u64 gun) {
+    GunSet set;
+    set.gun = Keep(gun);
+    set.gun_name = ObjectName(*reinterpret_cast<const u64*>(gun + 0x10));
+    const Types& t = Type();
+    const std::vector<u64> anims = ReloadAnims(gun);
+    if (anims.empty()) {
+        set.missing = "no reload animation found on the gun";
+        return set;
+    }
+    const Notifies& layout = NotifiesLayout(anims.front());
+    if (!layout.known) {
+        set.missing = "the animations' notifies were not found";
+        return set;
+    }
+    std::deque<std::string> names; // (a deque: the views into it stay put)
+    Core::Vr::GunSoundChoice<NotifyAt> choice;
+    u64 event_class = 0;
+    u32 event_at = 0;
+    int events = 0;
+    for (const u64 anim : anims) {
+        std::vector<Core::Vr::ReloadEvent<NotifyAt>> found;
+        if (!Readable(anim + layout.list, 0x10)) {
+            continue;
+        }
+        const u64 list = *reinterpret_cast<const u64*>(anim + layout.list);
+        const s32 count = *reinterpret_cast<const s32*>(anim + layout.list + 8);
+        for (s32 i = 0; i < count && i < 64; ++i) {
+            const u64 entry = list + static_cast<u64>(i) * layout.size;
+            if (!Readable(entry, layout.size)) {
+                break;
+            }
+            const u64 notify = *reinterpret_cast<const u64*>(entry + layout.notify);
+            if (notify < 0x1000000000ULL || Pieces::ClassName(notify) != t.ak_notify) {
+                continue;
+            }
+            const u64 cls = *reinterpret_cast<const u64*>(notify + 0x10);
+            if (cls != event_class) {
+                event_class = cls;
+                event_at = OffsetOf(FindProperty(cls, u"Event", t.object));
+            }
+            const u64 event = event_at != 0 && Readable(notify + event_at, 8)
+                                  ? *reinterpret_cast<const u64*>(notify + event_at)
+                                  : 0;
+            if (event < 0x1000000000ULL || Pieces::ClassName(event) != t.ak_event) {
+                continue;
+            }
+            names.push_back(ObjectName(event));
+            found.push_back({*reinterpret_cast<const float*>(entry + layout.at), names.back(),
+                             NotifyAt{notify, anim}});
+            ++events;
+        }
+        choice.Offer(std::move(found));
+    }
+    for (u32 s = 0; s < static_cast<u32>(GunSound::Count); ++s) {
+        if (const auto pick = choice.Of(static_cast<GunSound>(s))) {
+            set.sounds[s] = Sound{Keep(pick->handle.notify), pick->handle.anim,
+                                  std::string{pick->name}, ObjectName(pick->handle.anim),
+                                  pick->at};
+        }
+    }
+    if (events == 0) {
+        set.missing = fmt::format("no sound events in its {} reload animations", anims.size());
+    }
+    std::string told;
+    for (u32 s = 0; s < static_cast<u32>(GunSound::Count); ++s) {
+        const auto& sound = set.sounds[s];
+        told += fmt::format("; {}: {}", Core::Vr::GunSoundNames[s],
+                            sound ? fmt::format("{} ({} at {:.2f} s)", sound->event,
+                                                sound->anim_name, sound->at)
+                                  : std::string{"none"});
+    }
+    LOG_INFO(Lib_Move, "Gun sounds: {} {:#x}, {} reload animations, {} sound events{}",
+             set.gun_name, gun, anims.size(), events, told);
+    return set;
+}
+
+static const GunSet* Of(u64 gun) {
+    static std::array<GunSet, 4> sets{};
+    static size_t next = 0;
+    for (GunSet& set : sets) {
+        if (set.gun.at == gun) {
+            if (StillThere(set.gun)) {
+                return &set;
+            }
+            set = {};
+        }
+    }
+    GunSet& set = sets[next++ % sets.size()];
+    set = Resolve(gun);
+    return &set;
+}
+
+static void Fallback(GunSound sound, const std::string& gun, std::string_view why) {
+    using Core::Vr::Cue;
+    static constexpr std::array<Cue, 4> Cues{Cue::Count, Cue::MagazineSeated, Cue::HandleBack,
+                                             Cue::HandleForward};
+    const Cue cue = Cues[static_cast<u32>(sound)];
+    LOG_INFO(Lib_Move, "Gun sounds: {}: {} ({}): {}",
+             Core::Vr::GunSoundNames[static_cast<u32>(sound)], why, gun,
+             cue != Cue::Count ? "the synthesised click instead" : "no sound");
+    if (cue != Cue::Count) {
+        Core::Vr::Cues::Play(cue);
+    }
+}
+
+static void Play(const GunSet& set, u64 gun, GunSound sound) {
+    const auto& found = set.sounds[static_cast<u32>(sound)];
+    if (!found) {
+        Fallback(sound, set.gun_name,
+                 set.missing.empty() ? "the gun's reload has no sound for it" : set.missing);
+        return;
+    }
+    const u64 mesh = Readable(gun + 0x3c8, 8) ? *reinterpret_cast<const u64*>(gun + 0x3c8) : 0;
+    if (!StillThere(found->notify) || !Readable(found->anim, 0x20)) {
+        Fallback(sound, set.gun_name, "its notify is gone");
+        return;
+    }
+    if (mesh < 0x1000000000ULL || !Readable(mesh, 0x20) ||
+        !InTitleData(*reinterpret_cast<const u64*>(mesh))) {
+        Fallback(sound, set.gun_name, "the gun's mesh was not found");
+        return;
+    }
+    const u64 vt = *reinterpret_cast<const u64*>(found->notify.at);
+    const u64 fn = InTitleData(vt) && Readable(vt + 0x240, 8)
+                       ? *reinterpret_cast<const u64*>(vt + 0x240)
+                       : 0;
+    if (fn != NotifyFn) {
+        Fallback(sound, set.gun_name,
+                 fmt::format("its notify's Notify is {:#x}, not {:#x}", fn, NotifyFn));
+        return;
+    }
+    using Notify = void(PS4_SYSV_ABI*)(u64, u64, u64);
+    reinterpret_cast<Notify>(fn)(found->notify.at, mesh, found->anim);
+    LOG_INFO(Lib_Move, "Gun sounds: {}: the game's {} posted ({}, from its {} at {:.2f} s, on mesh "
+                       "{:#x})",
+             Core::Vr::GunSoundNames[static_cast<u32>(sound)], found->event, set.gun_name,
+             found->anim_name, found->at, mesh);
+}
+
+// On the game's thread, with the gun in the hands (0: none found).
+static void Tend(u64 gun) {
+    const u32 wanted = g_wanted.exchange(0);
+    if (wanted == 0) {
+        return;
+    }
+    const s64 late = RackNowMs() - g_wanted_ms.load();
+    for (u32 s = 0; s < static_cast<u32>(GunSound::Count); ++s) {
+        if ((wanted & (1u << s)) == 0) {
+            continue;
+        }
+        const auto sound = static_cast<GunSound>(s);
+        if (late > 500) {
+            LOG_INFO(Lib_Move, "Gun sounds: {}: {} ms late, not played",
+                     Core::Vr::GunSoundNames[s], late);
+        } else if (gun < 0x1000000000ULL || !Readable(gun, 0x3d0) ||
+                   !InTitleData(*reinterpret_cast<const u64*>(gun))) {
+            Fallback(sound, "?", "no gun in the hands found");
+        } else {
+            Play(*Of(gun), gun, sound);
+        }
+    }
+}
+
+} // namespace GunSounds
+
+void PlayGunSound(Core::Vr::GunSound sound) {
+    GunSounds::g_wanted_ms.store(RackNowMs());
+    GunSounds::g_wanted.fetch_or(1u << static_cast<u32>(sound));
+}
+
 // The free left arm reaches as far on every body: a female body's arms are shorter (the
 // character's DefaultMeshArmLength, found by name: 58 on the male body, 56 on the female one), so
 // away from the front grip the arm is stretched by FullVr::ArmReach. The property is found once in
@@ -4367,6 +4743,7 @@ static void TendWeapon(u64 anim) {
     }
     const bool eject = g_eject_wanted.exchange(false);
     const bool events = g_mag_events_waiting.load();
+    const bool sounds = GunSounds::g_wanted.load() != 0;
     // Every frame: what the held gun needs, shown on it.
     if (world_now != 0 && FullModeWanted()) {
         WeaponMarkers(world_now);
@@ -4379,7 +4756,7 @@ static void TendWeapon(u64 anim) {
         SoftenLeftHandSwitch(anim);
         TendArmReach(pawn_now);
     }
-    if (!eject && !events && n % 60 != 0) {
+    if (!eject && !events && !sounds && n % 60 != 0) {
         return;
     }
     const u64 pawn = reinterpret_cast<WeakGet>(0x800803df0ULL)(anim + 0x4d0);
@@ -4430,6 +4807,7 @@ static void TendWeapon(u64 anim) {
         }
     }
     u64 weapon = 0;
+    u64 held = 0;
     if (pawn != 0) {
         // The pawn's Weapons array (+0x1928: data, count), seen 17 Dec: two guns of one class.
         // Each gun's bAutoReloadOnFirePressed (+0x7a9) is switched off: reloading is by hand.
@@ -4521,6 +4899,7 @@ static void TendWeapon(u64 anim) {
             }
             if (g_held_gun < count) {
                 weapon = reinterpret_cast<const u64*>(list)[g_held_gun];
+                held = weapon;
                 if (events) {
                     HandleMagazineEvents(anim, weapon);
                 }
@@ -4601,6 +4980,9 @@ static void TendWeapon(u64 anim) {
                 }
             }
         }
+    }
+    if (sounds) {
+        GunSounds::Tend(held);
     }
     if (pawn == 0 || weapon == 0) {
         return;

@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Checks of Core::Vr::RackGesture, ManualReload's magazine going in and Core::Vr::CueSynth, run by
-// vr_checks.
+// Checks of Core::Vr::RackGesture, ManualReload's magazine going in, Core::Vr::CueSynth and the
+// choice of the game's own gun sounds, run by vr_checks.
 
 #include <cmath>
 #include <cstdio>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "core/vr/full_vr_controls.h"
+#include "core/vr/gun_sounds.h"
 #include "core/vr/manual_reload.h"
 #include "core/vr/rack_gesture.h"
 #include "core/vr/vr_cues.h"
@@ -377,6 +380,144 @@ void CuesAreShortAndQuiet() {
     CHECK(others_silent);
 }
 
+// The events of the guns' reload animations as the 1.83 pak has them (time in seconds, name; the
+// handle is the event's place in the list).
+using Event = Core::Vr::ReloadEvent<int>;
+using Choice = Core::Vr::GunSoundChoice<int>;
+using Core::Vr::GunSound;
+
+std::vector<Event> Events(std::initializer_list<std::pair<float, std::string_view>> list,
+                          int first = 0) {
+    std::vector<Event> events;
+    for (const auto& [at, name] : list) {
+        events.push_back({at, name, first++});
+    }
+    return events;
+}
+
+std::string_view Chosen(const Choice& choice, GunSound sound) {
+    const auto pick = choice.Of(sound);
+    return pick ? pick->name : std::string_view{};
+}
+
+void EveryGunHasTheGamesOwnSounds() {
+    using Core::Vr::KindOfEvent;
+    CHECK(KindOfEvent("WE_sfx_USP_Bolt_Clip_In")->sound == GunSound::MagazineIn);
+    CHECK(KindOfEvent("WE_sfx_USP_Bolt_Clip_Out")->sound == GunSound::MagazineOut);
+    CHECK(KindOfEvent("WE_sfx_MP5_Bolt_Open")->sound == GunSound::HandleBack);
+    CHECK(KindOfEvent("WE_Sfx_SPAS_Slide_Forward")->sound == GunSound::HandleForward);
+    CHECK(KindOfEvent("WE_SFX_M15_Bolt_Stop_Slap")->rank == 1);
+    CHECK(!KindOfEvent("WE_sfx_Rifle_Mag_Impact_Concrete"));
+    CHECK(!KindOfEvent("WE_Sfx_Python_Push_Button_Clip"));
+
+    // M15: its reload has all four; the one from empty only slaps the bolt stop.
+    Choice m15;
+    m15.Offer(Events({{0.058f, "WE_sfx_m15_Clip_Out"},
+                      {0.712f, "WE_sfx_m15_Clip_In"},
+                      {1.566f, "WE_sfx_m15_Bolt_Forward"},
+                      {1.335f, "WE_sfx_m15_Bolt_Back"}}));
+    m15.Offer(Events({{0.08f, "WE_sfx_m15_Clip_Out"},
+                      {0.718f, "WE_sfx_m15_Clip_In"},
+                      {1.331f, "WE_SFX_M15_Bolt_Stop_Slap"}},
+                     10));
+    CHECK(Chosen(m15, GunSound::MagazineOut) == "WE_sfx_m15_Clip_Out");
+    CHECK(m15.Of(GunSound::MagazineOut)->animation == 0);
+    CHECK(Chosen(m15, GunSound::MagazineIn) == "WE_sfx_m15_Clip_In");
+    CHECK(Chosen(m15, GunSound::HandleBack) == "WE_sfx_m15_Bolt_Back");
+    CHECK(Chosen(m15, GunSound::HandleForward) == "WE_sfx_m15_Bolt_Forward");
+    CHECK(m15.Of(GunSound::HandleForward)->handle == 2);
+
+    // MP5: open, close, magazine in, close again: the handle is the first open and close.
+    Choice mp5;
+    mp5.Offer(Events({{0.099f, "WE_sfx_MP5_Clip_Out"},
+                      {0.463f, "WE_sfx_MP5_Bolt_Open"},
+                      {0.664f, "WE_sfx_MP5_Bolt_Close"},
+                      {1.365f, "WE_sfx_MP5_Clip_In"},
+                      {1.701f, "WE_sfx_MP5_Bolt_Close"}}));
+    CHECK(Chosen(mp5, GunSound::HandleBack) == "WE_sfx_MP5_Bolt_Open");
+    CHECK(mp5.Of(GunSound::HandleForward)->handle == 2);
+
+    // FN P90: close, open, close: forward is the close after the open.
+    Choice p90;
+    p90.Offer(Events({{0.466f, "WE_sfx_MP5_Clip_Out"},
+                      {1.339f, "WE_sfx_MP5_Clip_In"},
+                      {1.671f, "WE_sfx_MP5_Bolt_Close"},
+                      {2.051f, "WE_sfx_MP5_Bolt_Open"},
+                      {2.156f, "WE_sfx_MP5_Bolt_Close"}}));
+    CHECK(p90.Of(GunSound::HandleForward)->handle == 4);
+
+    // M1A: the bolt released with the magazine out comes before the handle's pull and release.
+    Choice m1a;
+    m1a.Offer(Events({{0.047f, "WE_sfx_m15_Clip_Out"},
+                      {0.968f, "WE_sfx_USP_Bolt_Forward"},
+                      {1.227f, "WE_sfx_m15_Clip_In"},
+                      {1.765f, "WE_sfx_m15_Bolt_Back"},
+                      {1.965f, "WE_sfx_m15_Bolt_Forward"}}));
+    CHECK(Chosen(m1a, GunSound::HandleForward) == "WE_sfx_m15_Bolt_Forward");
+
+    // Colt 1911: only its reload from empty pulls the slide; the pair comes from there.
+    Choice colt;
+    colt.Offer(Events({{0.167f, "WE_sfx_Deagle_Clip_Out"},
+                       {0.704f, "WE_sfx_USP_Bolt_Forward"},
+                       {0.959f, "WE_sfx_Deagle_Clip_In"}}));
+    colt.Offer(Events({{0.166f, "WE_sfx_Deagle_Clip_Out"},
+                       {0.729f, "WE_sfx_USP_Bolt_Back"},
+                       {0.954f, "WE_sfx_Deagle_Clip_In"},
+                       {1.533f, "WE_sfx_Deagle_Bolt_Forward"}},
+                      10));
+    CHECK(Chosen(colt, GunSound::HandleBack) == "WE_sfx_USP_Bolt_Back");
+    CHECK(Chosen(colt, GunSound::HandleForward) == "WE_sfx_Deagle_Bolt_Forward");
+    CHECK(colt.Of(GunSound::MagazineIn)->animation == 0);
+
+    // Sten: no handle in its reload, none paired anywhere but in the one from empty.
+    Choice sten;
+    sten.Offer(Events({{0.237f, "WE_sfx_MP5_Clip_Out"}, {1.254f, "WE_sfx_AK47_Clip_In"}}));
+    sten.Offer(Events({{0.239f, "WE_sfx_MP5_Clip_Out"},
+                       {1.255f, "WE_sfx_AK47_Clip_In"},
+                       {1.829f, "WE_sfx_MP5_Bolt_Open"},
+                       {2.004f, "WE_sfx_MP5_Bolt_Close"}},
+                      10));
+    CHECK(Chosen(sten, GunSound::HandleBack) == "WE_sfx_MP5_Bolt_Open");
+    CHECK(sten.Of(GunSound::HandleForward)->handle == 13);
+
+    // SPAS: a shell for a magazine, the pump from the reload's end; nothing for magazine out.
+    Choice spas;
+    spas.Offer(Events({{0.9f, "WE_SFX_SingleShotGunShell_Load"}}));
+    spas.Offer(Events({{0.506f, "WE_SFX_SingleShotGunShell_Load"}}, 10));
+    spas.Offer(Events({{0.733f, "WE_Sfx_SPAS_Slide_Back"}, {0.83f, "WE_Sfx_SPAS_Slide_Forward"}},
+                      20));
+    CHECK(!spas.Of(GunSound::MagazineOut));
+    CHECK(spas.Of(GunSound::MagazineIn)->handle == 0);
+    CHECK(Chosen(spas, GunSound::HandleBack) == "WE_Sfx_SPAS_Slide_Back");
+    CHECK(Chosen(spas, GunSound::HandleForward) == "WE_Sfx_SPAS_Slide_Forward");
+
+    // Honey Badger from empty alone: no handle pulled, the bolt stop for forward.
+    Choice badger;
+    badger.Offer(Events({{0.134f, "WE_sfx_AK47_Clip_Out"},
+                         {0.832f, "WE_sfx_AK47_Clip_In"},
+                         {1.271f, "WE_SFX_M15_Bolt_Stop_Slap"}}));
+    CHECK(!badger.Of(GunSound::HandleBack));
+    CHECK(Chosen(badger, GunSound::HandleForward) == "WE_SFX_M15_Bolt_Stop_Slap");
+
+    // Python: the revolver's rounds out and in; no handle.
+    Choice python;
+    python.Offer(Events({{0.14f, "WE_Sfx_Python_Cylinder_Open"},
+                         {0.53f, "WE_Sfx_Python_Push_Button_Clip"},
+                         {0.685f, "WE_Sfx_Python_Cylinder_Empty"},
+                         {1.345f, "WE_Sfx_Python_Cylinder_Load"},
+                         {1.921f, "WE_Sfx_Python_Cylinder_Close"}}));
+    CHECK(Chosen(python, GunSound::MagazineOut) == "WE_Sfx_Python_Cylinder_Empty");
+    CHECK(Chosen(python, GunSound::MagazineIn) == "WE_Sfx_Python_Cylinder_Load");
+    CHECK(!python.Of(GunSound::HandleBack) && !python.Of(GunSound::HandleForward));
+
+    // Nothing offered: nothing chosen.
+    Choice none;
+    none.Offer({});
+    for (std::uint32_t s = 0; s < static_cast<std::uint32_t>(GunSound::Count); ++s) {
+        CHECK(!none.Of(static_cast<GunSound>(s)));
+    }
+}
+
 } // namespace
 
 int ManualReloadChecks() {
@@ -391,6 +532,7 @@ int ManualReloadChecks() {
     TwentyRacksOfEveryKind();
     AMagazineGoesInGenerously();
     CuesAreShortAndQuiet();
+    EveryGunHasTheGamesOwnSounds();
     if (failures != 0) {
         std::printf("manual reload: %d checks failed\n", failures);
         return 1;

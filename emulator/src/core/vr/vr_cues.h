@@ -9,8 +9,9 @@
 
 namespace Core::Vr {
 
-/// Short mechanical sounds for what the hands do to the gun in the full VR mode (the title only
-/// plays its own when its reload button is pressed). Made here and mixed into the game's main
+/// Short mechanical sounds for what the hands do to the gun in the full VR mode: taking hold of
+/// the handle (the game has no sound for it), and the others only for a gun whose own sound
+/// cannot be played (see Libraries::Move::PlayGunSound). Made here and mixed into the game's main
 /// audio output, so they are heard by this player only.
 enum class Cue : std::uint32_t { HandleTaken, HandleBack, HandleForward, MagazineSeated, Count };
 

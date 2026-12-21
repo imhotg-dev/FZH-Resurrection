@@ -7,6 +7,7 @@
 #include "common/types.h"
 #include "core/libraries/system/userservice.h"
 #include "core/vr/full_vr_controls.h"
+#include "core/vr/gun_sounds.h"
 
 namespace Core::Loader {
 class SymbolsResolver;
@@ -140,4 +141,9 @@ float MagazineToWellCm();
 
 /// The left controller's grip button is held (a firm hold on the front grip).
 void SetLeftGripHeld(bool held);
+
+/// The hands did this to the held gun: the game plays its own sound for it, the one that gun's
+/// reload animations post (on the game's thread, at its next arm update), or the synthesised
+/// cue where the game has none for that gun.
+void PlayGunSound(Core::Vr::GunSound sound);
 } // namespace Libraries::Move
