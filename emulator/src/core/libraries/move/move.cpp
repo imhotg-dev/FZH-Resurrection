@@ -2968,6 +2968,7 @@ namespace GunSounds {
 static std::string ObjectName(u64 object);
 }
 static bool PauseMenuOpen(u64 controller);
+static void LogWalking(u64 pawn);
 
 static void TendModeState() {
     using WeakGet = u64(PS4_SYSV_ABI*)(u64);
@@ -2995,6 +2996,7 @@ static void TendModeState() {
             };
             const bool knocked = p[0x1a79] != 0;
             game.menu_open = PauseMenuOpen(controller_k.at);
+            LogWalking(pawn);
             KeepDominantHand(pawn, slot(0xc90, 0x803813bd0ULL));
             game.in_match = true;
             game.eagle_eye = *reinterpret_cast<const u64*>(pawn + 0x1e00) != 0 && !knocked;
@@ -4649,6 +4651,77 @@ static bool PauseMenuOpen(u64 controller) {
     }
     return mask != 0 && Readable(controller + at, 1) &&
            (*reinterpret_cast<const u8*>(controller + at) & mask) != 0;
+}
+
+// How fast the character walks and what the game allows it (live, 21 Dec: "I walk very slowly"
+// with the stick pushed all the way): told every two seconds while it moves, from the character's
+// movement component and the speed rules found by name (0 or -1: not found).
+static void LogWalking(u64 pawn) {
+    static u64 for_class = 0;
+    static u32 comp_at = 0, velocity_at = 0, max_at = 0, crouched_at = 0;
+    static u32 pawn_floats[4]{};
+    static u32 sprint_at = 0;
+    static u8 sprint_mask = 0;
+    static constexpr std::array<const char16_t*, 4> Floats{
+        u"MoveSpeedMultiplier", u"MovementSpeedMultiplier", u"PawnMaxWalkSpeed",
+        u"PawnMaxCrouchWalkSpeed"};
+    static s64 told_ms = 0;
+    const s64 now = RackNowMs();
+    if (now - told_ms < 2000 || pawn < 0x1000000000ULL || !Readable(pawn, 0x20)) {
+        return;
+    }
+    const u64 cls = *reinterpret_cast<const u64*>(pawn + 0x10);
+    if (cls != for_class) {
+        for_class = cls;
+        const u64 number = Pieces::Name(u"FloatProperty");
+        comp_at = GunSounds::OffsetOf(
+            GunSounds::FindProperty(cls, u"CharacterMovement", Pieces::Name(u"ObjectProperty")));
+        velocity_at = max_at = crouched_at = 0;
+        const u64 comp = comp_at != 0 ? *reinterpret_cast<const u64*>(pawn + comp_at) : 0;
+        if (comp >= 0x1000000000ULL && Readable(comp, 0x20)) {
+            const u64 comp_cls = *reinterpret_cast<const u64*>(comp + 0x10);
+            velocity_at = GunSounds::OffsetOf(
+                GunSounds::FindProperty(comp_cls, u"Velocity", Pieces::Name(u"StructProperty")));
+            max_at = GunSounds::OffsetOf(GunSounds::FindProperty(comp_cls, u"MaxWalkSpeed", number));
+            crouched_at = GunSounds::OffsetOf(
+                GunSounds::FindProperty(comp_cls, u"MaxWalkSpeedCrouched", number));
+        }
+        for (size_t i = 0; i < Floats.size(); ++i) {
+            pawn_floats[i] = GunSounds::OffsetOf(GunSounds::FindProperty(cls, Floats[i], number));
+        }
+        const u64 sprint = GunSounds::FindProperty(cls, u"bSprinting", Pieces::Name(u"BoolProperty"));
+        sprint_at = sprint != 0
+                        ? GunSounds::OffsetOf(sprint) + *reinterpret_cast<const u8*>(sprint + 0x71)
+                        : 0;
+        sprint_mask = sprint != 0 ? *reinterpret_cast<const u8*>(sprint + 0x73) : 0;
+    }
+    const u64 comp = comp_at != 0 && Readable(pawn + comp_at, 8)
+                         ? *reinterpret_cast<const u64*>(pawn + comp_at)
+                         : 0;
+    if (comp < 0x1000000000ULL || velocity_at == 0 || !Readable(comp + velocity_at, 12)) {
+        return;
+    }
+    const float* v = reinterpret_cast<const float*>(comp + velocity_at);
+    const float speed = std::sqrt(v[0] * v[0] + v[1] * v[1]);
+    if (!(speed > 10.0f)) {
+        return;
+    }
+    told_ms = now;
+    const auto number = [](u64 base, u32 at) {
+        return at != 0 && Readable(base + at, 4) ? *reinterpret_cast<const float*>(base + at)
+                                                 : -1.0f;
+    };
+    const int sprinting = sprint_mask != 0 && Readable(pawn + sprint_at, 1)
+                              ? (*reinterpret_cast<const u8*>(pawn + sprint_at) & sprint_mask) != 0
+                              : -1;
+    LOG_INFO(Lib_Move,
+             "VR mode: walking at {:.0f} cm/s (max walk {:.0f}, crouched {:.0f}; the character's "
+             "multipliers {:.2f} {:.2f}, its max walk {:.0f}, crouch walk {:.0f}; sprinting {}; "
+             "head at {:.0f} cm; gun arm free {:.0f}%)",
+             speed, number(comp, max_at), number(comp, crouched_at), number(pawn, pawn_floats[0]),
+             number(pawn, pawn_floats[1]), number(pawn, pawn_floats[2]),
+             number(pawn, pawn_floats[3]), sprinting, g_game_head_z.load(),
+             g_arm_free.load() * 100.0f);
 }
 
 void PlayGunSound(Core::Vr::GunSound sound) {
