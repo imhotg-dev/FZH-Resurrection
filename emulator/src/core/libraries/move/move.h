@@ -97,6 +97,10 @@ void RequestEjectMagazine();
 /// when not known lately.
 bool SeenFreeHandShift(float out[3]);
 
+/// The gun hangs with its arm all the way free of it: the game's own gun is hidden (a copy is
+/// shown where it hangs), so the game can be told it is held ready.
+bool GunArmFree();
+
 /// The free arm has the free hand on the weapon's front grip.
 bool FreeHandOnFrontGrip();
 /// The free hand is nearer the gun's magazine than its front grip.

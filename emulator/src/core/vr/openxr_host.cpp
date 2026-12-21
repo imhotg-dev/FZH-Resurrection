@@ -465,6 +465,9 @@ struct OpenXrHost::Impl {
     FullVr::GunHold::Result gun{};
     // The gun is where GunHold puts it (in a match): this is where it hangs, as the game is told.
     std::optional<Pose> gun_slung;
+    /// While the gun hangs with its arm free of it: the game is told it is held ready, level in
+    /// front of the chest (the game walks slowly with a lowered weapon; its own gun is hidden then).
+    std::optional<Pose> gun_ready;
     // The gun hand's grip pose from its game pose (both of the right controller), last seen.
     std::optional<Pose> grip_from_pad;
     // The equipment place each hand was in last update (they hold a hand a little further out).
@@ -1408,6 +1411,7 @@ struct OpenXrHost::Impl {
         if (!mode_controls) {
             gun = {};
             gun_slung.reset();
+            gun_ready.reset();
             other_place = gun_place = -1;
             two_hand.Reset();
             two_hand_on = false;
@@ -1506,6 +1510,20 @@ struct OpenXrHost::Impl {
                 gun_slung = Pose{FullVr::Plus(hung.position, shift), hung.orientation};
             } else if (!game.in_match) {
                 gun_slung.reset();
+            }
+            gun_ready.reset();
+            if (gun_slung && body && !gun.held && gun.blend <= 0.0f &&
+                Libraries::Move::GunArmFree()) {
+                const float yaw = chest_yaw.value_or(0.0f);
+                const Quat level{0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
+                const Vec3 shift = Rotate(level, {pad_offset.x, pad_offset.y, pad_offset.z});
+                gun_ready = Pose{FullVr::Plus(body->At({0.10f, -0.20f, 0.35f}), shift), level};
+            }
+            static bool ready_was = false;
+            if (gun_ready.has_value() != ready_was) {
+                ready_was = gun_ready.has_value();
+                LOG_INFO(Core_Vr, "VR mode: the hanging gun is told to the game as {}",
+                         ready_was ? "held ready in front of the chest" : "where it hangs");
             }
             hands.gun_held = gun.held;
             hands.gun_free = gun.gun_free;
@@ -2787,7 +2805,7 @@ struct OpenXrHost::Impl {
             return in_hand.value_or(Pose{});
         }
         if (!in_hand || gun.blend <= 0.0f) {
-            return *gun_slung;
+            return gun_ready ? *gun_ready : *gun_slung;
         }
         return FullVr::Between(*gun_slung, *in_hand, gun.blend);
     }

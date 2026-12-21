@@ -958,6 +958,9 @@ void SetDetonatorHeld(int slot, bool gun_hand) {
     g_detonator_slot.store(slot);
     g_detonator_gun_hand.store(gun_hand);
 }
+bool GunArmFree() {
+    return g_arm_free.load() >= 1.0f;
+}
 void SetFrontGripTaken(bool taken) {
     g_left_grip_held.store(taken);
     g_grip_forced.store(taken);
@@ -2969,6 +2972,8 @@ static std::string ObjectName(u64 object);
 }
 static bool PauseMenuOpen(u64 controller);
 static void LogWalking(u64 pawn);
+static void ShellInHand(u64 world, u64 pawn);
+static std::atomic<bool> g_tube_gun{false};
 
 static void TendModeState() {
     using WeakGet = u64(PS4_SYSV_ABI*)(u64);
@@ -4079,6 +4084,7 @@ struct SlotPiece {
     Kept detonator{};
     bool detonator_shown{};
     bool detonator_failed{};
+    bool detonator_model{};
 };
 static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
     static u64 done_world = 0;
@@ -4138,10 +4144,20 @@ static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
             // The detonator: at the slot's place while its C4 waits, in the hand that took it.
             const bool waits = game.in_match && game.detonator_slot == slot;
             if (waits && s.detonator.at == 0 && !s.detonator_failed) {
-                s.detonator = Pieces::Make(world, pawn, false, 0, "detonator block");
+                // (The game has no detonator model: a mobile phone of its props stands for it.)
+                const u64 phone = reinterpret_cast<Pieces::LoadFn>(0x8007ef0a0ULL)(
+                    0, 0,
+                    u"/Game/Main/Art/Environment/Props/Global/CellPhone_01/Meshes/"
+                    u"CellPhone_01.CellPhone_01",
+                    nullptr, 0, 0, true);
+                s.detonator_model = phone >= 0x1000000000ULL;
+                s.detonator = Pieces::Make(world, pawn, false, phone, "detonator");
                 s.detonator_failed = s.detonator.at == 0;
                 LOG_INFO(Lib_Move, "Equipment on the body: slot {}'s C4 waits: its detonator {}",
-                         slot, s.detonator_failed ? "could not be shown" : "is shown at the place");
+                         slot,
+                         s.detonator_failed  ? "could not be shown"
+                         : s.detonator_model ? "(a phone) is shown at the place"
+                                             : "(a white block: the phone did not load) is shown");
             }
             if (waits && s.detonator.at != 0) {
                 Core::Vr::Vec3 spot = place_body.At({Places::Slots[slot].x, Places::Slots[slot].y,
@@ -4162,7 +4178,9 @@ static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
                     }
                 }
                 if (const auto at = ToWorld(spot)) {
-                    Pieces::Place(s.detonator, level, *at, {0.03f, 0.05f, 0.02f});
+                    Pieces::Place(s.detonator, level, *at,
+                                  s.detonator_model ? Core::Vr::Vec3{1.0f, 1.0f, 1.0f}
+                                                    : Core::Vr::Vec3{0.03f, 0.05f, 0.02f});
                 }
             }
             if (s.detonator.at != 0 && waits != s.detonator_shown) {
@@ -4653,6 +4671,58 @@ static bool PauseMenuOpen(u64 controller) {
            (*reinterpret_cast<const u8*>(controller + at) & mask) != 0;
 }
 
+// A gun that loads shells (the pump shotguns: its reload's sound is a shell going in) gives the
+// hand a "magazine" with no model of its own: the hand was empty to the eye and the player did
+// not know what they held or where it went (live, 21 Dec: 12 of 15 let go 30 to 70 cm from the
+// gun). A 12 gauge shell of the game's props is shown where that magazine is; the game fills the
+// gun from the one shell.
+static void ShellInHand(u64 world, u64 pawn) {
+    static u64 done_world = 0;
+    static u32 done_gen = 0;
+    static Kept shell{};
+    static bool failed = false, shown = false;
+    if (world != done_world || done_gen != g_world_gen) {
+        done_world = world;
+        done_gen = g_world_gen;
+        shell = {};
+        failed = shown = false;
+    }
+    const u64 gun = g_held_gun_ptr;
+    bool tube = false;
+    if (gun >= 0x1000000000ULL && Readable(gun, 0x3d0) &&
+        InTitleData(*reinterpret_cast<const u64*>(gun))) {
+        const auto& in = GunSounds::Of(gun)->sounds[static_cast<u32>(Core::Vr::GunSound::MagazineIn)];
+        tube = in && in->event.find("Shell") != std::string::npos;
+    }
+    g_tube_gun.store(tube);
+    const u64 mag = g_hand_mag;
+    const u64 root = tube && mag >= 0x1000000000ULL && Readable(mag, 0x160)
+                         ? *reinterpret_cast<const u64*>(mag + 0x158)
+                         : 0;
+    const bool want = root >= 0x1000000000ULL && Readable(root, 0x1b0);
+    if (want && shell.at == 0 && !failed) {
+        const u64 mesh = reinterpret_cast<Pieces::LoadFn>(0x8007ef0a0ULL)(
+            0, 0,
+            u"/Game/Main/Art/Environment/Props/UCT/BulletCasings_01/Meshes/Kit/"
+            u"SM_bullets_12g_01.SM_bullets_12g_01",
+            nullptr, 0, 0, true);
+        shell = Pieces::Make(world, pawn, false, mesh, "shell in the hand");
+        failed = shell.at == 0;
+        LOG_INFO(Lib_Move, "Free arm: a shell for the hand: {}",
+                 failed                    ? "could not be shown"
+                 : mesh >= 0x1000000000ULL ? "the game's 12 gauge shell"
+                                           : "a white block (the shell did not load)");
+    }
+    if (want && shell.at != 0) {
+        const WorldPlace w = ReadWorld(root);
+        Pieces::Place(shell, w.rot, w.pos, {1.0f, 1.0f, 1.0f});
+    }
+    if (shell.at != 0 && want != shown) {
+        Pieces::Show(shell, want);
+        shown = want;
+    }
+}
+
 // How fast the character walks and what the game allows it (live, 21 Dec: "I walk very slowly"
 // with the stick pushed all the way): told every two seconds while it moves, from the character's
 // movement component and the speed rules found by name (0 or -1: not found).
@@ -4883,7 +4953,9 @@ static void TendWeapon(u64 anim) {
                 }
             }
         }
-        g_mag_to_well_cm.store(to_well);
+        // (A tube-fed gun's loading port is under its receiver and takes the shell from further
+        // off: see ShellInHand.)
+        g_mag_to_well_cm.store(g_tube_gun.load() && to_well > 0.0f ? to_well * 0.5f : to_well);
         // A rack is wanted while the gun waiting for it is the one in the hands (17 Dec: the
         // rifle's glow followed onto the pistol).
         g_needs_rack.store(g_unracked_mag != 0 && g_held_gun == g_unracked_index);
@@ -4908,6 +4980,7 @@ static void TendWeapon(u64 anim) {
         SlungGunCopy(world_now, pawn_now, body);
         OtherWeaponOnBody(world_now, pawn_now);
         EquipmentOnBody(world_now, pawn_now, body);
+        ShellInHand(world_now, pawn_now);
         SoftenLeftHandSwitch(anim);
         TendArmReach(pawn_now);
     }
