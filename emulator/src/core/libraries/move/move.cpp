@@ -14,12 +14,17 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <mutex>
+#include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 #ifdef _MSC_VER
 #include <intrin.h>
 #include <windows.h>
 #endif
+#include "core/vr/vr_cues.h"
 #include "core/vr/vr_runtime.h"
 #include <string_view>
 
@@ -27,15 +32,50 @@ namespace Libraries::Move {
 
 static bool g_library_initialized = false;
 
-// SHADPS4_VR_FAKE_MOVE=1 (probe): a Move controller is said to be connected, standing still, so
-// that the log shows whether the title asks for one at all. Each call is logged the first few
-// times it is made.
-static bool FakeMove() {
-    static const bool on = [] {
-        const char* value = std::getenv("SHADPS4_VR_FAKE_MOVE");
-        return value != nullptr && value[0] == '1';
-    }();
+std::FILE* OpenTuningFile(const char* name, const char* mode) {
+    const char* dir = std::getenv("SHADPS4_VR_TUNING_DIR");
+    if (dir == nullptr || dir[0] == '\0') {
+        return nullptr;
+    }
+    const std::string path = std::string{dir} + "\\" + name;
+    return std::fopen(path.c_str(), mode);
+}
+
+// The Firewall Zero Hour mods, each on only when its variable is "1" (the launcher sets them from
+// its settings):
+// - SHADPS4_VR_FULL_MODE: the full VR mode. The visible left arm follows the left controller (a
+//   Move controller is then said to be connected, standing still: the left controller, see
+//   vr_tracker.cpp), reloading is by hand and equipment is taken from the body and thrown from the
+//   hand (the hands are watched in openxr_host.cpp, the controls are full_vr_controls.h), and
+//   the view is raised when looking down (vr_runtime.cpp).
+// - SHADPS4_VR_DUST: floating dust round the player.
+static bool EnvOn(const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr && value[0] == '1';
+}
+
+bool FullModeWanted() {
+    static const bool on = EnvOn("SHADPS4_VR_FULL_MODE");
     return on;
+}
+
+bool GunHandRight() {
+    static const bool right = [] {
+        const char* hand = std::getenv("SHADPS4_XR_PAD_HAND");
+        return hand == nullptr || (hand[0] != 'l' && hand[0] != 'L');
+    }();
+    return right;
+}
+
+static bool DustWanted() {
+    static const bool on = EnvOn("SHADPS4_VR_DUST");
+    return on;
+}
+
+// The character's arm update is hooked for either: it is where the player's character, its gun
+// and its world are known.
+bool ArmHookWanted() {
+    return FullModeWanted() || DustWanted();
 }
 
 static std::mutex g_host_mutex;
@@ -82,7 +122,6 @@ static void Probe(const char* what, s32 a = 0, s32 b = 0, s32 c = 0) {
     }
 }
 
-static bool ArmPatchWanted();
 static void InstallArmPatch();
 
 s32 PS4_SYSV_ABI sceMoveInit() {
@@ -91,7 +130,7 @@ s32 PS4_SYSV_ABI sceMoveInit() {
     }
     LOG_WARNING(Lib_Move, "Move controllers are not supported yet");
     g_library_initialized = true;
-    if (ArmPatchWanted()) {
+    if (ArmHookWanted()) {
         InstallArmPatch();
     }
     return ORBIS_OK;
@@ -112,7 +151,7 @@ s32 PS4_SYSV_ABI sceMoveOpen(Libraries::UserService::OrbisUserServiceUserId user
     return handle += 0x100;
 }
 
-// ---- Firewall Zero Hour: the left arm follows the left controller ------------------------
+// ---- Firewall Zero Hour: the free arm follows the free controller ------------------------
 //
 // The character's animation (its update at 0x38534c0) asks the pawn for its FCTrackedData
 // (the virtual at +0xc30, called at 0x385353c into a local at rbp-0x110) and places the
@@ -130,53 +169,68 @@ static constexpr u64 ArmCallSite = 0x80385353cULL;
 static constexpr u64 ArmCave = 0x804b7c000ULL;
 static constexpr u64 DeviceInfoStub = 0x803b87fb0ULL;
 
-static bool ArmPatchWanted() {
-    static const bool on = [] {
-        const char* value = std::getenv("SHADPS4_VR_FREE_ARM");
-        return FakeMove() && (value == nullptr || value[0] != '0');
-    }();
-    return on;
-}
-
 // Second hook, later in the same update: where the left hand's blend is stored (+0x440 a
 // switch, +0x44c and +0x450 two amounts, from the pawn's virtuals at +0xcd0 and +0xce0). The
-// store of +0x44c at 0x38548f3 calls a few bytes that make it and then let us hold the blend.
+// store of +0x44c at 0x38548f3 calls a few bytes that make it and then let us hold the blend
+// (the right arm's target and amounts are stored after it, up to 0x38549d5).
 static constexpr s32 BlendMagic = 0x7FC0DE02;
 static constexpr u64 BlendSite = 0x8038548f3ULL;
 static constexpr u64 BlendCave = 0x804b7c040ULL;
 static std::atomic<u64> g_our_anim{};
-// Our left hand, worked out at the start of the update, put straight into the anim's own
+
+// The character's two arms, as its FCTrackedData and its anim instance
+// (FWPlayerCharacterAnimInstance, read from the game's reflection data) hold them: the hand's place
+// and turn in the tracked data; the arm's IK target (turn, place), its IK switch and its two
+// stretch amounts; the hand's pose (holding something, a sequence or a blend space, the blend space's
+// first parameter). The gun is in the gun hand's arm: the right one, or the left one when the gun hand
+// is the left (the game's own left-handed play, see KeepDominantHand; bench 21 Dec: the gun then
+// hangs from LeftGrabSocket, the left hand plays the gun's trigger grip, the right one its support
+// grip, and the right arm reaches for the gun with its own stretch).
+struct Arm {
+    const char* name;
+    u32 data_place, data_turn;
+    u32 target_turn, target_place, ik, upper_scale, lower_scale;
+    u32 holding, is_blend_space, sequence, blend_space, blend_x;
+};
+static constexpr Arm LeftArm{"left", 0x18, 0x24, 0x410, 0x420, 0x440, 0x44c, 0x450,
+                             0x5a5, 0x5a6, 0x5a8, 0x5b0, 0x5c0};
+static constexpr Arm RightArm{"right", 0x68, 0x74, 0x460, 0x470, 0x490, 0x49c, 0x4a0,
+                              0x5c9, 0x5ca, 0x5d0, 0x5d8, 0x5e8};
+static const Arm& GunArm() {
+    return GunHandRight() ? RightArm : LeftArm;
+}
+static const Arm& FreeArm() {
+    return GunHandRight() ? LeftArm : RightArm;
+}
+
+// The free hand, worked out at the start of the update, put straight into the anim's own
 // target later (test 19: writing it into the tracked-data struct never reached the target).
-static std::mutex g_left_mutex;
-static float g_left[3]{};
-static Core::Vr::Quat g_left_rot{};      // our left hand's turn, in the anim's axes
+static std::mutex g_free_mutex;
+static float g_free[3]{};
+static Core::Vr::Quat g_free_rot{};      // the free hand's turn, in the anim's axes
 // The two controllers' own turns, as the headset gives them (18 Dec: the arc's direction is the
-// gun's aim turned by the turn from the gun controller to the left one).
-static Core::Vr::Quat g_raw_left{0.0f, 0.0f, 0.0f, 1.0f};
+// gun's aim turned by the turn from the gun controller to the free one).
+static Core::Vr::Quat g_raw_free{0.0f, 0.0f, 0.0f, 1.0f};
 static Core::Vr::Quat g_raw_gun{0.0f, 0.0f, 0.0f, 1.0f};
 static bool g_raw_ok = false;
 static bool g_arc_dir_ok = false;
 static float g_arc_dir[3]{1.0f, 0.0f, 0.0f}; // the arc's direction, in the world
-static float g_right[3]{};               // the game's right hand this frame
-static Core::Vr::Quat g_right_rot{};     // and its turn
-static bool g_left_valid = false;
+static float g_gun[3]{};               // the game's gun hand this frame
+static Core::Vr::Quat g_gun_rot{};     // and its turn
+static bool g_free_valid = false;
 static bool g_grip_known = false;        // the gun's front grip, learnt from the game
-static Core::Vr::Vec3 g_grip_local{};    // in the right hand's own axes
+static Core::Vr::Vec3 g_grip_local{};    // in the gun hand's own axes
 static Core::Vr::Quat g_grip_rot_local{};
 static bool g_snapped = false;
+static std::atomic<float> g_arm_reach{1.0f}; // the free left arm's stretch (see TendArmReach)
 static u64 g_hand_mag = 0; // the magazine in the left hand (see HandleMagazineEvents)
 static std::atomic<float> g_hand_to_mag_m{-1.0f}; // the left hand to the gun's magazine
-static std::atomic<bool> g_grip_locked{false};    // the front grip locked on with a squeeze
 static std::atomic<bool> g_for_mag{false};        // the left hand is nearer the magazine
 
 bool HandNearerMagazine() {
     return g_for_mag.load();
 }
 static std::atomic<float> g_game_head_z{0.0f};    // the game's head height (crouch shows here)
-
-bool FrontGripLocked() {
-    return g_grip_locked.load();
-}
 
 void SetHandToMagazine(float metres) {
     g_hand_to_mag_m.store(metres);
@@ -185,7 +239,15 @@ void SetHandToMagazine(float metres) {
 // does not say where its magazine is), in the right hand's axes like the grip.
 static std::atomic<bool> g_learn_magazine{false};
 static std::atomic<bool> g_left_grip_held{false};
-static std::atomic<int> g_grip_buzz{0}; // 1 locked on the front grip, 2 let go
+// The mode's controls took the front grip: the hand is put on it from further away than a hand
+// that only came near it (the controls measured it along the gun the player sees).
+static std::atomic<bool> g_grip_forced{false};
+// How far the game's right arm follows the gun hand itself while the gun hangs (0 on the gun, 1 on
+// the hand; see FreeRightArm). The arm leaves the gun only once the copy of the gun is shown where
+// it hangs (see SlungGunCopy: `g_arm_wanted` asks for it, `g_arm_ready` says it is there).
+static std::atomic<float> g_arm_free{0.0f};
+static std::atomic<bool> g_arm_wanted{false};
+static std::atomic<bool> g_arm_ready{false};
 static u32 g_held_gun = 0;              // index in the pawn's Weapons of the gun in the hands
 static bool g_mag_known = false;
 static Core::Vr::Vec3 g_mag_local{};
@@ -209,6 +271,12 @@ static u64 g_unracked_gun = 0;
 static u32 g_unracked_index = 0; // its place in the pawn's Weapons
 static std::atomic<bool> g_needs_rack{false};
 static std::atomic<bool> g_pouch_empty{false}; // the last reach to the pouch found none
+// The gun in the hands loads shells (a pump shotgun: its reload's sound is a shell going in), and
+// whether it has room for more with spares left (see ShellInHand).
+static std::atomic<bool> g_tube_gun{false};
+static std::atomic<bool> g_shells_wanted{false};
+// Where the shell drawn in the hand has its middle, in the game (cm), while one is shown.
+static std::optional<Core::Vr::Vec3> g_shell_middle;
 
 static s32 GunRounds(u64 gun); // the rounds in its magazine (0 with none)
 static s32 MagRounds(u64 mag); // the rounds in a magazine itself (17 Dec: the gun's count read 0 as it came out, and a full pistol asked for a rack)
@@ -230,17 +298,15 @@ static constexpr s32 EndMagic = 0x7FC0DE03;
 static constexpr u64 EndSite = 0x803854ceaULL;
 static constexpr u64 EndCave = 0x804b7c080ULL;
 
-// Grenade hooks (17 Dec night): the game recomputes the throw spot (pawn +0x1880) from the
-// held gun's socket in two functions (0x381fc80 when the grenade comes out, 0x382ee20 each
-// frame while it is held) and stores it right before the arc and the throw read it, so a spot
-// set anywhere else is overwritten: that is why builds 73-77 still threw from the gun. Each of
-// the two last stores (+0x18a0) is moved into a cave that then calls us with the pawn, and we
-// put the left hand's spot in straight after the game's.
+// Grenade hook (17 Dec night): the game recomputes the throw spot (pawn +0x1880) from the held
+// gun's socket each frame while equipment is held (0x382ee20) and stores it right before the arc
+// and the throw read it, so a spot set anywhere else is overwritten. Its last store (+0x18a0) is
+// moved into a cave that then calls us with the pawn, and we put the left hand's spot in straight
+// after the game's. (The same store at 0x382050b is in the Melee handler 0x381fc80, not in the
+// grenade's path: it is left alone.)
 static constexpr s32 GrenadeMagic = 0x7FC0DE04;
-static constexpr u64 GrenadeSiteA = 0x80382050bULL;
-static constexpr u64 GrenadeSiteB = 0x80382f6f2ULL;
-static constexpr u64 GrenadeCaveA = 0x804b7c0c0ULL;
-static constexpr u64 GrenadeCaveB = 0x804b7c100ULL;
+static constexpr u64 GrenadeSite = 0x80382f6f2ULL;
+static constexpr u64 GrenadeCave = 0x804b7c100ULL;
 // Grenade throw logging (18 Dec, logging only): ThrowEquipment (0x381f280) ends by calling the
 // pawn's vt+0x1a68 (0x39ea990) with the pawn and xmm0-xmm3 (where from and which way). That
 // table slot is pointed at a cave that hands us the pawn and the four registers, then jumps on
@@ -358,53 +424,56 @@ static void InstallArmPatch() {
     const s32 to_end = rel(EndSite + 5, EndCave);
     std::memcpy(&end_jump[1], &to_end, 4);
 
+    // The blend hook places the left hand and tells the reload where the hand is against the gun;
+    // the end hook opens or closes that hand. Both only for the full VR mode (dust needs neither).
+    const bool mode = FullModeWanted();
     if (!WriteCode(ArmCave, code.data(), code.size()) ||
-        !WriteCode(BlendCave, blend.data(), blend.size()) ||
-        !WriteCode(EndCave, end.data(), end.size()) ||
+        (mode && !WriteCode(BlendCave, blend.data(), blend.size())) ||
+        (mode && !WriteCode(EndCave, end.data(), end.size())) ||
         !WriteCode(ArmCallSite, jump, sizeof(jump)) ||
-        !WriteCode(BlendSite, blend_jump, sizeof(blend_jump)) ||
-        !WriteCode(EndSite, end_jump, sizeof(end_jump))) {
+        (mode && !WriteCode(BlendSite, blend_jump, sizeof(blend_jump))) ||
+        (mode && !WriteCode(EndSite, end_jump, sizeof(end_jump)))) {
         LOG_WARNING(Lib_Move, "Free arm: could not write the title's code");
         return;
     }
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
-    LOG_INFO(Lib_Move, "Free arm: hooked the character's arm placement and blend");
+    LOG_INFO(Lib_Move, "Arm hook: hooked the character's arm placement{} (full VR mode {}, dust {})",
+             mode ? ", blend, end" : "", mode, DustWanted());
+    if (!mode) {
+        return;
+    }
 
-    // The grenade throw spot hooks (see GrenadeMagic).
+    // The grenade throw spot hook (see GrenadeMagic).
     static constexpr u8 SpotStore[8]{0xC5, 0xF8, 0x11, 0x83, 0xA0, 0x18, 0x00, 0x00};
     bool spare = true;
-    for (u64 a = GrenadeCaveA; a < GrenadeCaveB + 0x40; ++a) {
+    for (u64 a = GrenadeCave; a < GrenadeCave + 0x40; ++a) {
         spare = spare && *reinterpret_cast<const u8*>(a) == 0;
     }
-    if (std::memcmp(reinterpret_cast<const u8*>(GrenadeSiteA), SpotStore, 8) != 0 ||
-        std::memcmp(reinterpret_cast<const u8*>(GrenadeSiteB), SpotStore, 8) != 0 || !spare) {
+    if (std::memcmp(reinterpret_cast<const u8*>(GrenadeSite), SpotStore, 8) != 0 || !spare) {
         LOG_WARNING(Lib_Move, "Grenade: the title's throw code is not as expected, not hooked");
         return;
     }
-    for (const auto& [site, cave] : {std::pair{GrenadeSiteA, GrenadeCaveA},
-                                     std::pair{GrenadeSiteB, GrenadeCaveB}}) {
-        std::vector<u8> spot{
-            0xC5, 0xF8, 0x11, 0x83, 0xA0, 0x18, 0x00, 0x00, // vmovups [rbx+0x18a0], xmm0 (original)
-            0x48, 0x83, 0xEC, 0x08,                         // sub rsp, 8
-            0x48, 0x89, 0xDE,                               // mov rsi, rbx (the pawn)
-            0xBF, 0, 0, 0, 0,                               // mov edi, GrenadeMagic
-            0xE8, 0, 0, 0, 0,                               // call sceMoveGetDeviceInfo
-            0x48, 0x83, 0xC4, 0x08,                         // add rsp, 8
-            0xC3};                                          // ret
-        std::memcpy(&spot[16], &GrenadeMagic, 4);
-        const s32 spot_to_stub = rel(cave + 25, DeviceInfoStub);
-        std::memcpy(&spot[21], &spot_to_stub, 4);
-        u8 spot_jump[8]{0xE8, 0, 0, 0, 0, 0x90, 0x90, 0x90};
-        const s32 to_spot = rel(site + 5, cave);
-        std::memcpy(&spot_jump[1], &to_spot, 4);
-        if (!WriteCode(cave, spot.data(), spot.size()) ||
-            !WriteCode(site, spot_jump, sizeof(spot_jump))) {
-            LOG_WARNING(Lib_Move, "Grenade: could not write the throw spot hook");
-            return;
-        }
+    std::vector<u8> spot{
+        0xC5, 0xF8, 0x11, 0x83, 0xA0, 0x18, 0x00, 0x00, // vmovups [rbx+0x18a0], xmm0 (original)
+        0x48, 0x83, 0xEC, 0x08,                         // sub rsp, 8
+        0x48, 0x89, 0xDE,                               // mov rsi, rbx (the pawn)
+        0xBF, 0, 0, 0, 0,                               // mov edi, GrenadeMagic
+        0xE8, 0, 0, 0, 0,                               // call sceMoveGetDeviceInfo
+        0x48, 0x83, 0xC4, 0x08,                         // add rsp, 8
+        0xC3};                                          // ret
+    std::memcpy(&spot[16], &GrenadeMagic, 4);
+    const s32 spot_to_stub = rel(GrenadeCave + 25, DeviceInfoStub);
+    std::memcpy(&spot[21], &spot_to_stub, 4);
+    u8 spot_jump[8]{0xE8, 0, 0, 0, 0, 0x90, 0x90, 0x90};
+    const s32 to_spot = rel(GrenadeSite + 5, GrenadeCave);
+    std::memcpy(&spot_jump[1], &to_spot, 4);
+    if (!WriteCode(GrenadeCave, spot.data(), spot.size()) ||
+        !WriteCode(GrenadeSite, spot_jump, sizeof(spot_jump))) {
+        LOG_WARNING(Lib_Move, "Grenade: could not write the throw spot hook");
+        return;
     }
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
-    LOG_INFO(Lib_Move, "Grenade: hooked the game's two throw spot stores");
+    LOG_INFO(Lib_Move, "Grenade: hooked the game's throw spot store");
 }
 
 static bool Readable(u64 address, u64 length);
@@ -550,38 +619,46 @@ static bool HoldBlend() {
     return on;
 }
 
-static void HoldLeftBlend(u8* anim) {
+static bool SupportHandSpot(Core::Vr::Vec3& at, Core::Vr::Quat& rot);
+
+// The free arm held on the free hand, with the game's own target, switch and stretch of that arm
+// at hand. For a right gun hand it runs where the game stores the left arm's stretch (BlendSite);
+// for a left one at the end of the update (EndSite), after the game has set the right arm, which it
+// does after the left one.
+static void HoldFreeArm(u8* anim) {
     if (anim == nullptr || reinterpret_cast<u64>(anim) != g_our_anim.load()) {
         return;
     }
+    const Arm& arm = FreeArm();
     static std::atomic<u32> calls{};
     const u32 n = calls.fetch_add(1);
-    float* amount_a = reinterpret_cast<float*>(anim + 0x44c);
-    float* amount_b = reinterpret_cast<float*>(anim + 0x450);
+    float* amount_a = reinterpret_cast<float*>(anim + arm.upper_scale);
+    float* amount_b = reinterpret_cast<float*>(anim + arm.lower_scale);
     if (n < 4 || n % 300 == 0) {
-        LOG_INFO(Lib_Move, "Free arm: left blend was switch {} amounts {:.2f} {:.2f}", anim[0x440],
-                 *amount_a, *amount_b);
+        LOG_INFO(Lib_Move, "Free arm: {} blend was switch {} amounts {:.2f} {:.2f}", arm.name,
+                 anim[arm.ik], *amount_a, *amount_b);
     }
     if (HoldBlend()) {
         // The log showed the switch at 1 (with both amounts 1.0) only while the hand was on the
         // gun, and that is when the hand followed the controller: hold it there.
-        anim[0x440] = 1; // bDoLeftArmIK: aim the arm at LeftHandTransformTarget
-        std::lock_guard lock{g_left_mutex};
-        if (g_left_valid) {
-            float* target = reinterpret_cast<float*>(anim + 0x420); // its location
-            float* native = reinterpret_cast<float*>(anim + 0x600); // smoothed copy
-            float* target_rot = reinterpret_cast<float*>(anim + 0x410); // its turn (x y z w)
-            const Core::Vr::Quat right_back = Core::Vr::Conjugate(g_right_rot);
+        anim[arm.ik] = 1; // bDoLeftArmIK / bDoRightArmIK: aim the arm at its hand's target
+        std::lock_guard lock{g_free_mutex};
+        if (g_free_valid) {
+            float* target = reinterpret_cast<float*>(anim + arm.target_place);
+            float* target_rot = reinterpret_cast<float*>(anim + arm.target_turn); // x y z w
+            const Core::Vr::Quat right_back = Core::Vr::Conjugate(g_gun_rot);
 
-            // Learn where the game puts the left hand on the gun: while the game itself has
+            // Learn where the game puts the free hand on the gun: while the game itself has
             // the arm at full reach (both arm scales 1), its target is the front grip.
             // Learnt once per gun, then kept (17 Dec: crouched, the game's own arm pose moves
             // its target, so the grip spot moved and the hand kept slipping off it).
             // (17 Dec evening, G: the grip "has gone wrong": back to learning it all the time,
             // as in build 61 when it worked; the once-per-gun learning of build 64 is undone.)
-            if (*amount_a < 1.02f && *amount_b < 1.02f) {
-                const Core::Vr::Vec3 from_right{target[0] - g_right[0], target[1] - g_right[1],
-                                                target[2] - g_right[2]};
+            // (Not while the gun arm is off the gun: the game's gun hand is then not where
+            // the gun is.)
+            if (*amount_a < 1.02f && *amount_b < 1.02f && g_arm_free.load() == 0.0f) {
+                const Core::Vr::Vec3 from_right{target[0] - g_gun[0], target[1] - g_gun[1],
+                                                target[2] - g_gun[2]};
                 g_grip_local = Core::Vr::Rotate(right_back, from_right);
                 g_grip_rot_local = Core::Vr::Normalize(Core::Vr::Multiply(
                     right_back, {target_rot[0], target_rot[1], target_rot[2], target_rot[3]}));
@@ -597,8 +674,8 @@ static void HoldLeftBlend(u8* anim) {
                 static u32 tick = 0;
                 if (g_grip_known && *amount_a < 1.02f && *amount_b < 1.02f && (tick++ % 120) == 0) {
                     const Core::Vr::Vec3 now = Core::Vr::Rotate(
-                        right_back, {target[0] - g_right[0], target[1] - g_right[1],
-                                     target[2] - g_right[2]});
+                        right_back, {target[0] - g_gun[0], target[1] - g_gun[1],
+                                     target[2] - g_gun[2]});
                     LOG_INFO(Lib_Move,
                              "Free arm: game's grip now ({:.0f} {:.0f} {:.0f}), learnt ({:.0f} "
                              "{:.0f} {:.0f})",
@@ -612,21 +689,17 @@ static void HoldLeftBlend(u8* anim) {
             Core::Vr::Quat grip_rot{};
             if (g_grip_known) {
                 // A shift of the front grip spot, x y z cm in the gun hand's axes, from
-                // grip_shift.txt in the launcher's folder (read every 2 s, so it can be tuned in
+                // grip_shift.txt in the tuning folder (read every 2 s, so it can be tuned in
                 // play). 17 Dec: on the rifle the hand sat to the left of the vertical grip.
                 static Core::Vr::Vec3 shift{};
                 static u32 shift_read = 0;
                 if ((shift_read++ % 180) == 0) {
                     Core::Vr::Vec3 s{};
-                    if (const char* base = std::getenv("LOCALAPPDATA")) {
-                        const std::string path =
-                            std::string{base} + "\\com.fzh-resurrection.launcher\\grip_shift.txt";
-                        if (FILE* f = std::fopen(path.c_str(), "r")) {
-                            if (std::fscanf(f, "%f %f %f", &s.x, &s.y, &s.z) != 3) {
-                                s = {};
-                            }
-                            std::fclose(f);
+                    if (FILE* f = OpenTuningFile("grip_shift.txt")) {
+                        if (std::fscanf(f, "%f %f %f", &s.x, &s.y, &s.z) != 3) {
+                            s = {};
                         }
+                        std::fclose(f);
                     }
                     if (s.x != shift.x || s.y != shift.y || s.z != shift.z) {
                         LOG_INFO(Lib_Move, "Free arm: front grip shifted by ({} {} {}) cm", s.x,
@@ -641,16 +714,12 @@ static void HoldLeftBlend(u8* anim) {
                 static float tall = 0.0f;
                 static Core::Vr::Vec3 crouch_shift{0.0f, 0.0f, 0.0f}; // off unless the file says
                 if ((shift_read % 180) == 1) {
-                    if (const char* base = std::getenv("LOCALAPPDATA")) {
-                        const std::string path = std::string{base} +
-                                                 "\\com.fzh-resurrection.launcher\\grip_crouch.txt";
-                        if (FILE* f = std::fopen(path.c_str(), "r")) {
-                            Core::Vr::Vec3 c{};
-                            if (std::fscanf(f, "%f %f %f", &c.x, &c.y, &c.z) == 3) {
-                                crouch_shift = c;
-                            }
-                            std::fclose(f);
+                    if (FILE* f = OpenTuningFile("grip_crouch.txt")) {
+                        Core::Vr::Vec3 c{};
+                        if (std::fscanf(f, "%f %f %f", &c.x, &c.y, &c.z) == 3) {
+                            crouch_shift = c;
                         }
+                        std::fclose(f);
                     }
                 }
                 const float head_z = g_game_head_z.load();
@@ -668,86 +737,39 @@ static void HoldLeftBlend(u8* anim) {
                 }
                 const Core::Vr::Vec3 c = crouched ? crouch_shift : Core::Vr::Vec3{};
                 const Core::Vr::Vec3 off = Core::Vr::Rotate(
-                    g_right_rot, {g_grip_local.x + shift.x + c.x, g_grip_local.y + shift.y + c.y,
+                    g_gun_rot, {g_grip_local.x + shift.x + c.x, g_grip_local.y + shift.y + c.y,
                                   g_grip_local.z + shift.z + c.z});
-                grip = {g_right[0] + off.x, g_right[1] + off.y, g_right[2] + off.z};
-                grip_rot = Core::Vr::Normalize(Core::Vr::Multiply(g_right_rot, g_grip_rot_local));
-                const float dx = g_left[0] - grip.x, dy = g_left[1] - grip.y,
-                            dz = g_left[2] - grip.z;
+                grip = {g_gun[0] + off.x, g_gun[1] + off.y, g_gun[2] + off.z};
+                grip_rot = Core::Vr::Normalize(Core::Vr::Multiply(g_gun_rot, g_grip_rot_local));
+                // Taken by the mode's controls: the hand goes where the gun's own model puts the
+                // support hand (its foregrip if one is fitted), not the spot learnt from the game.
+                if (Core::Vr::Vec3 at{}; g_grip_forced.load()) {
+                    Core::Vr::Quat turn{};
+                    if (SupportHandSpot(at, turn)) {
+                        // The socket's turn too: the gun's grip animation closes the hand round
+                        // the grip from there.
+                        grip = at;
+                        grip_rot = turn;
+                    }
+                }
+                const float dx = g_free[0] - grip.x, dy = g_free[1] - grip.y,
+                            dz = g_free[2] - grip.z;
                 const float away = std::sqrt(dx * dx + dy * dy + dz * dz);
-                // Let go a little further out; held firmly (grip button) it stays on the grip
-                // unless the hand is pulled well away.
-                // Letting go of the button lets go of the gun (to reload), until the hand has
-                // been away from the grip.
-                // One press of the grip button on the front grip locks the hand there; another
-                // press lets go (to reload), until the hand has been away from the grip.
-                static bool was_held = false;
-                static bool locked = false;
-                static bool released = false;
-                const bool held = g_left_grip_held.load();
-                const bool pressed = held && !was_held;
-                was_held = held;
-                // 18 Dec, G: an option (launcher Mods "Grip lock: double-press",
-                // SHADPS4_VR_GRIP_DOUBLE_LOCK=1): a double-press of the grip button at the front
-                // grip locks the hand on without holding the button; one press lets go.
-                static const bool double_lock = [] {
-                    const char* v = std::getenv("SHADPS4_VR_GRIP_DOUBLE_LOCK");
-                    return v != nullptr && v[0] == '1';
-                }();
-                static bool dbl_locked = false;
-                static bool swallow = false; // the press that let go: no hold until released
-                static std::chrono::steady_clock::time_point last_press{};
-                if (double_lock) {
-                    const auto now = std::chrono::steady_clock::now();
-                    if (!held) {
-                        swallow = false;
-                    }
-                    if (pressed) {
-                        if (dbl_locked) {
-                            dbl_locked = false;
-                            swallow = true;
-                            g_grip_buzz.store(2);
-                            LOG_INFO(Lib_Move, "Free arm: grip lock off (one press)");
-                        } else if (now - last_press < std::chrono::milliseconds(400) &&
-                                   g_hand_mag == 0 && away < (g_snapped ? 45.0f : 14.0f)) {
-                            dbl_locked = true;
-                            g_grip_buzz.store(1);
-                            LOG_INFO(Lib_Move, "Free arm: grip locked on (double-press)");
-                        }
-                        last_press = now;
-                    }
-                    if (dbl_locked && (away > 45.0f || g_hand_mag != 0)) {
-                        dbl_locked = false; // the hand is clearly somewhere else
-                        LOG_INFO(Lib_Move, "Free arm: grip lock off (hand away)");
-                    }
-                }
-                if (away > 14.0f && !locked) {
-                    released = false;
-                }
-                if (away > 45.0f) {
-                    locked = false; // the hand is clearly somewhere else
-                }
                 // A hand holding a magazine never takes the grip (17 Dec: bringing the pistol's
                 // magazine back up, the hand went into the two-handed hold).
-                if (g_hand_mag != 0) {
-                    locked = false;
-                    released = false;
-                }
-                // Nearer the magazine than the grip (and not locked on): the hand is for the
-                // magazine, not the grip (17 Dec: reaching for the rifle's magazine, the front
-                // grip took the hand, so it could not be pulled).
+                const bool held = g_left_grip_held.load();
+                // Nearer the magazine than the grip: the hand is for the magazine, not the grip
+                // (17 Dec: reaching for the rifle's magazine, the front grip took the hand, so it
+                // could not be pulled).
                 const float to_mag_cm = g_hand_to_mag_m.load() * 100.0f;
                 const bool for_mag = to_mag_cm >= 0.0f && to_mag_cm < away;
                 g_for_mag.store(for_mag);
                 // 17 Dec, G: "fix this grabbing the gun all the time": the hand only takes the
                 // front grip while the grip button is held (taken within 14 cm, kept to 45 cm so
-                // twisting the gun hand does not lose it), and lets go when it is let go. No
-                // more taking it just by being near, and no more lock toggle.
-                locked = false;
-                (void)released;
-                snap = g_hand_mag == 0 && ((held && !swallow) || dbl_locked) &&
-                       !(for_mag && !g_snapped) && away < (g_snapped ? 45.0f : 14.0f);
-                g_grip_locked.store(dbl_locked);
+                // twisting the gun hand does not lose it), and lets go when it is let go.
+                const bool forced = g_grip_forced.load();
+                snap = g_hand_mag == 0 && held && (forced || !(for_mag && !g_snapped)) &&
+                       away < (g_snapped || forced ? 45.0f : 14.0f);
                 // (17 Dec, G: crouched "it takes a while to grab" and "it's soft": taken at 14
                 // cm, was 10; kept to 20 cm, was 14.)
             }
@@ -755,13 +777,12 @@ static void HoldLeftBlend(u8* anim) {
                 LOG_INFO(Lib_Move, "Free arm: {} the gun's grip", snap ? "took" : "let go of");
             }
             g_snapped = snap;
-
             // The magazine's bottom: learn it when a reload starts, then snap to it too.
             if (g_learn_magazine.exchange(false)) {
-                const Core::Vr::Vec3 from_right{g_left[0] - g_right[0], g_left[1] - g_right[1],
-                                                g_left[2] - g_right[2]};
+                const Core::Vr::Vec3 from_right{g_free[0] - g_gun[0], g_free[1] - g_gun[1],
+                                                g_free[2] - g_gun[2]};
                 g_mag_local = Core::Vr::Rotate(right_back, from_right);
-                g_mag_rot_local = Core::Vr::Normalize(Core::Vr::Multiply(right_back, g_left_rot));
+                g_mag_rot_local = Core::Vr::Normalize(Core::Vr::Multiply(right_back, g_free_rot));
                 if (!g_mag_known) {
                     LOG_INFO(Lib_Move, "Free arm: learnt the magazine ({:.0f} {:.0f} {:.0f})",
                              g_mag_local.x, g_mag_local.y, g_mag_local.z);
@@ -772,11 +793,11 @@ static void HoldLeftBlend(u8* anim) {
             Core::Vr::Vec3 mag{};
             Core::Vr::Quat mag_rot{};
             if (!snap && g_mag_known) {
-                const Core::Vr::Vec3 off = Core::Vr::Rotate(g_right_rot, g_mag_local);
-                mag = {g_right[0] + off.x, g_right[1] + off.y, g_right[2] + off.z};
-                mag_rot = Core::Vr::Normalize(Core::Vr::Multiply(g_right_rot, g_mag_rot_local));
-                const float dx = g_left[0] - mag.x, dy = g_left[1] - mag.y,
-                            dz = g_left[2] - mag.z;
+                const Core::Vr::Vec3 off = Core::Vr::Rotate(g_gun_rot, g_mag_local);
+                mag = {g_gun[0] + off.x, g_gun[1] + off.y, g_gun[2] + off.z};
+                mag_rot = Core::Vr::Normalize(Core::Vr::Multiply(g_gun_rot, g_mag_rot_local));
+                const float dx = g_free[0] - mag.x, dy = g_free[1] - mag.y,
+                            dz = g_free[2] - mag.z;
                 on_mag = std::sqrt(dx * dx + dy * dy + dz * dz) < (g_on_mag ? 12.0f : 8.0f);
             }
             if (on_mag != g_on_mag) {
@@ -788,16 +809,16 @@ static void HoldLeftBlend(u8* anim) {
                 grip = mag;
                 grip_rot = mag_rot;
             }
-            float where[3]{snap ? grip.x : g_left[0], snap ? grip.y : g_left[1],
-                           snap ? grip.z : g_left[2]};
+            float where[3]{snap ? grip.x : g_free[0], snap ? grip.y : g_free[1],
+                           snap ? grip.z : g_free[2]};
             if (!snap && g_grip_known) {
                 // The gun as a solid rod from the gun hand to the front grip: a free hand is
                 // kept on its surface instead of passing through it.
                 constexpr float Radius = 7.0f;
-                const Core::Vr::Vec3 off = Core::Vr::Rotate(g_right_rot, g_grip_local);
+                const Core::Vr::Vec3 off = Core::Vr::Rotate(g_gun_rot, g_grip_local);
                 const float ax = off.x, ay = off.y, az = off.z;
-                const float px = where[0] - g_right[0], py = where[1] - g_right[1],
-                            pz = where[2] - g_right[2];
+                const float px = where[0] - g_gun[0], py = where[1] - g_gun[1],
+                            pz = where[2] - g_gun[2];
                 const float len2 = ax * ax + ay * ay + az * az;
                 const float t = len2 > 1.0f
                                     ? std::clamp((px * ax + py * ay + pz * az) / len2, 0.0f, 1.0f)
@@ -806,12 +827,11 @@ static void HoldLeftBlend(u8* anim) {
                 const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
                 if (t > 0.05f && d < Radius && d > 0.01f) {
                     const float push = Radius / d;
-                    where[0] = g_right[0] + t * ax + dx * push;
-                    where[1] = g_right[1] + t * ay + dy * push;
-                    where[2] = g_right[2] + t * az + dz * push;
+                    where[0] = g_gun[0] + t * ax + dx * push;
+                    where[1] = g_gun[1] + t * ay + dy * push;
+                    where[2] = g_gun[2] + t * az + dz * push;
                 }
             }
-            (void)native; // +0x600 keeps the game's own (smoothed) choice, to learn from
             // Smooth (17 Dec, G: reloading "very jerky"): taking or letting go of the grip, or
             // a jump of the hand's spot, glides over about a tenth of a second instead of
             // snapping. Small moves pass straight through, so the hand never lags in play.
@@ -842,7 +862,7 @@ static void HoldLeftBlend(u8* anim) {
             if (snap) {
                 want_rot = grip_rot;
             } else if (ArmTurnStyle() != 0) {
-                want_rot = g_left_rot;
+                want_rot = g_free_rot;
             }
             if (!have_shown || k >= 1.0f) {
                 shown_rot = want_rot;
@@ -864,23 +884,32 @@ static void HoldLeftBlend(u8* anim) {
                 target_rot[2] = shown_rot.z;
                 target_rot[3] = shown_rot.w;
             }
-            // Full reach: no stretching of our own arm.
-            *amount_a = 1.0f;
-            *amount_b = 1.0f;
+            // On the front grip the game's own stretch of the arm stays: it is what it works out to
+            // reach this same spot in its own hold (bench 21 Dec: 1.2-1.7 and 1.05-1.2; held at 1.0
+            // the hand stopped 5-10 cm short of the gun). Anywhere else, full reach: no stretching
+            // beyond the male body's reach (a female body's shorter arms are made as long).
+            if (!g_snapped) {
+                *amount_a = g_arm_reach.load();
+                *amount_b = g_arm_reach.load();
+            }
         }
     }
 }
 
-// End of the update: off the gun, the hand is not holding anything (an open hand).
-static void EndLeftArm(u8* anim) {
+static void HandPoses(u8* anim);
+
+// End of the update: the free right arm of a left gun hand (see HoldFreeArm), then the hands'
+// shapes, once the game has set its own (see HandPoses).
+static void EndOfUpdate(u8* anim) {
     if (anim == nullptr || reinterpret_cast<u64>(anim) != g_our_anim.load() || !HoldBlend()) {
         return;
     }
-    std::lock_guard lock{g_left_mutex};
-    if (g_left_valid && !g_snapped && !g_on_mag) {
-        // bLeftHandHoldingObject: a magazine taken in the hand closes it round it (18 Dec, G:
-        // "the hand closing round it"), else open.
-        anim[0x5a5] = g_hand_mag != 0 ? 1 : 0;
+    if (!GunHandRight()) {
+        HoldFreeArm(anim);
+    }
+    std::lock_guard lock{g_free_mutex};
+    if (g_free_valid) {
+        HandPoses(anim);
     }
 }
 
@@ -912,771 +941,132 @@ void SetLeftGripHeld(bool held) {
     g_left_grip_held.store(held);
 }
 
-int TakeGripBuzz() {
-    return g_grip_buzz.exchange(0);
-}
-
-bool LeftHandOnFrontGrip() {
-    std::lock_guard lock{g_left_mutex};
+bool FreeHandOnFrontGrip() {
+    std::lock_guard lock{g_free_mutex};
     return g_snapped;
 }
 
-// 18 Dec (G, version B): while a grenade is held the gun and its magazine are hidden, with the
-// game's own AActor::SetActorHiddenInGame (vtable +0x2c0, found from its native thunk 0x25dbee0).
 static bool InTitleCode(u64 address);
 static bool InTitleData(u64 address);
-static std::atomic<bool> g_grenade_held{false};
-static u64 g_nade_actor = 0; // the grenade's own model (see ShowNadeActor)
-static std::atomic<bool> g_tactical{false};
-void SetGrenadeTactical(bool tactical) {
-    g_tactical.store(tactical);
+// The free hand holds a grenade or a placeable out (the full VR mode's equipment): the arc's
+// direction is taken from that hand while it does.
+static std::atomic<bool> g_equipment_held{false};
+static std::atomic<int> g_equipment_slot{-1};
+static std::atomic<bool> g_equipment_gun_hand{false};
+void SetEquipmentHeld(bool held, int slot, bool gun_hand) {
+    g_equipment_held.store(held);
+    g_equipment_slot.store(held ? slot : -1);
+    g_equipment_gun_hand.store(held && gun_hand);
 }
-void SetGrenadeHeld(bool held) {
-    g_grenade_held.store(held);
+static std::atomic<int> g_detonator_slot{-1};
+static std::atomic<bool> g_detonator_gun_hand{false};
+void SetDetonatorHeld(int slot, bool gun_hand) {
+    g_detonator_slot.store(slot);
+    g_detonator_gun_hand.store(gun_hand);
 }
-// 18 Dec (G: switching weapons with a grenade taken left it stuck "in play in the hand"): a
-// change of the gun in the hand while one is taken calls it off.
-static std::atomic<bool> g_grenade_cancel{false};
-bool TakeGrenadeCancel() {
-    return g_grenade_cancel.exchange(false);
+bool GunArmFree() {
+    return g_arm_free.load() >= 1.0f;
 }
-// The gun's parts the grenade hid (shown again on letting go), and the one of them that wears the
-// grenade's mesh meanwhile (left showing).
-static std::vector<u64> g_gun_shown;
-static u64 g_nade_part = 0;
-static void HideGunForGrenade(u64 gun) {
-    using SetHidden = void(PS4_SYSV_ABI*)(u64, bool);
-    static u64 hidden_gun = 0, hidden_mag = 0;
-    const auto set = [](u64 actor, bool hide) {
-        if (actor < 0x1000000000ULL || !Readable(actor, 8)) {
-            return;
-        }
-        const u64 vt = *reinterpret_cast<const u64*>(actor);
-        if (!InTitleData(vt) || !Readable(vt + 0x2c0, 8)) {
-            return;
-        }
-        const u64 fn = *reinterpret_cast<const u64*>(vt + 0x2c0);
-        if (InTitleCode(fn)) {
-            reinterpret_cast<SetHidden>(fn)(actor, hide);
-        }
-    };
-    // 18 Dec, build 2: hiding the actor only flashed it (the game shows it again at once), so
-    // its root component is hidden too, with USceneComponent::SetVisibility (0x1d2b8d0, from its
-    // native thunk 0x28052e0: this, visible, to the children too), every frame while held.
-    using SetVisible = void(PS4_SYSV_ABI*)(u64, bool, bool);
-    // Build 3 (18 Dec: the root alone left the rifle in view): also the gun's own mesh (+0x3c8,
-    // the one found at the gun controller), each with SetVisibility and with
-    // USceneComponent::SetHiddenInGame (0x1d2ba80, from its thunk 0x2805150: this, hidden,
-    // to the children too).
-    // Build 4 (18 Dec: the body went but the sights, magazine and muzzle stayed, and a box showed
-    // after the throw): SetVisibility only passes to the children when the component itself
-    // changes, so the game's re-showing of the attachments was never undone. Now every component
-    // under the gun's root and mesh is walked here (AttachChildren +0x110, count +0x118; bVisible
-    // is bit 4 of +0x1bc), each one that shows is hidden on its own (no passing on) and kept in a
-    // list, and only those are shown again. Nothing that was hidden before (the box) is touched.
-    const auto is_comp = [](u64 c) {
-        return c >= 0x1000000000ULL && Readable(c, 0x1c0) &&
-               InTitleData(*reinterpret_cast<const u64*>(c));
-    };
-    const auto walk = [&](u64 actor, auto&& each) {
-        std::vector<u64> todo;
-        for (const u64 at : {u64{0x158}, u64{0x3c8}}) {
-            if (actor >= 0x1000000000ULL && Readable(actor + at, 8)) {
-                todo.push_back(*reinterpret_cast<const u64*>(actor + at));
-            }
-        }
-        std::vector<u64> seen;
-        while (!todo.empty() && seen.size() < 128) {
-            const u64 c = todo.back();
-            todo.pop_back();
-            if (!is_comp(c) || std::find(seen.begin(), seen.end(), c) != seen.end()) {
-                continue;
-            }
-            seen.push_back(c);
-            each(c);
-            const u64 list = *reinterpret_cast<const u64*>(c + 0x110);
-            const s32 count = *reinterpret_cast<const s32*>(c + 0x118);
-            if (list >= 0x1000000000ULL && count > 0 && count < 64 &&
-                Readable(list, static_cast<u64>(count) * 8)) {
-                for (s32 i = 0; i < count; ++i) {
-                    todo.push_back(reinterpret_cast<const u64*>(list)[i]);
-                }
-            }
-        }
-        return seen.size();
-    };
-    const auto shows = [](u64 c) { return (*reinterpret_cast<const u8*>(c + 0x1bc) & 0x10) != 0; };
-    const auto hide_tree = [&](u64 actor) {
-        return walk(actor, [&](u64 c) {
-            // 19 Dec (G: "no grenade in the right hand", log: the grenade's own model fixed on
-            // the gun with its visible flag 0): the model is attached to the gun's root, so this
-            // walk hid it along with the gun. Its component is left alone.
-            const u64 nade_root = g_nade_actor >= 0x1000000000ULL &&
-                                          Readable(g_nade_actor + 0x158, 8)
-                                      ? *reinterpret_cast<const u64*>(g_nade_actor + 0x158)
-                                      : 0;
-            if (c != g_nade_part && c != nade_root && shows(c)) {
-                if (std::find(g_gun_shown.begin(), g_gun_shown.end(), c) == g_gun_shown.end()) {
-                    g_gun_shown.push_back(c);
-                }
-                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, false, false);
-            }
-        });
-    };
-    const bool want = g_grenade_held.load();
-    if (want && hidden_gun != 0 && gun != hidden_gun) {
-        g_grenade_cancel.store(true);
-        LOG_INFO(Lib_Move, "Grenade: the gun changed ({:#x} to {:#x}): grenade called off",
-                 hidden_gun, gun);
-    }
-    if (want && hidden_gun == 0 && gun >= 0x1000000000ULL) {
-        hidden_gun = gun;
-        hidden_mag = Readable(gun + 0x478, 8) ? *reinterpret_cast<const u64*>(gun + 0x478) : 0;
-        g_gun_shown.clear();
-        set(hidden_gun, true);
-        set(hidden_mag, true);
-        const size_t n_gun = hide_tree(hidden_gun);
-        const size_t n_mag = hide_tree(hidden_mag);
-        LOG_INFO(Lib_Move,
-                 "Grenade: gun {:#x} and magazine {:#x} hidden ({} and {} parts, {} were showing)",
-                 hidden_gun, hidden_mag, n_gun, n_mag, g_gun_shown.size());
-    }
-    if (want && hidden_gun != 0) {
-        hide_tree(hidden_gun);
-        hide_tree(hidden_mag);
-    } else if (!want && hidden_gun != 0) {
-        for (const u64 c : g_gun_shown) {
-            if (is_comp(c)) {
-                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, true, false);
-            }
-        }
-        LOG_INFO(Lib_Move, "Grenade: {} parts shown again", g_gun_shown.size());
-        g_gun_shown.clear();
-        set(hidden_gun, false);
-        set(hidden_mag, false);
-        LOG_INFO(Lib_Move, "Grenade: gun {:#x} shown again", hidden_gun);
-        hidden_gun = 0;
-        hidden_mag = 0;
-    }
+void SetFrontGripTaken(bool taken) {
+    g_left_grip_held.store(taken);
+    g_grip_forced.store(taken);
+}
+static std::atomic<float> g_squeeze_free{0.0f};
+static std::atomic<float> g_squeeze_gun{0.0f};
+void SetHandSqueeze(float free_hand, float gun_hand) {
+    g_squeeze_free.store(free_hand);
+    g_squeeze_gun.store(gun_hand);
 }
 
-// The grenade in the right hand (18 Dec, G: "a grenade to appear in your right hand"). Copies of
-// the game's grenade (moved, spawned, even spawned deferred) all stopped its own throw, so nothing
-// of the grenade's is touched but its mesh, read: the pawn's Equipment actor (TArray +0x1940; slot
-// from grenade_slot.txt in the launcher's folder, default 0) has a UStaticMeshComponent (vtable
-// +0x868 is SetStaticMesh 0x1d6e100, its StaticMesh at +0x698). One of the hidden gun's own static
-// mesh parts, the one nearest the hand, wears that mesh while the grenade is held (kept showing by
-// HideGunForGrenade, g_nade_part) and gets its own back on letting go.
-static std::atomic<u32> g_spot_resets{0};
-static Core::Vr::Vec3 g_nade_shift{0.0f, 0.0f, 0.0f};
-static void AddRelative(u64 component, float x, float y, float z) {
-    struct V3 {
-        float x, y, z;
-    };
-    using AddRel = void(PS4_SYSV_ABI*)(u64, V3, bool, void*, bool);
-    alignas(16) static u8 hit[0x200];
-    std::memset(hit, 0, sizeof(hit));
-    reinterpret_cast<AddRel>(0x801d2ed20ULL)(component, V3{x, y, z}, false, hit, true);
+static std::atomic<float> g_body_turn{0.0f};
+static std::atomic<bool> g_gun_right{GunHandRight()};
+void SetBodyTurn(float from_head, bool gun_right) {
+    g_body_turn.store(from_head);
+    g_gun_right.store(gun_right);
 }
-// USceneComponent::K2_AddLocalRotation (0x1d2f040: this, FRotator pitch yaw roll in xmm0/xmm1,
-// sweep, hit result, teleport): one axis at a time, so it can be undone exactly in reverse.
-static void AddLocalTurn(u64 component, float pitch, float yaw, float roll) {
-    struct R3 {
-        float pitch, yaw, roll;
-    };
-    using AddRot = void(PS4_SYSV_ABI*)(u64, R3, bool, void*, bool);
-    alignas(16) static u8 hit[0x200];
-    std::memset(hit, 0, sizeof(hit));
-    reinterpret_cast<AddRot>(0x801d2f040ULL)(component, R3{pitch, yaw, roll}, false, hit, true);
-}
-// How the grenade is turned in the hand (18 Dec, G: "upside down"): pitch yaw roll in degrees from
-// nade_rot.txt in the launcher's folder (read at each grab, so it can be tuned), else roll 180.
-static float g_nade_turn[3]{0.0f, 0.0f, 0.0f};
-// The borrowed part was hidden before (a gun with no showing static mesh part).
-static bool g_nade_part_hidden = false;
-// The borrowed part is another gun's, held at the hand each frame (g_nade_home: where it was).
-static bool g_nade_follow = false;
-static Core::Vr::Vec3 g_nade_home{};
-static void SetWorld(u64 component, float x, float y, float z) {
-    struct V3 {
-        float x, y, z;
-    };
-    using SetLoc = void(PS4_SYSV_ABI*)(u64, V3, bool, void*, bool);
-    alignas(16) static u8 hit[0x200];
-    std::memset(hit, 0, sizeof(hit));
-    reinterpret_cast<SetLoc>(0x801d2f080ULL)(component, V3{x, y, z}, false, hit, true);
-}
-// 18 Dec (G: no grenade shows with the pistol, whose parts are all skeletal): the grenade's own
-// model on an actor of its own (a StaticMeshActor made with SpawnActor, as the Christmas corner),
-// kept on the gun's root (the hand) each frame while held, and sent far away and shrunk after.
-static u64 g_nade_actor_world = 0;
-static bool g_nade_actor_shown = false;
-static bool g_nade_attached = false;
-static void PlaceNadeActor(const float* xf) {
-    using SetXfFn = u8(PS4_SYSV_ABI*)(u64, const float*, u32, u64, u32);
-    if (g_nade_actor >= 0x1000000000ULL && Readable(g_nade_actor, 0x160)) {
-        reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(g_nade_actor, xf, 0, 0, 0);
-    }
-}
-static void HideNadeActor() {
-    if (!g_nade_actor_shown) {
-        return;
-    }
-    alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.001f, 0.001f, 0.001f, 0};
-    PlaceNadeActor(xf);
-    g_nade_actor_shown = false;
-    LOG_INFO(Lib_Move, "Grenade in hand: own grenade model put away");
-}
-static void FollowNadeActor(u64 gun) {
-    if (!g_nade_actor_shown || gun < 0x1000000000ULL || !Readable(gun + 0x158, 8)) {
-        return;
-    }
-    const u64 root = *reinterpret_cast<const u64*>(gun + 0x158);
-    if (root < 0x1000000000ULL || !Readable(root, 0x1c0)) {
-        return;
-    }
-    const WorldPlace h = ReadWorld(root);
-    alignas(16) float xf[12]{h.rot.x, h.rot.y, h.rot.z, h.rot.w, h.pos.x, h.pos.y, h.pos.z, 0,
-                             1, 1, 1, 0};
-    PlaceNadeActor(xf);
-}
-static bool ShowNadeActor(u64 gun, u64 nade_mesh) {
-    using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
-    using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
-    using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
-    using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
-    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, s32);
-    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
-    const u64 vt = *reinterpret_cast<const u64*>(gun);
-    if (!InTitleData(vt) || !Readable(vt + 0x140, 8)) {
-        return false;
-    }
-    const u64 world_fn = *reinterpret_cast<const u64*>(vt + 0x140);
-    if (!InTitleCode(world_fn)) {
-        return false;
-    }
-    const u64 world = reinterpret_cast<GetWorldFn>(world_fn)(gun);
-    if (world < 0x1000000000ULL) {
-        return false;
-    }
-    if (world != g_nade_actor_world || g_nade_actor < 0x1000000000ULL ||
-        !Readable(g_nade_actor, 0x160)) {
-        u64 name = 0;
-        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, u"StaticMeshActor", 1);
-        const u64 cls = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
-        if (cls < 0x1000000000ULL) {
-            return false;
-        }
-        alignas(16) u8 params[0x40]{};
-        reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
-        params[0x28] = 1;
-        alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.001f, 0.001f, 0.001f, 0};
-        g_nade_actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
-        g_nade_actor_world = world;
-        LOG_INFO(Lib_Move, "Grenade in hand: made an actor of its own {:#x}", g_nade_actor);
-        // Collision off (AActor::SetActorEnableCollision, vtable +0x2c0, as the chest
-        // magazines): 18 Dec, G: "both my hands are juttering" - the hands and the throw arc
-        // kept hitting it, and the arc's start came out as nan.
-        // 19 Dec: vtable +0x2c0 is SetActorHiddenInGame, not collision, so the model still
-        // blocked (hands kept shaking). The real AActor::SetActorEnableCollision is 0x1a0e0f0,
-        // called by its native thunk 0x25dbe40.
-        if (g_nade_actor >= 0x1000000000ULL && Readable(g_nade_actor, 0x160)) {
-            using SetBoolFn = void(PS4_SYSV_ABI*)(u64, u8);
-            reinterpret_cast<SetBoolFn>(0x801a0e0f0ULL)(g_nade_actor, 0);
-            LOG_INFO(Lib_Move, "Grenade in hand: own model's collision switched off");
-            // 19 Dec (G: no grenade seen once the +0x2c0 call went): that call is
-            // SetActorHiddenInGame, and with false it is what made the model show on 18 Dec.
-            const u64 hide_fn = *reinterpret_cast<const u64*>(
-                *reinterpret_cast<const u64*>(g_nade_actor) + 0x2c0);
-            if (InTitleCode(hide_fn)) {
-                reinterpret_cast<SetBoolFn>(hide_fn)(g_nade_actor, 0);
-            }
-        }
-    }
-    const u64 comp = g_nade_actor >= 0x1000000000ULL && Readable(g_nade_actor, 0x160)
-                         ? *reinterpret_cast<const u64*>(g_nade_actor + 0x158)
-                         : 0;
-    if (comp < 0x1000000000ULL || !Readable(comp, 0x6a0)) {
-        g_nade_actor = 0;
-        return false;
-    }
-    *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
-    const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x868);
-    if (!InTitleCode(fn) || !reinterpret_cast<SetMeshFn>(fn)(comp, nade_mesh)) {
-        LOG_INFO(Lib_Move, "Grenade in hand: the grenade model was refused");
-    }
-    g_nade_actor_shown = true;
-    FollowNadeActor(gun);
-    // 19 Dec (G: hands shake while the pistol holds the grenade; steady with the model off):
-    // the model is fixed on the gun's root once (AttachToComponent, as the chest magazines)
-    // instead of being moved to the hand every frame.
-    g_nade_attached = false;
-    if (Readable(gun + 0x158, 8)) {
-        const u64 root = *reinterpret_cast<const u64*>(gun + 0x158);
-        if (root >= 0x1000000000ULL && Readable(root, 0x1c0)) {
-            using AttachFn = u8(PS4_SYSV_ABI*)(u64, u64, u64, u64);
-            const u8 ok = reinterpret_cast<AttachFn>(0x801a105c0ULL)(g_nade_actor, root,
-                                                                     0x8058974c8ULL, 0);
-            g_nade_attached = ok != 0;
-            // 19 Dec (G: no grenade in the hand once fixed on): the attach kept the old place as
-            // an offset from the gun, so the place in the hand is set again after it.
-            FollowNadeActor(gun);
-            LOG_INFO(Lib_Move, "Grenade in hand: own model fixed on the gun {:#x}: {}", root,
-                     g_nade_attached ? "ok" : "refused (follows each frame)");
-            const u64 own_root = Readable(g_nade_actor + 0x158, 8)
-                                     ? *reinterpret_cast<const u64*>(g_nade_actor + 0x158)
-                                     : 0;
-            if (own_root >= 0x1000000000ULL && Readable(own_root, 0x1c0)) {
-                const WorldPlace a = ReadWorld(own_root), h = ReadWorld(root);
-                LOG_INFO(Lib_Move,
-                         "Grenade in hand: model at ({:.0f} {:.0f} {:.0f}) size {:.3f}, hand at "
-                         "({:.0f} {:.0f} {:.0f}), visible flag {:#x}",
-                         a.pos.x, a.pos.y, a.pos.z, a.size.x, h.pos.x, h.pos.y, h.pos.z,
-                         *reinterpret_cast<const u8*>(g_nade_actor + 0x58));
-            }
-        }
-    }
-    return true;
-}
-static void GrenadeInHand(u64 gun, u64 pawn) {
-    using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
-    using SetVisible = void(PS4_SYSV_ABI*)(u64, bool, bool);
-    static u64 own_mesh = 0;
-    static bool tried = false;
-    static bool waiting = false;
-    static u32 resets_at_grab = 0;
-    const auto ok_obj = [](u64 p, u64 size) {
-        return p >= 0x1000000000ULL && Readable(p, size) &&
-               InTitleData(*reinterpret_cast<const u64*>(p));
-    };
-    const auto is_static_mesh = [&](u64 c) {
-        if (!ok_obj(c, 0x6a0)) {
-            return false;
-        }
-        const u64 vt = *reinterpret_cast<const u64*>(c);
-        return Readable(vt + 0x868, 8) &&
-               *reinterpret_cast<const u64*>(vt + 0x868) == 0x801d6e100ULL;
-    };
-    const auto tree = [&](u64 a) {
-        std::vector<u64> out;
-        if (!ok_obj(a, 0x160)) {
-            return out;
-        }
-        std::vector<u64> todo{*reinterpret_cast<const u64*>(a + 0x158)};
-        if (Readable(a + 0x3c8, 8)) {
-            todo.push_back(*reinterpret_cast<const u64*>(a + 0x3c8));
-        }
-        while (!todo.empty() && out.size() < 128) {
-            const u64 c = todo.back();
-            todo.pop_back();
-            if (!ok_obj(c, 0x1c0) || std::find(out.begin(), out.end(), c) != out.end()) {
-                continue;
-            }
-            out.push_back(c);
-            const u64 list = *reinterpret_cast<const u64*>(c + 0x110);
-            const s32 count = *reinterpret_cast<const s32*>(c + 0x118);
-            if (list >= 0x1000000000ULL && count > 0 && count < 64 &&
-                Readable(list, static_cast<u64>(count) * 8)) {
-                for (s32 i = 0; i < count; ++i) {
-                    todo.push_back(reinterpret_cast<const u64*>(list)[i]);
-                }
-            }
-        }
-        return out;
-    };
-    const auto set_mesh = [](u64 c, u64 mesh) {
-        const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(c) + 0x868);
-        reinterpret_cast<SetMeshFn>(fn)(c, mesh);
-    };
-    const bool want = g_grenade_held.load();
-    if (!want) {
-        HideNadeActor();
-    } else if (g_nade_actor_shown) {
-        if (!g_nade_attached) {
-            FollowNadeActor(gun);
-        }
-        return;
-    }
-    if (!want) {
-        waiting = false;
-        tried = false;
-        if (g_nade_part != 0 && g_nade_follow) {
-            if (ok_obj(g_nade_part, 0x6a0)) {
-                set_mesh(g_nade_part, own_mesh);
-                SetWorld(g_nade_part, g_nade_home.x, g_nade_home.y, g_nade_home.z);
-                // Hidden again only if it was hidden before (18 Dec: the rifle's grenade part was
-                // left hidden, so the rifle's grenades went too).
-                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(g_nade_part, !g_nade_part_hidden, false);
-            }
-            LOG_INFO(Lib_Move, "Grenade in hand: borrowed part {:#x} put back", g_nade_part);
-            g_nade_follow = false;
-            g_nade_part_hidden = false;
-            g_nade_part = 0;
-        }
-        if (g_nade_part != 0) {
-            if (ok_obj(g_nade_part, 0x6a0)) {
-                set_mesh(g_nade_part, own_mesh);
-                if (g_nade_turn[2] != 0.0f) {
-                    AddLocalTurn(g_nade_part, 0.0f, 0.0f, -g_nade_turn[2]);
-                }
-                if (g_nade_turn[1] != 0.0f) {
-                    AddLocalTurn(g_nade_part, 0.0f, -g_nade_turn[1], 0.0f);
-                }
-                if (g_nade_turn[0] != 0.0f) {
-                    AddLocalTurn(g_nade_part, -g_nade_turn[0], 0.0f, 0.0f);
-                }
-                g_nade_turn[0] = g_nade_turn[1] = g_nade_turn[2] = 0.0f;
-                AddRelative(g_nade_part, -g_nade_shift.x, -g_nade_shift.y, -g_nade_shift.z);
-            }
-            g_nade_shift = {0.0f, 0.0f, 0.0f};
-            if (g_nade_part_hidden && ok_obj(g_nade_part, 0x1c0)) {
-                reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(g_nade_part, false, false);
-            }
-            g_nade_part_hidden = false;
-            LOG_INFO(Lib_Move, "Grenade in hand: gun part {:#x} has its own mesh back",
-                     g_nade_part);
-            g_nade_part = 0;
-        }
-        return;
-    }
-    if (g_nade_part != 0) {
-        if (ok_obj(g_nade_part, 0x1c0)) {
-            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(g_nade_part, true, false);
-            if (g_nade_follow) {
-                const u64 root = *reinterpret_cast<const u64*>(gun + 0x158);
-                if (ok_obj(root, 0x1b0)) {
-                    const WorldPlace h = ReadWorld(root);
-                    SetWorld(g_nade_part, h.pos.x, h.pos.y, h.pos.z);
-                }
-            }
-        }
-        return;
-    }
-    if (tried) {
-        return;
-    }
-    // Only once the game has itself begun the throw (it sets the throw spot).
-    if (!waiting) {
-        waiting = true;
-        resets_at_grab = g_spot_resets.load();
-        return;
-    }
-    if (g_spot_resets.load() == resets_at_grab) {
-        return;
-    }
-    tried = true;
-    if (!ok_obj(pawn, 0x1950) || !ok_obj(gun, 0x500)) {
-        return;
-    }
-    // 18 Dec: the second slot (flash, smoke) when it was picked (D-pad right), else the first.
-    s32 slot = g_tactical.load() ? 1 : 0;
-    if (const char* base = std::getenv("LOCALAPPDATA")) {
-        const std::string path =
-            std::string{base} + "\\com.fzh-resurrection.launcher\\grenade_slot.txt";
-        if (FILE* f = std::fopen(path.c_str(), "r")) {
-            if (std::fscanf(f, "%d", &slot) != 1) {
-                slot = 0;
-            }
-            std::fclose(f);
-        }
-    }
-    const u64 data = *reinterpret_cast<const u64*>(pawn + 0x1940);
-    const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1948);
-    if (data < 0x1000000000ULL || slot < 0 || slot >= count || count > 16 ||
-        !Readable(data, static_cast<u64>(count) * 8)) {
-        LOG_INFO(Lib_Move, "Grenade in hand: no equipment slot {} (of {})", slot, count);
-        return;
-    }
-    const u64 nade = reinterpret_cast<const u64*>(data)[slot];
-    u64 nade_mesh = 0;
-    for (const u64 c : tree(nade)) {
-        if (is_static_mesh(c)) {
-            nade_mesh = *reinterpret_cast<const u64*>(c + 0x698);
-            if (nade_mesh != 0) {
-                break;
-            }
-        }
-    }
-    const u64 gun_root = *reinterpret_cast<const u64*>(gun + 0x158);
-    if (nade_mesh < 0x1000000000ULL || !ok_obj(gun_root, 0x1b0)) {
-        LOG_INFO(Lib_Move, "Grenade in hand: no grenade mesh in slot {} ({:#x})", slot, nade_mesh);
-        return;
-    }
-    const WorldPlace hand = ReadWorld(gun_root);
-    u64 best = 0;
-    float best_d = 1e30f;
-    s32 n_mesh = 0;
-    // A part that was showing first (18 Dec: on the pistol the nearest was the hidden glowing
-    // rack ball, left lit after the throw); if the gun has none (18 Dec: a plain gun from a
-    // custom loadout), any static mesh part, hidden again on letting go.
-    // The gun's magazine too (18 Dec: a plain pistol's only solid parts are in its magazine).
-    std::vector<u64> parts;
-    for (const u64 c : tree(gun)) {
-        parts.push_back(c);
-    }
-    if (const u64 gun_mag = Readable(gun + 0x478, 8) ? *reinterpret_cast<const u64*>(gun + 0x478) : 0;
-        ok_obj(gun_mag, 0x200)) {
-        for (const u64 c : tree(gun_mag)) {
-            parts.push_back(c);
-        }
-    }
-    for (const bool shown_only : {true, false}) {
-        for (const u64 c : parts) {
-            const bool shown =
-                std::find(g_gun_shown.begin(), g_gun_shown.end(), c) != g_gun_shown.end();
-            if (!is_static_mesh(c) || *reinterpret_cast<const u64*>(c + 0x698) == 0 ||
-                (shown_only && !shown)) {
-                continue;
-            }
-            ++n_mesh;
-            const WorldPlace p = ReadWorld(c);
-            const float dx = p.pos.x - hand.pos.x, dy = p.pos.y - hand.pos.y,
-                        dz = p.pos.z - hand.pos.z;
-            const float d = dx * dx + dy * dy + dz * dz;
-            // Not one parked far away (18 Dec: a part 10^15 cm off was moved there and lost).
-            if (d < best_d && d < 150.0f * 150.0f) {
-                best_d = d;
-                best = c;
-                g_nade_part_hidden = !shown;
-            }
-        }
-        if (best != 0) {
-            break;
-        }
-    }
-    if (best == 0) {
-        // nade_model.txt "0" in the launcher's folder: no model of its own (18 Dec test: G's
-        // arms shake with the pistol's grenade; is it this model?).
-        bool model_on = true;
-        if (const char* base = std::getenv("LOCALAPPDATA")) {
-            const std::string p = std::string{base} + "\\com.fzh-resurrection.launcher\\nade_model.txt";
-            if (FILE* f = std::fopen(p.c_str(), "r")) {
-                model_on = std::fgetc(f) != '0';
-                std::fclose(f);
-            }
-        }
-        if (!model_on) {
-            LOG_INFO(Lib_Move, "Grenade in hand: own model switched off (nade_model.txt)");
-            return;
-        }
-        // 19 Dec (G: "use the magazine as the grenade"; the StaticMeshActor never showed with the
-        // pistol): a copy of the gun's own magazine, made the way the chest magazines are (they
-        // show), its parts given the grenade's model.
-        {
-            using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
-            using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
-            using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
-            using AttachFn = u8(PS4_SYSV_ABI*)(u64, u64, u64, u64);
-            using SetBoolFn = void(PS4_SYSV_ABI*)(u64, u8);
-            static u64 mag_world = 0;
-            const u64 vt = *reinterpret_cast<const u64*>(gun);
-            const u64 world_fn = *reinterpret_cast<const u64*>(vt + 0x140);
-            const u64 world = InTitleCode(world_fn) ? reinterpret_cast<GetWorldFn>(world_fn)(gun) : 0;
-            u64 cls = *reinterpret_cast<const u64*>(gun + 0x470);
-            if (cls == 0) {
-                cls = *reinterpret_cast<const u64*>(gun + 0x438);
-            }
-            if (world >= 0x1000000000ULL && cls >= 0x1000000000ULL && Readable(cls, 0x40)) {
-                if (world != mag_world || !ok_obj(g_nade_actor, 0x200)) {
-                    alignas(16) u8 params[0x40]{};
-                    reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
-                    params[0x28] = 1;
-                    alignas(16) float xf[12]{hand.rot.x, hand.rot.y, hand.rot.z, hand.rot.w,
-                                             hand.pos.x, hand.pos.y, hand.pos.z, 0.0f,
-                                             1.0f, 1.0f, 1.0f, 0.0f};
-                    g_nade_actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
-                    mag_world = world;
-                    g_nade_actor_world = world;
-                    LOG_INFO(Lib_Move, "Grenade in hand: a magazine made to carry the grenade: {:#x}",
-                             g_nade_actor);
-                    if (ok_obj(g_nade_actor, 0x200)) {
-                        reinterpret_cast<SetBoolFn>(0x801a0e0f0ULL)(g_nade_actor, 0); // no collision
-                        const u64 hide_fn = *reinterpret_cast<const u64*>(
-                            *reinterpret_cast<const u64*>(g_nade_actor) + 0x2c0);
-                        if (InTitleCode(hide_fn)) {
-                            reinterpret_cast<SetBoolFn>(hide_fn)(g_nade_actor, 0); // not hidden
-                        }
-                    }
-                }
-                if (ok_obj(g_nade_actor, 0x200)) {
-                    s32 swapped = 0;
-                    for (const u64 c : tree(g_nade_actor)) {
-                        if (!is_static_mesh(c)) {
-                            continue;
-                        }
-                        if (swapped == 0) {
-                            *reinterpret_cast<u8*>(c + 0x1be) = 2; // movable
-                            set_mesh(c, nade_mesh);
-                            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, true, false);
-                        } else {
-                            reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(c, false, false);
-                        }
-                        ++swapped;
-                    }
-                    reinterpret_cast<AttachFn>(0x801a105c0ULL)(g_nade_actor, gun_root,
-                                                               0x8058974c8ULL, 0);
-                    // Placed on the hand every frame as well (as the chest magazines are).
-                    g_nade_attached = false;
-                    g_nade_actor_shown = true;
-                    FollowNadeActor(gun);
-                    LOG_INFO(Lib_Move,
-                             "Grenade in hand: magazine {:#x} carries the grenade ({} static mesh "
-                             "part(s), first given the grenade's model)",
-                             g_nade_actor, swapped);
-                    if (swapped > 0) {
-                        return;
-                    }
-                    HideNadeActor();
-                    g_nade_actor = 0;
-                }
-            }
-        }
-        const bool made = ShowNadeActor(gun, nade_mesh);
-        LOG_INFO(Lib_Move, "Grenade in hand: the gun has no static mesh part to borrow; {}",
-                 made ? "the grenade's own model is shown instead" : "no model could be made");
-        return;
-    }
-    own_mesh = *reinterpret_cast<const u64*>(best + 0x698);
-    g_nade_part = best;
-    set_mesh(best, nade_mesh);
-    if (g_nade_part_hidden) {
-        reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(best, true, false);
-    }
-    // Into the palm (18 Dec, G: "floating about 3 inches above the hand"): moved by the hand's
-    // offset from it, in its parent's axes, with USceneComponent::K2_AddRelativeLocation
-    // (0x1d2ed20: this, delta in xmm0/xmm1, sweep, hit result, teleport); taken back on letting go.
-    // nade_rot.txt in the launcher's folder (read at each grab, so it is tuned while playing): a
-    // line per gun in the hand (the first for gun 0, the rifle; the second for gun 1, the pistol),
-    // each pitch yaw roll in degrees then optionally x y z in centimetres along the hand's axes.
-    // 18 Dec: from the rifle it sits the right way up, from the pistol upside down (its part
-    // faces the other way), so the pistol's default is a half turn.
-    {
-        float t[3]{0.0f, 0.0f, g_held_gun == 1 ? 180.0f : 0.0f};
-        float extra[3]{0.0f, 0.0f, 0.0f};
-        if (const char* base = std::getenv("LOCALAPPDATA")) {
-            const std::string path =
-                std::string{base} + "\\com.fzh-resurrection.launcher\\nade_rot.txt";
-            if (FILE* f = std::fopen(path.c_str(), "r")) {
-                char line[256];
-                for (u32 n = 0; std::fgets(line, sizeof(line), f) != nullptr; ++n) {
-                    if (n != g_held_gun) {
-                        continue;
-                    }
-                    float v[6]{};
-                    const int got = std::sscanf(line, "%f %f %f %f %f %f", &v[0], &v[1], &v[2],
-                                                &v[3], &v[4], &v[5]);
-                    if (got >= 3) {
-                        t[0] = v[0];
-                        t[1] = v[1];
-                        t[2] = v[2];
-                    }
-                    if (got == 6) {
-                        extra[0] = v[3];
-                        extra[1] = v[4];
-                        extra[2] = v[5];
-                    }
-                    break;
-                }
-                std::fclose(f);
-            }
-        }
-        const u64 parent = *reinterpret_cast<const u64*>(best + 0x100);
-        if (ok_obj(parent, 0x1b0)) {
-            const WorldPlace pp = ReadWorld(parent);
-            const WorldPlace bp = ReadWorld(best);
-            const Core::Vr::Vec3 e = Core::Vr::Rotate(hand.rot, {extra[0], extra[1], extra[2]});
-            const Core::Vr::Vec3 d = Core::Vr::Rotate(
-                Core::Vr::Conjugate(pp.rot), {hand.pos.x + e.x - bp.pos.x,
-                                              hand.pos.y + e.y - bp.pos.y,
-                                              hand.pos.z + e.z - bp.pos.z});
-            const auto safe = [](float s) { return std::abs(s) > 1e-3f ? s : 1.0f; };
-            g_nade_shift = {d.x / safe(pp.size.x), d.y / safe(pp.size.y), d.z / safe(pp.size.z)};
-            AddRelative(best, g_nade_shift.x, g_nade_shift.y, g_nade_shift.z);
-        }
-        // Its up (local z) in the hand's axes, before and after the turn, to see it took.
-        const auto up_in_hand = [&] {
-            return Core::Vr::Rotate(Core::Vr::Conjugate(hand.rot),
-                                    Core::Vr::Rotate(ReadWorld(best).rot, {0.0f, 0.0f, 1.0f}));
-        };
-        const Core::Vr::Vec3 up0 = up_in_hand();
-        if (t[0] != 0.0f) {
-            AddLocalTurn(best, t[0], 0.0f, 0.0f);
-        }
-        if (t[1] != 0.0f) {
-            AddLocalTurn(best, 0.0f, t[1], 0.0f);
-        }
-        if (t[2] != 0.0f) {
-            AddLocalTurn(best, 0.0f, 0.0f, t[2]);
-        }
-        g_nade_turn[0] = t[0];
-        g_nade_turn[1] = t[1];
-        g_nade_turn[2] = t[2];
-        const Core::Vr::Vec3 up1 = up_in_hand();
-        LOG_INFO(Lib_Move,
-                 "Grenade in hand: gun {} turned ({} {} {}), moved ({} {} {}) cm; its up in the "
-                 "hand's axes ({:.2f} {:.2f} {:.2f}) then ({:.2f} {:.2f} {:.2f})",
-                 g_held_gun, t[0], t[1], t[2], extra[0], extra[1], extra[2], up0.x, up0.y, up0.z,
-                 up1.x, up1.y, up1.z);
-    }
-    reinterpret_cast<SetVisible>(0x801d2b8d0ULL)(best, true, false);
-    LOG_INFO(Lib_Move,
-             "Grenade in hand: gun part {:#x} ({:.0f} cm from the hand, of {} mesh parts) wears "
-             "the grenade mesh {:#x} from slot {} (its own {:#x})",
-             best, std::sqrt(best_d), n_mesh, nade_mesh, slot, own_mesh);
-}
+// A game object kept from one frame to the next: its address, its class and (once the game has a
+// weak pointer to it) its serial number, so that a later look can tell whether it is still the
+// same live object (see StillThere).
+struct Kept {
+    u64 at{};
+    u64 cls{};
+    u32 serial{};
+};
+static Kept Keep(u64 object);
+static bool StillThere(const Kept& kept);
 
-// What the pawn keeps for its equipment (looking for a grenade model to hold, 18 Dec): the eight
-// pointers after the Weapons array, and what each one is.
-static void LogEquipment(u64 pawn) {
-    if (pawn < 0x1000000000ULL || !Readable(pawn + 0x1938, 0x60)) {
-        return;
+// The hands' shapes. The character's anim instance (FWPlayerCharacterAnimInstance, read from the
+// game's reflection data) draws each hand either closed round what it holds or as the open idle
+// hand (ABS_B510_ph_L/R_idle), as bLeftHandHoldingObject (+0x5a5) and bRightHandHoldingObject
+// (+0x5c9) say. Closed, the free hand plays its hand's sequence (LeftHandAnimSequence +0x5a8, or
+// RightHandAnimSequence +0x5d0 for a left gun hand), which the game's update has just set from the
+// gun in the hands: its support-hand grip for the foregrip fitted (the weapon's HandAnimData /
+// GripAnimData); the gun hand plays the gun's trigger grip. Each hand is closed while its grip is
+// squeezed or it holds something, open otherwise. The anim instance is this machine's own (it does
+// not replicate), so other players see the hands as their game draws them.
+static void HandPoses(u8* anim) {
+    const Arm& free_arm = FreeArm();
+    const Arm& gun_arm = GunArm();
+    static Core::Vr::FullVr::Squeeze free_grip, gun_grip;
+    const bool free_squeezed = free_grip.Update(g_squeeze_free.load());
+    const bool gun_squeezed = gun_grip.Update(g_squeeze_gun.load());
+    const bool equipment = g_equipment_held.load();
+    const bool in_gun_hand = g_equipment_gun_hand.load();
+    const char* left_why = g_snapped           ? "on the front grip"
+                           : g_on_mag          ? "on the magazine"
+                           : g_hand_mag != 0   ? "holding a magazine"
+                           : equipment && !in_gun_hand ? "holding equipment"
+                           : free_squeezed     ? "squeezed"
+                                               : nullptr;
+    // The grip the game last gave this hand, for a moment it gives none. (Under an underbarrel weapon
+    // it is a blend space instead, bLeftHandIsBlendSpace +0x5a6 and LeftHandBlendSpace +0x5b0: the
+    // hand on the underbarrel's grip, its trigger finger on the trigger.)
+    static Kept last_grip{};
+    const bool blend_space = anim[free_arm.is_blend_space] != 0;
+    const u64 grip = *reinterpret_cast<const u64*>(
+        anim + (blend_space ? free_arm.blend_space : free_arm.sequence));
+    if (!blend_space && grip >= 0x1000000000ULL && grip != last_grip.at) {
+        last_grip = Keep(grip);
     }
-    const u64* p = reinterpret_cast<const u64*>(pawn + 0x1938);
-    for (int k = 0; k < 12; ++k) {
-        const u64 v = p[k];
-        std::string what = "-";
-        if (v >= 0x1000000000ULL && Readable(v, 8)) {
-            const u64 vt = *reinterpret_cast<const u64*>(v);
-            what = fmt::format("vtable {:#x}{}", vt, InTitleData(vt) ? " (object)" : "");
-            if (!InTitleData(vt) && Readable(v, 0x10)) {
-                // An array's data: its first two entries.
-                const u64* a = reinterpret_cast<const u64*>(v);
-                for (int i = 0; i < 2; ++i) {
-                    if (a[i] >= 0x1000000000ULL && Readable(a[i], 0x400)) {
-                        const u64 avt = *reinterpret_cast<const u64*>(a[i]);
-                        const u64 root = *reinterpret_cast<const u64*>(a[i] + 0x158);
-                        what += fmt::format(" [{}]: {:#x} vtable {:#x} root {:#x}", i, a[i], avt,
-                                            root);
-                    }
-                }
-            }
+    bool left = left_why != nullptr;
+    if (left && grip < 0x1000000000ULL) {
+        if (!blend_space && StillThere(last_grip)) {
+            *reinterpret_cast<u64*>(anim + free_arm.sequence) = last_grip.at;
+        } else {
+            left = false;
+            left_why = "no grip known: open";
         }
-        LOG_INFO(Lib_Move, "Grenade: pawn +{:#x} = {:#x} {}", 0x1938 + k * 8, v, what);
+    }
+    anim[free_arm.holding] = left ? 1 : 0;
+    static const char* left_was = "";
+    if ((left_why == nullptr) != (left_was == nullptr) ||
+        (left_why != nullptr && left_was != nullptr && std::strcmp(left_why, left_was) != 0)) {
+        left_was = left_why;
+        LOG_INFO(Lib_Move, "Hands: the {} hand is {} ({})", free_arm.name, left ? "closed" : "open",
+                 left_why != nullptr ? left_why : "nothing held, grip let go");
+    }
+    // The gun hand only while the arm is off the gun (on it, the game closes it round the gun).
+    if (g_arm_free.load() > 0.0f) {
+        const bool right = gun_squeezed || (equipment && in_gun_hand);
+        anim[gun_arm.holding] = right ? 1 : 0;
+        if (right && anim[gun_arm.is_blend_space] != 0) {
+            // The gun's trigger grip (a blend space) with the trigger in: a full fist.
+            *reinterpret_cast<float*>(anim + gun_arm.blend_x) = 1.0f;
+        }
+        static int right_was = -1;
+        if (static_cast<int>(right) != right_was) {
+            right_was = right;
+            LOG_INFO(Lib_Move, "Hands: the gun hand is {} (the gun hangs; {})",
+                     right ? "closed" : "open",
+                     equipment && in_gun_hand ? "holding equipment"
+                     : gun_squeezed           ? "squeezed"
+                                              : "grip let go");
+        }
     }
 }
-
-bool FreeArmActive() {
-    std::lock_guard lock{g_left_mutex};
-    return g_left_valid && g_grip_known;
-}
-
-bool LeftHandNearGun() {
-    // Within 15 cm of the gun, taken as a rod from the gun hand to a little past the front
-    // grip: a squeeze there is on the gun, never a grenade (anywhere else throws as before).
-    std::lock_guard lock{g_left_mutex};
-    if (!g_left_valid || !g_grip_known) {
-        return false;
-    }
-    const Core::Vr::Vec3 off = Core::Vr::Rotate(g_right_rot, g_grip_local);
-    const float ax = off.x * 1.3f, ay = off.y * 1.3f, az = off.z * 1.3f;
-    const float px = g_left[0] - g_right[0], py = g_left[1] - g_right[1],
-                pz = g_left[2] - g_right[2];
-    const float len2 = ax * ax + ay * ay + az * az;
-    const float t =
-        len2 > 1.0f ? std::clamp((px * ax + py * ay + pz * az) / len2, 0.0f, 1.0f) : 0.0f;
-    const float dx = px - t * ax, dy = py - t * ay, dz = pz - t * az;
-    return dx * dx + dy * dy + dz * dz < 15.0f * 15.0f;
-}
+// Counts the worlds (maps) and player characters seen by the arm hook: whatever was kept for an
+// earlier one is dropped (see ForgetKeptObjects), and per-map work started again.
+static u32 g_world_gen = 1;
 
 static bool InTitleCode(u64 address) {
     return address >= 0x800000000ULL && address < 0x804b7c000ULL;
@@ -1709,6 +1099,10 @@ bool NeedsRack() {
 
 bool TakePouchEmpty() {
     return g_pouch_empty.exchange(false);
+}
+
+bool ShellsWanted() {
+    return g_shells_wanted.load() && RackNowMs() - g_rack_stamp_ms.load() < 500;
 }
 
 // The magazine in the left hand, with the game's own functions:
@@ -1757,10 +1151,13 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
                  spawn_fn, eject_fn, mesh);
         return;
     }
+    // The free hand's prop bone (l_weapon_ue; r_weapon_ue for a left gun hand, whose gun hangs
+    // from LeftGrabSocket on l_weapon_ue).
     static u64 bone = 0;
     if (bone == 0) {
-        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&bone, u"l_weapon_ue", 1);
-        LOG_INFO(Lib_Move, "Free arm: the left hand's prop bone is name {:#x}", bone);
+        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(
+            &bone, GunHandRight() ? u"l_weapon_ue" : u"r_weapon_ue", 1);
+        LOG_INFO(Lib_Move, "Free arm: the {} hand's prop bone is name {:#x}", FreeArm().name, bone);
     }
     u64& magazine = *reinterpret_cast<u64*>(gun + 0x478);
     const auto to_hand = [&](u64 mag) {
@@ -1792,12 +1189,12 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
         }
         // Snap to the bone (location and rotation), keep its size.
         const bool ok = reinterpret_cast<Attach>(0x801a10560ULL)(mag, mesh, bone, 2, 2, 1, 0);
-        LOG_INFO(Lib_Move, "Free arm: magazine {:#x} into the left hand ({})", mag,
+        LOG_INFO(Lib_Move, "Free arm: magazine {:#x} into the {} hand ({})", mag, FreeArm().name,
                  ok ? "attached" : "not attached");
         if (ok) {
             g_hand_mag = mag;
             // How it sits in the hand (17 Dec: at an angle as attached): pitch yaw roll in
-            // degrees from mag_rot.txt in the launcher's folder, read each time so it can be
+            // degrees from mag_rot.txt in the tuning folder, read each time so it can be
             // tuned between reloads.
             struct Rotator {
                 float pitch, yaw, roll;
@@ -1808,18 +1205,21 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
             // length so it stands out of the palm, not through it. Used when there is no file.
             Rotator turn{90.0f, 0.0f, 0.0f};
             float shift[3]{-8.0f, 4.0f, 0.0f};
-            if (const char* base = std::getenv("LOCALAPPDATA")) {
-                const std::string path =
-                    std::string{base} + "\\com.fzh-resurrection.launcher\\mag_rot.txt";
-                if (FILE* f = std::fopen(path.c_str(), "r")) {
-                    if (std::fscanf(f, "%f %f %f", &turn.pitch, &turn.yaw, &turn.roll) != 3) {
-                        turn = {};
-                    } else if (std::fscanf(f, "%f %f %f", &shift[0], &shift[1], &shift[2]) !=
-                               3) {
-                        shift[0] = shift[1] = shift[2] = 0.0f;
-                    }
-                    std::fclose(f);
+            if (FILE* f = OpenTuningFile("mag_rot.txt")) {
+                if (std::fscanf(f, "%f %f %f", &turn.pitch, &turn.yaw, &turn.roll) != 3) {
+                    turn = {};
+                } else if (std::fscanf(f, "%f %f %f", &shift[0], &shift[1], &shift[2]) != 3) {
+                    shift[0] = shift[1] = shift[2] = 0.0f;
                 }
+                std::fclose(f);
+            }
+            if (!GunHandRight()) {
+                // The same hold in the right hand: r_weapon_ue is l_weapon_ue's mirror image with its
+                // own X turned round (read from SKEL_M_178cm's reference pose), so the turn about X
+                // stays, those about Y and Z and the shift along X change sign.
+                turn.pitch = -turn.pitch;
+                turn.yaw = -turn.yaw;
+                shift[0] = -shift[0];
             }
             const u64 root = *reinterpret_cast<const u64*>(mag + 0x158);
             const bool shifted = shift[0] != 0.0f || shift[1] != 0.0f || shift[2] != 0.0f;
@@ -1892,6 +1292,29 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
             LOG_INFO(Lib_Move, "Free arm: magazine in, the chamber is empty: rack it");
         }
     };
+    // How far a magazine just put on the gun is from where magazines sit on it, and what it is
+    // fixed on: seen in place, not gone.
+    const auto seated = [&](u64 mag) {
+        const u64 root = Readable(mag, 0x160) ? *reinterpret_cast<const u64*>(mag + 0x158) : 0;
+        if (root < 0x1000000000ULL || !Readable(root, 0x1b0) || !g_home_known ||
+            g_mag_home_parent == 0) {
+            LOG_INFO(Lib_Move, "Free arm: seated magazine {:#x}: its place is not known", mag);
+            return;
+        }
+        const WorldPlace gun_w = ReadWorld(g_mag_home_parent);
+        const WorldPlace mag_w = ReadWorld(root);
+        const Core::Vr::Vec3 h = Core::Vr::Rotate(
+            gun_w.rot, {g_home_local.x * gun_w.size.x, g_home_local.y * gun_w.size.y,
+                        g_home_local.z * gun_w.size.z});
+        const float dx = mag_w.pos.x - (gun_w.pos.x + h.x);
+        const float dy = mag_w.pos.y - (gun_w.pos.y + h.y);
+        const float dz = mag_w.pos.z - (gun_w.pos.z + h.z);
+        LOG_INFO(Lib_Move,
+                 "Free arm: seated magazine {:#x} is {:.1f} cm from its place in the gun, on "
+                 "{:#x} (the gun's model {:#x}), size {:.2f}",
+                 mag, std::sqrt(dx * dx + dy * dy + dz * dz),
+                 *reinterpret_cast<const u64*>(root + 0x100), g_mag_home_parent, mag_w.size.x);
+    };
     for (const MagazineEvent event : events) {
         switch (event) {
         case MagazineEvent::Hold:
@@ -1930,6 +1353,7 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
                                                      g_hand_mag, gun_root, socket, 2, 2, 1, 0);
                 LOG_INFO(Lib_Move, "Free arm: the magazine went back into the gun ({})",
                          ok ? "attached" : "not attached");
+                seated(g_hand_mag);
             }
             g_hand_mag = 0;
             break;
@@ -1952,7 +1376,7 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
                         reinterpret_cast<Call>(destroy_fn)(mag);
                     }
                 }
-                LOG_INFO(Lib_Move, "Free arm: the left hand dropped the magazine{}",
+                LOG_INFO(Lib_Move, "Free arm: the {} hand dropped the magazine{}", FreeArm().name,
                          stuck ? " (it stayed on the hand: removed)" : "");
                 // The gun has none now (17 Dec: a dropped full pouch magazine still counted as
                 // the gun's, so the next one thought a round was chambered and skipped the rack).
@@ -1999,6 +1423,7 @@ static void HandleMagazineEvents(u64 anim, u64 gun) {
                     g_hand_mag, g_mag_home_parent, g_mag_home_socket, 2, 2, 1, 0);
                 LOG_INFO(Lib_Move, "Free arm: the pouch magazine went into the gun ({})",
                          ok ? "attached" : "not attached");
+                seated(g_hand_mag);
                 g_hand_mag = 0;
                 g_fresh_in_hand = false;
                 break;
@@ -2047,7 +1472,7 @@ struct RackPart {
     u64 asset{};
     bool found{};
     Core::Vr::Vec3 local{}; // in the gun mesh's own space, cm
-    u64 bone{};             // the moving part's bone name (FName), for the white piece
+    u64 bone{};             // the moving part's bone name (FName), for the mark on it
     s32 kind{-1};           // which wanted name matched (3 = a pistol's slide)
     Core::Vr::Vec3 axis{1.0f, 0.0f, 0.0f}; // towards the muzzle, in the mesh's space
 };
@@ -2063,20 +1488,69 @@ struct SpaceMap {
     Core::Vr::Vec3 head{};
     Core::Vr::Quat head_rot{0.0f, 0.0f, 0.0f, 1.0f};
     Core::Vr::Vec3 gun{};
+    Core::Vr::Quat gun_rot{0.0f, 0.0f, 0.0f, 1.0f};
+    Core::Vr::Vec3 gun_ue{}; // the game's gun hand, in the same space as head_ue
 };
 static SpaceMap g_map{};
 static std::mutex g_rack_spot_mutex;
-static std::optional<Core::Vr::Vec3> g_rack_spot;
+struct HandSpot {
+    Core::Vr::Vec3 at;
+    Core::Vr::Vec3 axis;
+};
+static std::optional<HandSpot> g_rack_spot;
 
-bool RackPartSpot(float out[3]) {
+bool RackPartSpot(float out[3], float axis[3]) {
     std::lock_guard lock{g_rack_spot_mutex};
     if (!g_rack_spot) {
         return false;
     }
-    out[0] = g_rack_spot->x;
-    out[1] = g_rack_spot->y;
-    out[2] = g_rack_spot->z;
+    out[0] = g_rack_spot->at.x;
+    out[1] = g_rack_spot->at.y;
+    out[2] = g_rack_spot->at.z;
+    axis[0] = g_rack_spot->axis.x;
+    axis[1] = g_rack_spot->axis.y;
+    axis[2] = g_rack_spot->axis.z;
     return true;
+}
+
+// The game's space (from the body mesh, scaled, as head_ue and gun_ue are given) to the
+// tracker's axes: a way, not a place.
+static Core::Vr::Vec3 StructToTracker(const Core::Vr::Vec3& s) {
+    const float dx = g_map.c * s.x + g_map.s * s.y;
+    const float dy = -g_map.s * s.x + g_map.c * s.y;
+    return {dy / 100.0f, s.z / 100.0f, -dx / 100.0f};
+}
+static Core::Vr::Vec3 BodyLocal(const Core::Vr::Vec3& world) {
+    const auto safe = [](float v) { return std::abs(v) > 1e-4f ? v : 1.0f; };
+    const Core::Vr::Vec3 r = Core::Vr::Rotate(
+        Core::Vr::Conjugate(g_map.body.rot),
+        {world.x - g_map.body.pos.x, world.y - g_map.body.pos.y, world.z - g_map.body.pos.z});
+    return {r.x / safe(g_map.body.size.x), r.y / safe(g_map.body.size.y),
+            r.z / safe(g_map.body.size.z)};
+}
+
+// Where a point of the game's world is from the gun controller, in that controller's own axes
+// (metres). Measured from the game's gun hand, as the free arm places the free hand from it
+// (PlaceFreeArm): the player reaches for what they see relative to the gun in their hand. (Measured
+// from the head instead, 21 Dec: every rack spot came out 16-18 cm off, as far as the game's gun
+// is from the controller, and 73 of 78 squeezes at the handle were refused.)
+static std::optional<Core::Vr::Vec3> FromGunHand(const Core::Vr::Vec3& world) {
+    if (!g_map.ok) {
+        return std::nullopt;
+    }
+    const Core::Vr::Vec3 b = BodyLocal(world);
+    const Core::Vr::Vec3 t = StructToTracker(
+        {b.x - g_map.gun_ue.x, b.y - g_map.gun_ue.y, b.z - g_map.gun_ue.z});
+    return Core::Vr::Rotate(Core::Vr::Conjugate(g_map.gun_rot), t);
+}
+// A way in the game's world, in the gun controller's axes.
+static Core::Vr::Vec3 WayFromGunHand(const Core::Vr::Vec3& world_way) {
+    const auto safe = [](float v) { return std::abs(v) > 1e-4f ? v : 1.0f; };
+    const Core::Vr::Vec3 r = Core::Vr::Rotate(Core::Vr::Conjugate(g_map.body.rot), world_way);
+    const Core::Vr::Vec3 t = StructToTracker({r.x / safe(g_map.body.size.x),
+                                              r.y / safe(g_map.body.size.y),
+                                              r.z / safe(g_map.body.size.z)});
+    return Core::Vr::Rotate(Core::Vr::Conjugate(g_map.gun_rot), t);
 }
 
 static std::optional<Core::Vr::Vec3> ToTracker(const Core::Vr::Vec3& world) {
@@ -2267,17 +1741,22 @@ static const RackPart* FindRackPart(u64 gun_mesh) {
     return nullptr;
 }
 
-// Each frame while a rack is wanted: where the moving part is, in the tracker's space.
+// Each frame while a rack is wanted: where the moving part is and which way it is pulled (towards
+// the gun's back), from the gun controller in its own axes; used this near it (bench 22 Dec: a
+// SPAS's pump is 51 cm ahead, and was guessed above the grip with 35 cm).
+static constexpr float RackPartReach = 0.60f;
 static void PlaceRackPart() {
-    std::optional<Core::Vr::Vec3> spot;
+    std::optional<HandSpot> spot;
     if (g_unracked_mag != 0 && g_unracked_gun != 0) {
         const u64 gun_mesh = g_mag_home_parent != 0
                                  ? g_mag_home_parent
                                  : *reinterpret_cast<const u64*>(g_unracked_gun + 0x158);
         static u64 last_mesh = 0;
+        static u32 last_gen = 0;
         static const RackPart* part = nullptr;
-        if (gun_mesh != last_mesh) {
+        if (gun_mesh != last_mesh || last_gen != g_world_gen) {
             last_mesh = gun_mesh;
+            last_gen = g_world_gen;
             part = FindRackPart(gun_mesh);
             if (part == nullptr) {
                 LOG_INFO(Lib_Move, "Free arm: no gun model found on mesh {:#x}", gun_mesh);
@@ -2288,27 +1767,23 @@ static void PlaceRackPart() {
             const Core::Vr::Vec3 r = Core::Vr::Rotate(
                 w.rot, {part->local.x * w.size.x, part->local.y * w.size.y,
                         part->local.z * w.size.z});
-            const auto at = ToTracker({w.pos.x + r.x, w.pos.y + r.y, w.pos.z + r.z});
-            const auto gun_at = ToTracker(w.pos);
-            if (at && gun_at) {
-                // The gun as we map it should be by the gun controller; if not, the map is
-                // wrong, and the old guess stands.
-                const float dx = gun_at->x - g_map.gun.x, dy = gun_at->y - g_map.gun.y,
-                            dz = gun_at->z - g_map.gun.z;
-                const float off = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const auto at = FromGunHand({w.pos.x + r.x, w.pos.y + r.y, w.pos.z + r.z});
+            const Core::Vr::Vec3 muzzle = WayFromGunHand(Core::Vr::Rotate(w.rot, part->axis));
+            const float len = std::sqrt(muzzle.x * muzzle.x + muzzle.y * muzzle.y +
+                                        muzzle.z * muzzle.z);
+            if (at) {
+                const float off = std::sqrt(at->x * at->x + at->y * at->y + at->z * at->z);
                 static u32 logged = 0;
                 if ((logged++ % 90) == 0) {
                     LOG_INFO(Lib_Move,
-                             "Free arm: moving part mapped to ({:.2f} {:.2f} {:.2f}); the gun "
-                             "maps {:.2f} m from the gun controller{}",
-                             at->x, at->y, at->z, off, off > 0.35f ? ": not used" : "");
+                             "Free arm: moving part at ({:.2f} {:.2f} {:.2f}) from the gun "
+                             "controller, pulled along ({:.2f} {:.2f} {:.2f}){}",
+                             at->x, at->y, at->z, -muzzle.x / std::max(len, 1e-4f),
+                             -muzzle.y / std::max(len, 1e-4f), -muzzle.z / std::max(len, 1e-4f),
+                             off > RackPartReach || len < 1e-4f ? ": not used" : "");
                 }
-                if (off <= 0.35f) {
-                    // From the head, in the head's own axes (17 Dec: this tracker space is not
-                    // the headset layer's: the glow landed 1.2 m behind the player).
-                    spot = Core::Vr::Rotate(Core::Vr::Conjugate(g_map.head_rot),
-                                            {at->x - g_map.head.x, at->y - g_map.head.y,
-                                             at->z - g_map.head.z});
+                if (off <= RackPartReach && len >= 1e-4f) {
+                    spot = HandSpot{*at, {-muzzle.x / len, -muzzle.y / len, -muzzle.z / len}};
                 }
             }
         }
@@ -2320,7 +1795,8 @@ static void PlaceRackPart() {
 // The spare magazines, seen on the chest (17 Dec, G: "the main thing after this test is the
 // magazines. On the chest."). Look-only copies of the held gun's magazine, made the way the
 // game makes one (SpawnActor with the gun's magazine class, fixed on with AttachToComponent,
-// collision off), one per spare up to 3, at the chest where the pouch reach takes one.
+// collision off), one per spare up to 3, where the pouch reach takes one (the free hand's hip since
+// the slung rifle took the chest).
 // They cost no ammo; with fewer spares the rest shrink to nothing.
 struct ChestMags {
     u64 cls{};
@@ -2348,16 +1824,12 @@ static void PlaceGrenadeSpot(const Core::Vr::Vec3& left_hand_tracker) {
     static bool on = true;
     if ((frame++ % 180) == 0) {
         on = true;
-        if (const char* base = std::getenv("LOCALAPPDATA")) {
-            const std::string path =
-                std::string{base} + "\\com.fzh-resurrection.launcher\\grenade_hand.txt";
-            if (FILE* f = std::fopen(path.c_str(), "r")) {
-                int v = 1;
-                if (std::fscanf(f, "%d", &v) == 1) {
-                    on = v != 0;
-                }
-                std::fclose(f);
+        if (FILE* f = OpenTuningFile("grenade_hand.txt")) {
+            int v = 1;
+            if (std::fscanf(f, "%d", &v) == 1) {
+                on = v != 0;
             }
+            std::fclose(f);
         }
     }
     const u64 pawn = g_grenade_pawn.load();
@@ -2472,12 +1944,7 @@ static s32 MagRounds(u64 mag) {
     return InTitleCode(fn) ? reinterpret_cast<CallInt>(fn)(mag) : -1;
 }
 
-static std::atomic<s32> g_hand_rounds{-1};
 static std::optional<Core::Vr::Vec3> g_mag_spot; // under g_rack_spot_mutex
-
-s32 HandMagazineRounds() {
-    return g_hand_rounds.load();
-}
 
 bool MagazineSpot(float out[3]) {
     std::lock_guard lock{g_rack_spot_mutex};
@@ -2490,10 +1957,9 @@ bool MagazineSpot(float out[3]) {
     return true;
 }
 
-// Each frame: the rounds in the magazine in the hand, and where the held gun's magazine is
-// (from the head, in the head's axes, as the rack spot), so B can drop it into a hand there.
+// Each frame: where the held gun's magazine is (from the gun controller, in its axes, as the rack
+// spot), so B can drop it into a hand there.
 static void TendHandMagazine() {
-    g_hand_rounds.store(g_hand_mag != 0 ? MagRounds(g_hand_mag) : -1);
     std::optional<Core::Vr::Vec3> spot;
     const u64 gun = g_held_gun_ptr;
     if (g_map.ok && gun >= 0x1000000000ULL && Readable(gun, 0x500)) {
@@ -2506,15 +1972,10 @@ static void TendHandMagazine() {
                 // took the hand instead).
                 const WorldPlace m = ReadWorld(root);
                 const Core::Vr::Vec3 down = Core::Vr::Rotate(m.rot, {0.0f, 0.0f, -8.0f});
-                const auto at = ToTracker({m.pos.x + down.x, m.pos.y + down.y, m.pos.z + down.z});
-                if (at) {
-                    const float dx = at->x - g_map.gun.x, dy = at->y - g_map.gun.y,
-                                dz = at->z - g_map.gun.z;
-                    if (dx * dx + dy * dy + dz * dz <= 0.45f * 0.45f) {
-                        spot = Core::Vr::Rotate(Core::Vr::Conjugate(g_map.head_rot),
-                                                {at->x - g_map.head.x, at->y - g_map.head.y,
-                                                 at->z - g_map.head.z});
-                    }
+                const auto at =
+                    FromGunHand({m.pos.x + down.x, m.pos.y + down.y, m.pos.z + down.z});
+                if (at && at->x * at->x + at->y * at->y + at->z * at->z <= 0.45f * 0.45f) {
+                    spot = at;
                 }
             }
         }
@@ -2578,6 +2039,9 @@ static void PlaceChestMags(u64 body) {
         const s32 pool = reinterpret_cast<CallInt>(pool_fn)(gun);
         spares = std::clamp((pool + g_mag_capacity - 1) / g_mag_capacity, 0, 3);
     }
+    if (g_tube_gun.load()) {
+        spares = 0; // its magazines have no model: shells stand for them (ShellInHand)
+    }
 
     ChestMags* set = nullptr;
     for (auto& c : g_chest_mags) {
@@ -2594,6 +2058,14 @@ static void PlaceChestMags(u64 body) {
             }
         }
     }
+
+    // At the free hand's hip (full VR mode, phase 2: the slung rifle is across the chest now), on
+    // the body as the mode's places are (Core::Vr::FullVr::BodyPlaces), along the belt front to
+    // back.
+    using Places = Core::Vr::FullVr::BodyPlaces;
+    const Core::Vr::FullVr::Body place_body = Places::From(
+        g_map.head, g_map.head_rot,
+        Core::Vr::FullVr::HeadYaw(g_map.head_rot) + g_body_turn.load(), g_gun_right.load());
 
     // Upright as in the gun: the magazine socket's turn (the gun's magazine place).
     Core::Vr::Quat rot = g_map.body.rot;
@@ -2620,10 +2092,9 @@ static void PlaceChestMags(u64 body) {
             const Core::Vr::Quat in_gun = Core::Vr::Multiply(inv, {xf[0], xf[1], xf[2], xf[3]});
             const Core::Vr::Vec3 f_local =
                 Core::Vr::Rotate(inv, {mz[4] - m.pos.x, mz[5] - m.pos.y, mz[6] - m.pos.z});
-            // The player's forward, in the game.
-            // (The room's forward, as for where they sit below.)
+            // The body's forward, in the game.
             const auto w0 = ToWorld(g_map.head);
-            const auto w1 = ToWorld({g_map.head.x, g_map.head.y, g_map.head.z - 1.0f});
+            const auto w1 = ToWorld(Core::Vr::FullVr::Plus(g_map.head, place_body.forward));
             if (w0 && w1 && (f_local.x * f_local.x + f_local.y * f_local.y) > 1.0f) {
                 const float yaw = std::atan2(w1->y - w0->y, w1->x - w0->x) -
                                   std::atan2(f_local.y, f_local.x);
@@ -2633,12 +2104,6 @@ static void PlaceChestMags(u64 body) {
             }
         }
     }
-
-    // Where: on the chest, 36 cm below the eyes, 7 cm in front (17 Dec: 15 cm floated 6 inches out; 2 cm was in the body and low), 8 cm apart.
-    // The chest faces the room's forward (G plays seated), not the head's way (17 Dec: turning
-    // the head swung them round in a circle).
-    const Core::Vr::Vec3 fwd{0.0f, 0.0f, -1.0f};
-    const Core::Vr::Vec3 side{-fwd.z, 0.0f, fwd.x};
 
     static u32 logged = 0;
     const bool log_now = (logged++ % 300) == 0;
@@ -2654,7 +2119,7 @@ static void PlaceChestMags(u64 body) {
                                          g_map.body.rot.w, g_map.body.pos.x, g_map.body.pos.y,
                                          g_map.body.pos.z, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f};
                 mag = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
-                LOG_INFO(Lib_Move, "Free arm: chest magazine {} made: {:#x}", i, mag);
+                LOG_INFO(Lib_Move, "Free arm: spare magazine {} made: {:#x}", i, mag);
                 if (mag == 0) {
                     continue;
                 }
@@ -2670,10 +2135,9 @@ static void PlaceChestMags(u64 body) {
                 mag = 0;
                 continue;
             }
-            const float across = (static_cast<float>(i) - 1.0f) * 0.08f;
-            const Core::Vr::Vec3 t{g_map.head.x + fwd.x * 0.07f + side.x * across,
-                                   g_map.head.y - 0.36f,
-                                   g_map.head.z + fwd.z * 0.07f + side.z * across};
+            const float along = (1.0f - static_cast<float>(i)) * 0.07f;
+            const Core::Vr::Vec3 t = place_body.At(
+                {Places::Magazines.x, Places::Magazines.y, Places::Magazines.z + along});
             const auto w = ToWorld(t);
             if (!w) {
                 continue;
@@ -2684,7 +2148,7 @@ static void PlaceChestMags(u64 body) {
             reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(mag, xf, 0, 0, 0);
             if (log_now && show && i == 0) {
                 LOG_INFO(Lib_Move,
-                         "Free arm: {} chest magazine(s) shown (pool spares), first at "
+                         "Free arm: {} spare magazine(s) shown at the hip (pool spares), first at "
                          "({:.0f} {:.0f} {:.0f}) in the game",
                          spares, w->x, w->y, w->z);
             }
@@ -2697,13 +2161,9 @@ static void PlaceChestMags(u64 body) {
 // StaticFindObjectFast (0x7e89e0: class, outer, FName, exact class, any package, flags, internal
 // flags) and attached to the pawn's root with UGameplayStatics::SpawnEmitterAttached (0x1e8c320:
 // template, component, socket FName, location, rotation, scale in xmm0-5, location type, auto
-// destroy). Once per map; off with SHADPS4_VR_DUST=0. Only maps that load the effect have it.
+// destroy). Once per map, with SHADPS4_VR_DUST=1.
 static void TendDust(u64 pawn) {
-    static const bool on = [] {
-        const char* value = std::getenv("SHADPS4_VR_DUST");
-        return value == nullptr || value[0] != '0';
-    }();
-    if (!on || pawn < 0x1000000000ULL || !Readable(pawn, 0x160) ||
+    if (!DustWanted() || pawn < 0x1000000000ULL || !Readable(pawn, 0x160) ||
         !InTitleData(*reinterpret_cast<const u64*>(pawn))) {
         return;
     }
@@ -2716,6 +2176,7 @@ static void TendDust(u64 pawn) {
     using SpawnAttached = u64(PS4_SYSV_ABI*)(u64, u64, u64, V3, V3, V3, u8, bool);
     static u64 done_world = 0;
     static u64 done_pawn = 0;
+    static u32 done_gen = 0;
     static u32 tries = 0;
     const u64 vt = *reinterpret_cast<const u64*>(pawn);
     const u64 world_fn = *reinterpret_cast<const u64*>(vt + 0x140);
@@ -2723,10 +2184,10 @@ static void TendDust(u64 pawn) {
         return;
     }
     const u64 world = reinterpret_cast<GetWorldFn>(world_fn)(pawn);
-    if (world == 0 || (world == done_world && pawn == done_pawn)) {
+    if (world == 0 || (world == done_world && pawn == done_pawn && done_gen == g_world_gen)) {
         return;
     }
-    if (world != done_world) {
+    if (world != done_world || done_gen != g_world_gen) {
         tries = 0;
     }
     if (++tries % 300 != 1) { // a look every 5 s until found
@@ -2755,16 +2216,13 @@ static void TendDust(u64 pawn) {
         return;
     }
     // How thick (18 Dec, G: "turn up the dust a little bit more"): that many copies of it, from
-    // dust.txt in the launcher's folder (1 to 6, read at each map), else 2.
+    // dust.txt in the tuning folder (1 to 6, read at each map), else 2.
     s32 copies = 2;
-    if (const char* base = std::getenv("LOCALAPPDATA")) {
-        const std::string path = std::string{base} + "\\com.fzh-resurrection.launcher\\dust.txt";
-        if (FILE* f = std::fopen(path.c_str(), "r")) {
-            if (std::fscanf(f, "%d", &copies) != 1) {
-                copies = 2;
-            }
-            std::fclose(f);
+    if (FILE* f = OpenTuningFile("dust.txt")) {
+        if (std::fscanf(f, "%d", &copies) != 1) {
+            copies = 2;
         }
+        std::fclose(f);
     }
     copies = std::clamp(copies, 0, 6);
     u64 comp = 0;
@@ -2775,28 +2233,23 @@ static void TendDust(u64 pawn) {
     }
     done_world = world;
     done_pawn = pawn;
+    done_gen = g_world_gen;
     LOG_INFO(Lib_Move, "Dust: P_DustMotes_01 {:#x} round the player, {} times (last {:#x})",
              dust, copies, comp);
 }
 
-// Flickering lights (18 Dec, G: "a few flickering lights here and there, in the darker areas").
-// Every object of the game is in GUObjectArray; it is found once from a known object (its
-// InternalIndex at +0xc) by looking through the title's data for the table that holds it
-// (chunked: a table of chunk pointers, 65536 items of 0x18 bytes each; or one flat table).
-// Lights are the objects whose class is PointLightComponent or SpotLightComponent. Their
-// brightness is +0x2a4 and their mobility +0x1be (0 static: ULightComponent::SetIntensity,
-// 0x1ccc3e0, refuses those, so only the others are used). Up to 6 of the dimmest are picked
-// per map; each is steady most of the time, then dips and flicks for a moment now and then.
-// Off with SHADPS4_VR_FLICKER=0. Count from flicker.txt in the launcher's folder (0 to 12).
+// The game's object table (GUObjectArray), to tell whether a kept pointer is still the same live
+// object (see StillThere). It is found once from a known object (its InternalIndex at +0xc) by
+// looking through the title's data for the table that holds it (chunked: a table of chunk
+// pointers, 65536 items of 0x18 bytes each; or one flat table).
 struct ObjTable {
-    u64 chunks = 0; // FUObjectItem** (chunked)
+    u64 chunks = 0; // FUObjectItem** (chunked), 0x18 bytes each
     u64 flat = 0;   // FUObjectItem* (flat)
-    u32 stride = 0x18;
     s32 count = 0;
 };
 static ObjTable g_objs{};
-// A slot is read only when its memory is there (18 Dec: a wrong table, picked while the menu
-// loaded, ran past its end and crashed the game). The last readable region is remembered.
+// A slot is read only when its memory is there (18 Dec: a wrong table ran past its end and
+// crashed the game). The last readable region is remembered.
 static bool SlotReadable(u64 address) {
     static thread_local u64 lo = 0, hi = 0;
     if (address >= lo && address + 8 <= hi) {
@@ -2812,30 +2265,14 @@ static bool SlotReadable(u64 address) {
     hi = lo + info.RegionSize;
     return address + 8 <= hi;
 }
-static u64 ObjectAt(s32 i) {
-    if (g_objs.chunks != 0) {
-        const u64 slot = g_objs.chunks + static_cast<u64>(i / 65536) * 8;
-        if (!SlotReadable(slot)) {
-            return 0;
-        }
-        const u64 chunk = *reinterpret_cast<const u64*>(slot);
-        if (chunk < 0x1000000000ULL) {
-            return 0;
-        }
-        const u64 item = chunk + static_cast<u64>(i % 65536) * g_objs.stride;
-        return SlotReadable(item) ? *reinterpret_cast<const u64*>(item) : 0;
-    }
-    if (g_objs.flat != 0) {
-        const u64 item = g_objs.flat + static_cast<u64>(i) * g_objs.stride;
-        return SlotReadable(item) ? *reinterpret_cast<const u64*>(item) : 0;
-    }
-    return 0;
-}
-static bool FindObjTable(u64 known) {
+// `serial` is the known object's serial number, from a weak pointer to it: a table is only taken
+// when its entry for the object carries that number at +0x10 (20 Dec: a run took a wrong table of
+// 0x10-byte entries that merely held the object's address).
+static bool FindObjTable(u64 known, u32 serial) {
     if (g_objs.count > 0) {
         return true;
     }
-    if (known < 0x1000000000ULL || !Readable(known, 0x20)) {
+    if (known < 0x1000000000ULL || !Readable(known, 0x20) || serial == 0) {
         return false;
     }
     const s32 idx = *reinterpret_cast<const s32*>(known + 0xc);
@@ -2875,244 +2312,135 @@ static bool FindObjTable(u64 known) {
             if (q < 0x1000000000ULL || q > 0x7fffffffffffULL || (q & 7) != 0) {
                 continue;
             }
+            const auto is_entry = [&](u64 item) {
+                return Readable(item, 0x18) && *reinterpret_cast<const u64*>(item) == known &&
+                       *reinterpret_cast<const u32*>(item + 0x10) == serial;
+            };
             // Chunked: q is the chunk table.
             const u64 chunk_slot = q + static_cast<u64>(idx / 65536) * 8;
             if (Readable(chunk_slot, 8)) {
                 const u64 chunk = *reinterpret_cast<const u64*>(chunk_slot);
                 const u64 item = chunk + static_cast<u64>(idx % 65536) * 0x18;
-                if (chunk >= 0x1000000000ULL && Readable(item, 8) &&
-                    *reinterpret_cast<const u64*>(item) == known) {
+                if (chunk >= 0x1000000000ULL && is_entry(item)) {
                     // MaxElements, NumElements follow the two pointers.
                     const s32 num = *reinterpret_cast<const s32*>(p + 0x14);
                     g_objs.chunks = q;
                     g_objs.count = (num > idx && num < 8000000) ? num : idx + 1;
                     LOG_INFO(Lib_Move,
-                             "Lights: object table (chunked) at {:#x} -> {:#x}, {} objects", p, q,
-                             g_objs.count);
+                             "Kept objects: object table (chunked) at {:#x} -> {:#x}, {} objects",
+                             p, q, g_objs.count);
                     return true;
                 }
             }
-            for (const u32 stride : {0x18u, 0x10u}) {
-                const u64 item = q + static_cast<u64>(idx) * stride;
-                if (Readable(item, 8) && *reinterpret_cast<const u64*>(item) == known) {
-                    const s32 num = *reinterpret_cast<const s32*>(p + 0xc);
-                    g_objs.flat = q;
-                    g_objs.stride = stride;
-                    g_objs.count = (num > idx && num < 8000000) ? num : idx + 1;
-                    LOG_INFO(Lib_Move,
-                             "Lights: object table (flat, {:#x} each) at {:#x} -> {:#x}, {} objects",
-                             stride, p, q, g_objs.count);
-                    return true;
-                }
+            if (is_entry(q + static_cast<u64>(idx) * 0x18)) {
+                const s32 num = *reinterpret_cast<const s32*>(p + 0xc);
+                g_objs.flat = q;
+                g_objs.count = (num > idx && num < 8000000) ? num : idx + 1;
+                LOG_INFO(Lib_Move, "Kept objects: object table (flat) at {:#x} -> {:#x}, {} objects",
+                         p, q, g_objs.count);
+                return true;
             }
         }
     }
-    LOG_INFO(Lib_Move, "Lights: no object table found (object {:#x}, index {})", known, idx);
+    LOG_INFO(Lib_Move, "Kept objects: no object table found (object {:#x}, index {})", known,
+             idx);
     g_objs.count = -1;
     return false;
 }
-// Brighter dark maps (18 Dec, G: "is there any way to automatically add to a map that's dark
-// instant brightness"). Each new map is named (its World object is called after it) and logged;
-// map_brightness.txt in the launcher's folder lists "L_Name points", brightness points added on
-// that map (the launcher's Brightness, 50 to 120). The picture output adds it to the player's.
-} // namespace Libraries::Move
-namespace Core::Vr {
-std::atomic<float> g_map_brightness_points{0.0f};
+// The object table's entry for an object (FUObjectItem: the object, its internal flags +0x8,
+// cluster +0xc, serial number +0x10), or 0 when the object is not the one registered at its own
+// index (freed, or not an object at all).
+static u64 ItemOf(u64 object) {
+    if (g_objs.count <= 0 || object < 0x1000000000ULL || !Readable(object, 0x18)) {
+        return 0;
+    }
+    const s32 i = *reinterpret_cast<const s32*>(object + 0xc);
+    if (i < 0 || i > 8000000) {
+        return 0;
+    }
+    u64 item = 0;
+    if (g_objs.chunks != 0) {
+        const u64 slot = g_objs.chunks + static_cast<u64>(i / 65536) * 8;
+        if (!SlotReadable(slot)) {
+            return 0;
+        }
+        const u64 chunk = *reinterpret_cast<const u64*>(slot);
+        if (chunk < 0x1000000000ULL) {
+            return 0;
+        }
+        item = chunk + static_cast<u64>(i % 65536) * 0x18;
+    } else if (g_objs.flat != 0) {
+        item = g_objs.flat + static_cast<u64>(i) * 0x18;
+    }
+    if (item == 0 || !SlotReadable(item) || !SlotReadable(item + 0x10) ||
+        *reinterpret_cast<const u64*>(item) != object) {
+        return 0;
+    }
+    return item;
 }
-namespace Libraries::Move {
-static std::string g_map_name; // the map in play, named by MapBrightness
-static void MapBrightness(u64 world) {
-    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
-    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
-    static u64 done_world = 0;
-    if (world == done_world) {
-        return;
+// Unreachable (1 << 28) and PendingKill (1 << 29) in the item's internal flags: on its way out.
+static constexpr u32 DyingFlags = (1u << 28) | (1u << 29);
+static Kept Keep(u64 object) {
+    if (object < 0x1000000000ULL || !Readable(object, 0x18)) {
+        return {};
     }
-    done_world = world;
-    static const char16_t* const names[] = {
-        u"L_Apartments", u"L_Blacksite", u"L_Bunker", u"L_Cargo", u"L_Compound",
-        u"L_Containment", u"L_Data", u"L_Docks", u"L_Embassy", u"L_FakeNews", u"L_Fob",
-        u"L_Gauntlet", u"L_Hangar", u"L_Hotel", u"L_Lobby", u"L_OilRig", u"L_Prepper",
-        u"L_Social", u"L_Tutorial", u"L_UCT", u"L_Warehouse", u"L_Limbo", u"L_MainMenu"};
-    std::string& map = g_map_name;
-    map = "unknown";
-    for (const char16_t* n : names) {
-        u64 name = 0;
-        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, n, 1);
-        if (Readable(world + 0x18, 8) && *reinterpret_cast<const u64*>(world + 0x18) == name) {
-            map.clear();
-            for (const char16_t* c = n; *c != 0; ++c) {
-                map.push_back(static_cast<char>(*c));
-            }
-            break;
-        }
-    }
-    float points = 0.0f;
-    if (const char* base = std::getenv("LOCALAPPDATA")) {
-        const std::string path =
-            std::string{base} + "\\com.fzh-resurrection.launcher\\map_brightness.txt";
-        if (FILE* f = std::fopen(path.c_str(), "r")) {
-            char line[128];
-            while (std::fgets(line, sizeof(line), f) != nullptr) {
-                char name[64]{};
-                float v = 0.0f;
-                if (std::sscanf(line, "%63s %f", name, &v) == 2 && map == name) {
-                    points = std::clamp(v, -50.0f, 70.0f);
-                }
-            }
-            std::fclose(f);
-        }
-    }
-    Core::Vr::g_map_brightness_points.store(points);
-    LOG_INFO(Lib_Move, "Map: {} (world {:#x}), brightness {:+.0f} points from map_brightness.txt",
-             map, world, points);
+    const u64 item = ItemOf(object);
+    return {object, *reinterpret_cast<const u64*>(object + 0x10),
+            item != 0 ? *reinterpret_cast<const u32*>(item + 0x10) : 0u};
 }
-// Flashing warning lights at spots on a map (19 Dec, G: Oil Rig, the Gigantics sign and the drill
-// point). map_lights.txt in the launcher's folder, read again every 3 s (so spots are added while
-// playing): "L_Map x y z red green blue brightness" per light, in game centimetres; each flashes
-// on and off, every other one out of step.
-static u32 g_flash_frames = 60; // frames on, then as many off (19 Dec: 30 was too quick for G)
-static void MapLights(u64 world) {
-    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
-    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
-    using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
-    using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
-    using SetXfFn = u8(PS4_SYSV_ABI*)(u64, const float*, u32, u64, u32);
-    using SetIntensity = void(PS4_SYSV_ABI*)(u64, float);
-    struct Light {
-        float x, y, z, power;
-        u8 r, g, b;
-        u64 actor;
-    };
-    static u64 done_world = 0;
-    static std::vector<Light> lights;
-    static u32 frame = 0;
-    static auto last_read = std::chrono::steady_clock::now() - std::chrono::seconds(10);
-    if (world == 0) {
-        return;
+// Still the same live object: registered in the object table at its own index, not on its way
+// out, of the same class and (when it had one) with the same serial number, so an address the
+// game has since given to a new object does not count. Without the object table only the class
+// is compared (the arm hook then drops everything on a world or player change, see
+// CheckKeptWorld).
+static bool StillThere(const Kept& kept) {
+    if (kept.at < 0x1000000000ULL || !Readable(kept.at, 0x18) ||
+        *reinterpret_cast<const u64*>(kept.at + 0x10) != kept.cls) {
+        return false;
     }
-    if (world != done_world) {
-        done_world = world;
-        lights.clear(); // the old map's actors went with it
-        last_read = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+    if (g_objs.count <= 0) {
+        return InTitleData(*reinterpret_cast<const u64*>(kept.at));
     }
-    const auto now = std::chrono::steady_clock::now();
-    if (now - last_read > std::chrono::seconds(3)) {
-        last_read = now;
-        std::vector<Light> wanted;
-        if (const char* base = std::getenv("LOCALAPPDATA")) {
-            const std::string path =
-                std::string{base} + "\\com.fzh-resurrection.launcher\\map_lights.txt";
-            if (FILE* f = std::fopen(path.c_str(), "r")) {
-                char line[256];
-                while (std::fgets(line, sizeof(line), f) != nullptr) {
-                    char name[64]{};
-                    Light l{};
-                    int r = 0, g = 0, b = 0;
-                    // "flash <seconds>": how long each light stays on, then off (19 Dec, G:
-                    // "can the flash be slowed down").
-                    float secs = 0.0f;
-                    if (std::sscanf(line, "flash %f", &secs) == 1 && secs > 0.05f && secs < 10.0f) {
-                        g_flash_frames = static_cast<u32>(secs * 60.0f);
-                        continue;
-                    }
-                    if (std::sscanf(line, "%63s %f %f %f %d %d %d %f", name, &l.x, &l.y, &l.z, &r,
-                                    &g, &b, &l.power) == 8 &&
-                        g_map_name == name) {
-                        l.r = static_cast<u8>(std::clamp(r, 0, 255));
-                        l.g = static_cast<u8>(std::clamp(g, 0, 255));
-                        l.b = static_cast<u8>(std::clamp(b, 0, 255));
-                        wanted.push_back(l);
-                    }
-                }
-                std::fclose(f);
-            }
-        }
-        // Kept where the same spot is still listed; others sent away.
-        for (auto& w : wanted) {
-            for (auto& l : lights) {
-                if (l.actor != 0 && l.x == w.x && l.y == w.y && l.z == w.z) {
-                    w.actor = l.actor;
-                    l.actor = 0;
-                }
-            }
-        }
-        for (auto& l : lights) {
-            if (l.actor >= 0x1000000000ULL && Readable(l.actor, 0x160)) {
-                alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 1, 1, 1, 0};
-                reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(l.actor, xf, 0, 0, 0);
-            }
-        }
-        lights = std::move(wanted);
-        u64 cls = 0;
-        for (auto& l : lights) {
-            if (l.actor != 0) {
-                continue;
-            }
-            if (cls == 0) {
-                u64 name = 0;
-                reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, u"PointLight", 1);
-                cls = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
-                if (cls < 0x1000000000ULL) {
-                    LOG_INFO(Lib_Move, "Map lights: no PointLight class");
-                    return;
-                }
-            }
-            alignas(16) u8 params[0x40]{};
-            reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
-            params[0x28] = 1;
-            alignas(16) float xf[12]{0, 0, 0, 1, l.x, l.y, l.z, 0, 1, 1, 1, 0};
-            const u64 actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
-            const u64 comp = actor >= 0x1000000000ULL && Readable(actor, 0x160)
-                                 ? *reinterpret_cast<const u64*>(actor + 0x158)
-                                 : 0;
-            if (comp < 0x1000000000ULL || !Readable(comp, 0x2b0)) {
-                LOG_INFO(Lib_Move, "Map lights: light not made at ({:.0f} {:.0f} {:.0f})", l.x,
-                         l.y, l.z);
-                l.actor = 1;
-                continue;
-            }
-            *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
-            u8* c = reinterpret_cast<u8*>(comp + 0x2a8);
-            c[0] = l.b;
-            c[1] = l.g;
-            c[2] = l.r;
-            l.actor = actor;
-            LOG_INFO(Lib_Move, "Map lights: {} light at ({:.0f} {:.0f} {:.0f}), colour {} {} {}",
-                     g_map_name, l.x, l.y, l.z, l.r, l.g, l.b);
-        }
+    const u64 item = ItemOf(kept.at);
+    if (item == 0 || (*reinterpret_cast<const u32*>(item + 0x8) & DyingFlags) != 0) {
+        return false;
     }
-    // Flashing: about once a second, on for half of it; every other light out of step.
-    ++frame;
-    for (size_t i = 0; i < lights.size(); ++i) {
-        const u64 a = lights[i].actor;
-        if (a < 0x1000000000ULL || !Readable(a, 0x160)) {
-            continue;
-        }
-        const u64 comp = *reinterpret_cast<const u64*>(a + 0x158);
-        if (comp < 0x1000000000ULL || !Readable(comp, 0x2b0)) {
-            continue;
-        }
-        const bool on = ((frame / std::max<u32>(g_flash_frames, 1)) + i) % 2 == 0;
-        reinterpret_cast<SetIntensity>(0x801ccc3e0ULL)(comp, on ? lights[i].power : 0.0f);
-    }
+    return kept.serial == 0 || *reinterpret_cast<const u32*>(item + 0x10) == kept.serial;
 }
-// The gun's moving reload part shown white (19 Dec, G: "the moving parts that are part of the
-// firing sequence coloured white, like we've got on our game"). The guns are one model with one
-// skin, so a white box is fixed over the charging handle (or a pistol's slide) on its own bone,
-// and moves with it. white_parts.txt in the launcher's folder, read every 3 s while playing:
-//   material <path>                         the box's look (default a white light material)
-//   handle <long> <wide> <tall> <fwd> <up>  cm, for charging handles, cocking levers, bolts
-//   slide  <long> <wide> <tall> <fwd> <up>  cm, for a pistol's slide
-//   off                                     no white pieces
-struct WhitePiece {
+// What the held gun needs before it fires, shown on the gun itself (full VR mode): a small white
+// block under the magazine well while it has no magazine or an empty one, on the charging handle
+// or slide while a rack is wanted, nothing once it is ready. The blocks are this player's own: a
+// StaticMeshActor made at run time does not replicate (only the movement switch of one placed in a
+// map would turn that on), so no other player sees them, and nothing of the gun is changed. One
+// pair per gun, made the first time it is needed and fixed on the gun's model (on the moving
+// part's bone and on the magazine's socket), so it moves with the gun; after that only shown or
+// hidden. (This replaces 19 Dec's white piece on the moving part, which only white_parts.txt
+// switched on, and the glow and the round counter over the left hand.)
+enum class GunNeeds : int { Nothing = 0, Magazine = 1, Rack = 2 };
+
+struct GunMarks {
     u64 gun{};
-    u64 mesh{};
-    u64 actor{};
-    bool attached{};
-    u32 version{}; // the white_parts.txt read it was last placed with
+    Kept gun_kept{};
+    // The gun's model with its moving part (none found: no mark on the handle).
+    Kept model{};
+    RackPart part{};
+    bool model_looked{};
+    // Where its magazine sits: the model and socket it is fixed on, its place and turn there.
+    Kept well_parent{};
+    u64 well_socket{};
+    Core::Vr::Vec3 well_local{};
+    Core::Vr::Quat well_rot{0.0f, 0.0f, 0.0f, 1.0f};
+    bool well_known{};
+    Kept handle_mark{};
+    Kept well_mark{};
+    bool handle_failed{};
+    bool well_failed{};
+    bool handle_shown{};
+    bool well_shown{};
+    u32 next_try{};
 };
-static void WhiteParts(u64 world) {
+
+static void WeaponMarkers(u64 world) {
     using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
     using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
     using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
@@ -3123,147 +2451,154 @@ static void WhiteParts(u64 world) {
     using SetMatFn = void(PS4_SYSV_ABI*)(u64, s32, u64);
     using AttachFn = u8(PS4_SYSV_ABI*)(u64, u64, u64, u64);
     using SetBoolFn = void(PS4_SYSV_ABI*)(u64, u8);
+    // A block of the given size (cm: along the gun, across, up) at a place in the world.
     struct Size {
-        float len, wide, tall, fwd, up;
+        float len, wide, tall;
     };
-    // Off unless white_parts.txt asks for it (19 Dec: not yet reliable; the orb is the cue).
-    static bool enabled = false;
-    static std::string material =
-        "/Game/Main/Art/Environment/Arch/FakeNews/Stage_Walls/Materials/"
-        "MI_WhiteLight_01.MI_WhiteLight_01";
-    static Size handle{2.5f, 4.0f, 1.5f, 0.0f, 0.0f};
-    static Size slide{5.0f, 2.8f, 2.8f, 0.0f, 0.0f};
+    static constexpr Size HandleSize{3.0f, 3.5f, 1.5f};
+    static constexpr Size WellSize{3.0f, 3.0f, 1.2f};
+    // How far down from the magazine's socket the well's block hangs (a rifle's well opens just
+    // under the receiver; a pistol's at the bottom of its grip).
+    static constexpr float WellDrop = 3.0f;
+    static constexpr float PistolWellDrop = 4.0f;
     static u64 done_world = 0;
-    static std::vector<WhitePiece> pieces;
-    static u64 cube = 0, mat = 0, cls = 0;
-    static std::string loaded_material;
-    static auto last_read = std::chrono::steady_clock::now() - std::chrono::seconds(10);
-    static u64 last_shown = 0;
-    static u32 version = 1;
+    static u32 done_gen = 0;
+    static std::vector<GunMarks> guns;
+    static u64 cls = 0, cube = 0, mat = 0;
+    static u32 frame = 0;
+    ++frame;
     if (world == 0) {
         return;
     }
-    if (world != done_world) {
+    if (world != done_world || done_gen != g_world_gen) {
         done_world = world;
-        pieces.clear(); // the old map's actors went with it
-        last_shown = 0;
+        done_gen = g_world_gen;
+        guns.clear(); // the old map's blocks went with it, never touched again
+        // ... and the cube and its material may have gone with it too: loaded again. (Live, 21
+        // Dec: three crashes at the first mark of a second round, in the freed material.)
+        cls = cube = mat = 0;
     }
-    bool replace = false;
-    const auto now = std::chrono::steady_clock::now();
-    if (now - last_read > std::chrono::seconds(3)) {
-        last_read = now;
-        if (const char* base = std::getenv("LOCALAPPDATA")) {
-            const std::string path =
-                std::string{base} + "\\com.fzh-resurrection.launcher\\white_parts.txt";
-            if (FILE* f = std::fopen(path.c_str(), "r")) {
-                bool on = true;
-                Size h = handle, s = slide;
-                std::string m = material;
-                char line[512];
-                while (std::fgets(line, sizeof(line), f) != nullptr) {
-                    char word[400]{};
-                    Size z{};
-                    if (std::sscanf(line, "handle %f %f %f %f %f", &z.len, &z.wide, &z.tall,
-                                    &z.fwd, &z.up) == 5) {
-                        h = z;
-                    } else if (std::sscanf(line, "slide %f %f %f %f %f", &z.len, &z.wide,
-                                           &z.tall, &z.fwd, &z.up) == 5) {
-                        s = z;
-                    } else if (std::sscanf(line, "material %399s", word) == 1) {
-                        m = word;
-                    } else if (std::strncmp(line, "off", 3) == 0) {
-                        on = false;
-                    }
-                }
-                std::fclose(f);
-                replace = on != enabled || m != material ||
-                          std::memcmp(&h, &handle, sizeof(Size)) != 0 ||
-                          std::memcmp(&s, &slide, sizeof(Size)) != 0;
-                if (replace) {
-                    ++version; // every gun's piece is placed again when next shown
-                }
-                enabled = on;
-                handle = h;
-                slide = s;
-                material = m;
+    const auto show = [](const Kept& mark, bool visible) {
+        if (!StillThere(mark)) {
+            return;
+        }
+        const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(mark.at) + 0x2c0);
+        if (InTitleCode(fn)) {
+            reinterpret_cast<SetBoolFn>(fn)(mark.at, visible ? 0 : 1);
+        }
+    };
+
+    u64 gun = g_held_gun_ptr;
+    GunNeeds needs = GunNeeds::Nothing;
+    if (gun >= 0x1000000000ULL && Readable(gun, 0x500) &&
+        InTitleData(*reinterpret_cast<const u64*>(gun))) {
+        if (g_unracked_mag != 0 && gun == g_unracked_gun) {
+            needs = GunNeeds::Rack;
+        } else {
+            const u64 mag = *reinterpret_cast<const u64*>(gun + 0x478);
+            if (mag == 0 || MagRounds(mag) == 0) {
+                needs = GunNeeds::Magazine;
             }
         }
+    } else {
+        gun = 0;
     }
-    const auto show = [](u64 actor, bool visible) {
-        if (actor < 0x1000000000ULL || !Readable(actor, 0x160)) {
-            return;
-        }
-        const u64 fn =
-            *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(actor) + 0x2c0);
-        if (InTitleCode(fn)) {
-            reinterpret_cast<SetBoolFn>(fn)(actor, visible ? 0 : 1);
-        }
-    };
-    const u64 gun = g_held_gun_ptr;
-    // Only while reloading (19 Dec, G: "I thought it appears when you're reloading. It's there
-    // all the time now"): from a magazine on its way to the gun until the handle is pulled.
-    const bool reloading = g_needs_rack.load() || g_mag_to_well_cm.load() >= 0.0f;
-    const bool want = enabled && reloading && gun >= 0x1000000000ULL && !g_grenade_held.load() &&
-                      Readable(gun, 0x160);
-    // Only the held gun's piece shows.
-    const u64 shown = want ? gun : 0;
-    if (shown != last_shown || replace) {
-        for (const WhitePiece& p : pieces) {
-            show(p.actor, p.gun == shown);
-        }
-        last_shown = shown;
+    // (The gun hangs and its arm is free: the gun is hidden, its marks too.)
+    if (g_arm_free.load() > 0.0f) {
+        needs = GunNeeds::Nothing;
     }
-    if (!want) {
+    static GunNeeds was = GunNeeds::Nothing;
+    if (std::exchange(was, needs) != needs) {
+        static constexpr std::array<const char*, 3> Needs{"nothing", "a magazine", "a rack"};
+        LOG_INFO(Lib_Move, "Gun marks: gun {:#x} needs {}", gun, Needs[static_cast<int>(needs)]);
+    }
+
+    GunMarks* marks = nullptr;
+    if (gun != 0) {
+        for (GunMarks& g : guns) {
+            if (g.gun == gun) {
+                marks = &g;
+            }
+        }
+        if (marks != nullptr && !StillThere(marks->gun_kept)) {
+            *marks = GunMarks{.gun = gun, .gun_kept = Keep(gun)};
+        } else if (marks == nullptr) {
+            guns.push_back({.gun = gun, .gun_kept = Keep(gun)});
+            marks = &guns.back();
+        }
+    }
+    for (GunMarks& g : guns) {
+        const bool handle = &g == marks && needs == GunNeeds::Rack;
+        const bool well = &g == marks && needs == GunNeeds::Magazine;
+        if (g.handle_shown != handle && g.handle_mark.at != 0) {
+            show(g.handle_mark, handle);
+            g.handle_shown = handle;
+        }
+        if (g.well_shown != well && g.well_mark.at != 0) {
+            show(g.well_mark, well);
+            g.well_shown = well;
+        }
+    }
+    if (marks == nullptr) {
         return;
     }
-    WhitePiece* piece = nullptr;
-    for (WhitePiece& p : pieces) {
-        if (p.gun == gun) {
-            piece = &p;
+
+    // Where its magazine sits, from the one in it (not one in the hand).
+    if (!marks->well_known) {
+        const u64 mag = *reinterpret_cast<const u64*>(gun + 0x478);
+        const u64 root = mag >= 0x1000000000ULL && mag != g_hand_mag && Readable(mag, 0x160)
+                             ? *reinterpret_cast<const u64*>(mag + 0x158)
+                             : 0;
+        const u64 parent = root >= 0x1000000000ULL && Readable(root, 0x1b0)
+                               ? *reinterpret_cast<const u64*>(root + 0x100)
+                               : 0;
+        if (parent >= 0x1000000000ULL && Readable(parent, 0x1b0) &&
+            InTitleData(*reinterpret_cast<const u64*>(parent))) {
+            const WorldPlace p = ReadWorld(parent);
+            const WorldPlace m = ReadWorld(root);
+            const Core::Vr::Quat back = Core::Vr::Conjugate(p.rot);
+            const auto safe = [](float s) { return std::abs(s) > 1e-3f ? s : 1.0f; };
+            const Core::Vr::Vec3 r =
+                Core::Vr::Rotate(back, {m.pos.x - p.pos.x, m.pos.y - p.pos.y, m.pos.z - p.pos.z});
+            marks->well_local = {r.x / safe(p.size.x), r.y / safe(p.size.y), r.z / safe(p.size.z)};
+            marks->well_rot = Core::Vr::Normalize(Core::Vr::Multiply(back, m.rot));
+            marks->well_parent = Keep(parent);
+            marks->well_socket = *reinterpret_cast<const u64*>(root + 0x108);
+            marks->well_known = true;
+            LOG_INFO(Lib_Move,
+                     "Gun marks: gun {:#x} holds its magazine on {:#x} (socket name {:#x}) at "
+                     "({:.1f} {:.1f} {:.1f})",
+                     gun, parent, marks->well_socket, marks->well_local.x, marks->well_local.y,
+                     marks->well_local.z);
         }
     }
-    if (piece != nullptr && piece->actor >= 0x1000000000ULL && piece->version != version) {
-        replace = true; // sizes changed since this gun's piece was placed
+
+    const bool want_handle = needs == GunNeeds::Rack && marks->handle_mark.at == 0 &&
+                             !marks->handle_failed;
+    const bool want_well = needs == GunNeeds::Magazine && marks->well_mark.at == 0 &&
+                           !marks->well_failed && marks->well_known;
+    if ((!want_handle && !want_well) || frame < marks->next_try) {
+        return;
     }
-    if (piece != nullptr && piece->actor != 0 && !replace) {
-        return; // made and fixed on: it moves with the gun by itself
-    }
-    if (!replace) {
-        static u32 tick = 0; // a look for the model every 2 s at most
-        if ((tick++ % 120) != 0) {
-            return;
-        }
-    }
-    // The gun's model and its moving part.
-    u64 mesh = *reinterpret_cast<const u64*>(gun + 0x158);
-    const RackPart* part = mesh >= 0x1000000000ULL ? FindRackPart(mesh) : nullptr;
-    if ((part == nullptr || !part->found) && g_mag_home_parent >= 0x1000000000ULL &&
-        g_unracked_gun == gun && Readable(g_mag_home_parent, 0xa00)) {
-        mesh = g_mag_home_parent;
-        part = FindRackPart(mesh);
-    }
-    // 19 Dec test: the gun's root is not its model ("no moving part found" on every gun), so the
-    // gun's own fields are looked through for the component that carries the gun's skeleton.
-    // 19 Dec test 2: the model first found (+0x3c8) put the piece 1.5 m in front of the player:
-    // the gun has more than one model. The one used is the one at the gun controller (as
-    // PlaceRackPart checks), else none.
-    const auto at_hand = [](u64 c) {
-        if (!Readable(c, 0x1b0)) {
-            return 99.0f;
-        }
-        const auto t = ToTracker(ReadWorld(c).pos);
-        if (!t) {
-            return 99.0f;
-        }
-        const float dx = t->x - g_map.gun.x, dy = t->y - g_map.gun.y, dz = t->z - g_map.gun.z;
-        return std::sqrt(dx * dx + dy * dy + dz * dz);
-    };
-    if (part != nullptr && part->found && at_hand(mesh) > 0.35f) {
-        part = nullptr;
-    }
-    if (part == nullptr || !part->found) {
-        part = nullptr;
-        for (u64 off = 0x160; off < 0x800; off += 8) {
+    marks->next_try = frame + 120; // looked for again in 2 s at most
+
+    // The gun's model with its moving part: the one at the gun controller (a gun has more than
+    // one model; 19 Dec: the first one found was 1.5 m in front of the player).
+    if (!marks->model_looked || !StillThere(marks->model)) {
+        const auto at_hand = [](u64 c) {
+            if (!Readable(c, 0x1b0)) {
+                return 99.0f;
+            }
+            const auto t = ToTracker(ReadWorld(c).pos);
+            if (!t) {
+                return 99.0f;
+            }
+            const float dx = t->x - g_map.gun.x, dy = t->y - g_map.gun.y, dz = t->z - g_map.gun.z;
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        };
+        u64 found = 0;
+        const RackPart* part = nullptr;
+        for (u64 off = 0x158; off < 0x800 && found == 0; off += 8) {
             if (!Readable(gun + off, 8)) {
                 break;
             }
@@ -3273,778 +2608,2530 @@ static void WhiteParts(u64 world) {
                 continue;
             }
             const RackPart* p = FindRackPart(c);
-            if (p != nullptr && p->found) {
-                const float d = at_hand(c);
-                LOG_INFO(Lib_Move,
-                         "White parts: gun {:#x} has a model at +{:#x} ({:#x}), {:.2f} m from the "
-                         "gun controller",
-                         gun, off, c, d);
-                if (d <= 0.35f) {
-                    mesh = c;
-                    part = p;
-                    break;
-                }
+            if (p != nullptr && p->found && p->bone != 0 && at_hand(c) <= 0.35f) {
+                found = c;
+                part = p;
+            }
+        }
+        if (found != 0) {
+            marks->model = Keep(found);
+            marks->part = *part;
+            marks->model_looked = true;
+            LOG_INFO(Lib_Move, "Gun marks: gun {:#x} has its moving part (kind {}) on model {:#x}",
+                     gun, part->kind, found);
+        } else {
+            static u32 misses = 0;
+            if ((misses++ % 20) == 0) {
+                LOG_INFO(Lib_Move, "Gun marks: gun {:#x}: no model with a moving part at the hand",
+                         gun);
             }
         }
     }
-    if (piece == nullptr) {
-        pieces.push_back({.gun = gun});
-        piece = &pieces.back();
+
+    if (cls == 0) {
+        u64 name = 0;
+        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, u"StaticMeshActor", 1);
+        cls = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
+        cube = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, u"/Engine/BasicShapes/Cube.Cube",
+                                                        nullptr, 0, 0, true);
+        mat = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(
+            0, 0,
+            u"/Game/Main/Art/Environment/Arch/FakeNews/Stage_Walls/Materials/"
+            u"MI_WhiteLight_01.MI_WhiteLight_01",
+            nullptr, 0, 0, true);
+        LOG_INFO(Lib_Move, "Gun marks: block class {:#x}, cube {:#x}, white light {:#x}", cls,
+                 cube, mat);
     }
-    if (part == nullptr || !part->found || part->bone == 0 || !Readable(mesh, 0x1b0)) {
-        // Looked for again in 2 s (the gun may not be at the hand yet).
-        static u32 misses = 0;
-        if ((misses++ % 20) == 0) {
-            LOG_INFO(Lib_Move, "White parts: gun {:#x}: no model with a moving part at the hand",
-                     gun);
-        }
+    if (cls < 0x1000000000ULL || cube < 0x1000000000ULL) {
+        marks->handle_failed = marks->well_failed = true;
         return;
     }
-    // Made once per gun.
-    if (piece->actor < 0x1000000000ULL) {
-        if (cls == 0) {
-            u64 name = 0;
-            reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, u"StaticMeshActor", 1);
-            cls = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
-            cube = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, u"/Engine/BasicShapes/Cube.Cube",
-                                                            nullptr, 0, 0, true);
-        }
-        if (loaded_material != material) {
-            loaded_material = material;
-            std::u16string wm(material.begin(), material.end());
-            mat = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, wm.c_str(), nullptr, 0, 0, true);
-            LOG_INFO(Lib_Move, "White parts: material {} ({:#x})", material, mat);
-        }
-        if (cls < 0x1000000000ULL || cube < 0x1000000000ULL) {
-            piece->actor = 1;
-            LOG_INFO(Lib_Move, "White parts: cannot make one (class {:#x}, cube {:#x})", cls,
-                     cube);
-            return;
-        }
+    // A block at a place in the world, then fixed on `parent` at `socket`, keeping that place.
+    const auto make = [&](const Core::Vr::Quat& rot, const Core::Vr::Vec3& at, const Size& size,
+                          const Core::Vr::Vec3& scale, u64 parent, u64 socket) -> Kept {
         alignas(16) u8 params[0x40]{};
         reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
         params[0x28] = 1;
-        alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.01f, 0.01f, 0.01f, 0};
-        const u64 actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
+        alignas(16) float hidden[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.01f, 0.01f, 0.01f, 0};
+        const u64 actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, hidden, params);
         const u64 comp = actor >= 0x1000000000ULL && Readable(actor, 0x160)
                              ? *reinterpret_cast<const u64*>(actor + 0x158)
                              : 0;
         if (comp < 0x1000000000ULL || !Readable(comp, 0x6a0)) {
-            piece->actor = 1;
-            LOG_INFO(Lib_Move, "White parts: piece not made ({:#x})", actor);
-            return;
+            LOG_INFO(Lib_Move, "Gun marks: block not made ({:#x})", actor);
+            return {};
         }
         *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
         reinterpret_cast<SetBoolFn>(0x801a0e0f0ULL)(actor, 0); // no collision
-        const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x868);
-        const bool ok = InTitleCode(fn) && reinterpret_cast<SetMeshFn>(fn)(comp, cube);
-        piece->actor = actor;
-        piece->attached = false;
-        LOG_INFO(Lib_Move, "White parts: piece {:#x} made for gun {:#x} ({})", actor, gun,
-                 ok ? "cube set" : "cube refused");
-    } else if (loaded_material != material) {
-        loaded_material = material;
-        std::u16string wm(material.begin(), material.end());
-        mat = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, wm.c_str(), nullptr, 0, 0, true);
-        LOG_INFO(Lib_Move, "White parts: material {} ({:#x})", material, mat);
-    }
-    const u64 comp = *reinterpret_cast<const u64*>(piece->actor + 0x158);
-    if (mat >= 0x1000000000ULL && comp >= 0x1000000000ULL && Readable(comp, 0x6a0)) {
-        const u64 mfn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x518);
-        if (InTitleCode(mfn)) {
-            reinterpret_cast<SetMatFn>(mfn)(comp, 0, mat);
+        const u64 cvt = *reinterpret_cast<const u64*>(comp);
+        const u64 mesh_fn = *reinterpret_cast<const u64*>(cvt + 0x868);
+        const bool meshed = InTitleCode(mesh_fn) && reinterpret_cast<SetMeshFn>(mesh_fn)(comp, cube);
+        const u64 mat_fn = *reinterpret_cast<const u64*>(cvt + 0x518);
+        if (mat >= 0x1000000000ULL && InTitleCode(mat_fn)) {
+            reinterpret_cast<SetMatFn>(mat_fn)(comp, 0, mat);
         }
-    }
-    // Where the part is now: the bone's place on the model, turned to lie along the barrel.
-    const Size& z = part->kind == 3 ? slide : handle;
-    const Core::Vr::Vec3 a = part->axis;
-    Core::Vr::Quat along{0.0f, -a.z, a.y, 1.0f + a.x}; // turns the box's X onto the barrel
-    if (along.w < 1e-4f) {
-        along = {0.0f, 0.0f, 1.0f, 0.0f};
-    }
-    along = Core::Vr::Normalize(along);
-    const Core::Vr::Vec3 local{part->local.x + a.x * z.fwd, part->local.y + a.y * z.fwd,
-                               part->local.z + a.z * z.fwd + z.up};
-    const WorldPlace w = ReadWorld(mesh);
-    const Core::Vr::Vec3 r =
-        Core::Vr::Rotate(w.rot, {local.x * w.size.x, local.y * w.size.y, local.z * w.size.z});
-    const Core::Vr::Quat q = Core::Vr::Multiply(w.rot, along);
-    alignas(16) float xf[12]{q.x,
-                             q.y,
-                             q.z,
-                             q.w,
-                             w.pos.x + r.x,
-                             w.pos.y + r.y,
-                             w.pos.z + r.z,
-                             0.0f,
-                             z.len / 100.0f * w.size.x,
-                             z.wide / 100.0f * w.size.y,
-                             z.tall / 100.0f * w.size.z,
-                             0.0f};
-    reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(piece->actor, xf, 0, 0, 0);
-    if (piece->mesh != mesh) {
-        piece->attached = false; // on another of the gun's models before
-    }
-    if (!piece->attached) {
-        // Fixed on the moving part's bone, keeping the place just set (as the grenade).
-        piece->attached =
-            reinterpret_cast<AttachFn>(0x801a105c0ULL)(piece->actor, mesh, 0x8058974c8ULL,
-                                                       part->bone) != 0;
-        reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(piece->actor, xf, 0, 0, 0);
-    }
-    piece->mesh = mesh;
-    piece->version = version;
-    show(piece->actor, true);
-    LOG_INFO(Lib_Move,
-             "White parts: on gun {:#x}, part {} ({:.1f} x {:.1f} x {:.1f} cm) at ({:.0f} {:.0f} "
-             "{:.0f}), fixed on its bone: {}",
-             gun, part->kind, z.len, z.wide, z.tall, xf[4], xf[5], xf[6],
-             piece->attached ? "yes" : "no");
-}
-static void TendLights(u64 pawn, u64 world) {
-    static const bool on = [] {
-        const char* value = std::getenv("SHADPS4_VR_FLICKER");
-        return value == nullptr || value[0] != '0';
-    }();
-    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
-    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
-    using SetIntensity = void(PS4_SYSV_ABI*)(u64, float);
-    struct Flicker {
-        u64 light;
-        float base;
-        u32 next;  // frame of the next flicker
-        u32 until; // flickering until this frame
-    };
-    static u64 done_world = 0;
-    static std::vector<Flicker> lights;
-    static u32 frame = 0;
-    static u32 rng = 0x12345u;
-    const auto rand = [] {
-        rng = rng * 1664525u + 1013904223u;
-        return rng >> 8;
-    };
-    ++frame;
-    if (!on || g_objs.count < 0 || world == 0) {
-        return;
-    }
-    if (world != done_world) {
-        lights.clear();
-        if (frame % 120 != 0) { // a look once the map has settled
-            return;
-        }
-        done_world = world;
-        if (!FindObjTable(pawn)) {
-            return;
-        }
-        u64 classes[2]{};
-        const char16_t* names[2]{u"PointLightComponent", u"SpotLightComponent"};
-        for (int i = 0; i < 2; ++i) {
-            u64 name = 0;
-            reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, names[i], 1);
-            classes[i] = reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
-        }
-        s32 wanted = 6;
-        if (const char* base = std::getenv("LOCALAPPDATA")) {
-            const std::string path =
-                std::string{base} + "\\com.fzh-resurrection.launcher\\flicker.txt";
-            if (FILE* f = std::fopen(path.c_str(), "r")) {
-                if (std::fscanf(f, "%d", &wanted) != 1) {
-                    wanted = 6;
-                }
-                std::fclose(f);
-            }
-        }
-        wanted = std::clamp(wanted, 0, 12);
-        std::vector<Flicker> found;
-        s32 n_lights = 0, n_static = 0;
-        const s32 count = g_objs.count;
-        for (s32 i = 0; i < count; ++i) {
-            const u64 o = ObjectAt(i);
-            if (o < 0x1000000000ULL || !Readable(o, 0x2b0)) {
-                continue;
-            }
-            const u64 cls = *reinterpret_cast<const u64*>(o + 0x10);
-            if (cls == 0 || (cls != classes[0] && cls != classes[1])) {
-                continue;
-            }
-            // Not a class default or archetype (flags +0x8: 0x10, 0x20).
-            if ((*reinterpret_cast<const u32*>(o + 0x8) & 0x30) != 0) {
-                continue;
-            }
-            ++n_lights;
-            const u8 mobility = *reinterpret_cast<const u8*>(o + 0x1be);
-            const float brightness = *reinterpret_cast<const float*>(o + 0x2a4);
-            if (mobility == 0) {
-                ++n_static;
-                continue;
-            }
-            if (!(brightness > 0.0f) || brightness > 1.0e6f) {
-                continue;
-            }
-            found.push_back({o, brightness, 0, 0});
-        }
-        // The dimmest ones (the darker areas).
-        std::sort(found.begin(), found.end(),
-                  [](const Flicker& a, const Flicker& b) { return a.base < b.base; });
-        if (static_cast<s32>(found.size()) > wanted) {
-            found.resize(static_cast<size_t>(wanted));
-        }
-        for (auto& l : found) {
-            l.next = frame + 60 + rand() % 600;
-        }
-        lights = std::move(found);
+        alignas(16) float xf[12]{rot.x,
+                                 rot.y,
+                                 rot.z,
+                                 rot.w,
+                                 at.x,
+                                 at.y,
+                                 at.z,
+                                 0.0f,
+                                 size.len / 100.0f * scale.x,
+                                 size.wide / 100.0f * scale.y,
+                                 size.tall / 100.0f * scale.z,
+                                 0.0f};
+        reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(actor, xf, 0, 0, 0);
+        const bool fixed =
+            reinterpret_cast<AttachFn>(0x801a105c0ULL)(actor, parent, 0x8058974c8ULL, socket) != 0;
+        reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(actor, xf, 0, 0, 0);
         LOG_INFO(Lib_Move,
-                 "Lights: {} lights in the objects ({} fixed, cannot change); flickering {} "
-                 "(classes {:#x} {:#x})",
-                 n_lights, n_static, lights.size(), classes[0], classes[1]);
-        for (const auto& l : lights) {
-            LOG_INFO(Lib_Move, "Lights: flickers {:#x}, brightness {:.1f}", l.light, l.base);
+                 "Gun marks: block {:#x} made at ({:.0f} {:.0f} {:.0f}), {}, fixed on {:#x}: {}",
+                 actor, at.x, at.y, at.z, meshed ? "cube set" : "cube refused", parent,
+                 fixed ? "yes" : "no");
+        return Keep(actor);
+    };
+
+    if (want_handle) {
+        if (!marks->model_looked || !StillThere(marks->model)) {
+            return; // tried again later
         }
+        const RackPart& part = marks->part;
+        const WorldPlace w = ReadWorld(marks->model.at);
+        const Core::Vr::Vec3 a = part.axis;
+        Core::Vr::Quat along{0.0f, -a.z, a.y, 1.0f + a.x}; // turns the block's X onto the barrel
+        if (along.w < 1e-4f) {
+            along = {0.0f, 0.0f, 1.0f, 0.0f};
+        }
+        along = Core::Vr::Normalize(along);
+        const Core::Vr::Vec3 r = Core::Vr::Rotate(
+            w.rot, {part.local.x * w.size.x, part.local.y * w.size.y, part.local.z * w.size.z});
+        marks->handle_mark =
+            make(Core::Vr::Multiply(w.rot, along), {w.pos.x + r.x, w.pos.y + r.y, w.pos.z + r.z},
+                 HandleSize, w.size, marks->model.at, part.bone);
+        marks->handle_failed = marks->handle_mark.at == 0;
+        marks->handle_shown = false;
+    }
+    if (want_well) {
+        if (!StillThere(marks->well_parent)) {
+            marks->well_known = false; // learnt again from the next magazine in it
+            return;
+        }
+        const WorldPlace p = ReadWorld(marks->well_parent.at);
+        const Core::Vr::Quat rot = Core::Vr::Normalize(Core::Vr::Multiply(p.rot, marks->well_rot));
+        const float drop = marks->model_looked && marks->part.kind == 3 ? PistolWellDrop : WellDrop;
+        const Core::Vr::Vec3 home = Core::Vr::Rotate(
+            p.rot, {marks->well_local.x * p.size.x, marks->well_local.y * p.size.y,
+                    marks->well_local.z * p.size.z});
+        const Core::Vr::Vec3 down = Core::Vr::Rotate(rot, {0.0f, 0.0f, -drop * p.size.z});
+        marks->well_mark = make(rot,
+                                {p.pos.x + home.x + down.x, p.pos.y + home.y + down.y,
+                                 p.pos.z + home.z + down.z},
+                                WellSize, p.size, marks->well_parent.at, marks->well_socket);
+        marks->well_failed = marks->well_mark.at == 0;
+        marks->well_shown = false;
+    }
+    // Shown at once if still wanted (the loop above shows and hides from the next frame on).
+    if (marks->handle_mark.at != 0 && !marks->handle_shown && needs == GunNeeds::Rack) {
+        show(marks->handle_mark, true);
+        marks->handle_shown = true;
+    }
+    if (marks->well_mark.at != 0 && !marks->well_shown && needs == GunNeeds::Magazine) {
+        show(marks->well_mark, true);
+        marks->well_shown = true;
+    }
+}
+// The full VR mode's game state comes from the player's own character (as the arm hook finds it)
+// and its controller, both kept as objects and checked before every read (see TendModeState).
+static std::mutex g_mode_mutex;
+static Kept g_mode_pawn{}, g_mode_controller{}, g_mode_weapon{};
+// 20 Dec (crash 12:14:56 at 0x8010162de): a grenade thrown as the round ended, 0.3 s after the
+// arm hook last ran, left the hidden gun to be shown again at the next arm update, 78 s later in
+// another map, through pointers into the destroyed one. What is kept from one frame to the next
+// belongs to one world and one player character: when either changes, it is all dropped without
+// being touched.
+static Kept g_kept_world{};
+static u64 g_kept_pawn_ref = 0; // the anim's weak pointer to its pawn: index, serial number
+static std::atomic<s64> g_arm_tick_ms{0};
+static void ForgetKeptObjects(const char* why) {
+    LOG_INFO(Lib_Move,
+             "Kept objects: {}: dropped without touching them (magazine in hand {:#x}, unracked "
+             "magazine {:#x}, held gun {:#x})",
+             why, g_hand_mag, g_unracked_mag, g_held_gun_ptr);
+    {
+        std::lock_guard lock{g_mode_mutex};
+        g_mode_pawn = {};
+        g_mode_controller = {};
+        g_mode_weapon = {};
+    }
+    g_hand_mag = 0;
+    g_parked_gun = 0;
+    g_unracked_mag = 0;
+    g_unracked_gun = 0;
+    g_mag_home_parent = 0;
+    g_mag_home_socket = 0;
+    g_home_known = false;
+    g_fresh_in_hand.store(false);
+    g_chambered = true;
+    g_needs_rack.store(false);
+    g_mag_to_well_cm.store(-1.0f);
+    g_held_gun_ptr = 0;
+    g_grenade_pawn.store(0);
+    g_rack_parts = {};
+    g_chest_mags = {};
+    g_chest_world = 0;
+    {
+        std::lock_guard lock{g_rack_spot_mutex};
+        g_rack_spot.reset();
+        g_mag_spot.reset();
+    }
+    ++g_world_gen;
+}
+// Each arm update, before anything kept is used: the world and the player character it is for.
+static void CheckKeptWorld(u64 anim, u64 pawn, u64 world) {
+    if (world < 0x1000000000ULL || pawn < 0x1000000000ULL) {
         return;
     }
-    for (auto& l : lights) {
-        if (!Readable(l.light, 0x2b0) || *reinterpret_cast<const u64*>(l.light + 0x10) == 0) {
-            l.light = 0;
-            continue;
-        }
-        float k = 1.0f;
-        if (frame >= l.next && l.until == 0) {
-            l.until = frame + 10 + rand() % 50; // a moment: 0.1 to 0.6 s
-        }
-        if (l.until != 0) {
-            if (frame >= l.until) {
-                l.until = 0;
-                l.next = frame + 180 + rand() % 900; // again in 2 to 12 s
-            } else {
-                const u32 r = rand() % 100;
-                k = r < 45 ? 0.05f : (r < 70 ? 0.4f : 1.0f);
+    const u64 pawn_ref = *reinterpret_cast<const u64*>(anim + 0x4d0);
+    if (g_objs.count == 0 &&
+        static_cast<s32>(pawn_ref) == *reinterpret_cast<const s32*>(pawn + 0xc)) {
+        FindObjTable(pawn, static_cast<u32>(pawn_ref >> 32));
+    }
+    const bool new_world =
+        g_kept_world.at != 0 && (world != g_kept_world.at || !StillThere(g_kept_world));
+    const bool new_pawn = g_kept_pawn_ref != 0 && pawn_ref != g_kept_pawn_ref;
+    if (new_world || new_pawn) {
+        ForgetKeptObjects(new_world ? "another world" : "another player character");
+    }
+    if (g_kept_world.at == 0 || new_world || new_pawn) {
+        g_kept_world = Keep(world);
+        g_kept_pawn_ref = pawn_ref;
+        const u64 item = ItemOf(pawn);
+        LOG_INFO(Lib_Move,
+                 "Kept objects: world {:#x} (serial {}), pawn {:#x}: weak pointer index {} serial "
+                 "{}, object table index {} serial {} flags {:#x}",
+                 world, g_kept_world.serial, pawn, static_cast<u32>(pawn_ref),
+                 static_cast<u32>(pawn_ref >> 32), *reinterpret_cast<const s32*>(pawn + 0xc),
+                 item != 0 ? *reinterpret_cast<const u32*>(item + 0x10) : 0u,
+                 item != 0 ? *reinterpret_cast<const u32*>(item + 0x8) : 0u);
+    }
+    g_arm_tick_ms.store(RackNowMs());
+}
+// Every frame on the game's thread, also where the arm hook does not run (end of a round, the
+// lobby, menus): everything kept is dropped once its world is gone.
+static void TendLeftovers() {
+    const s64 last = g_arm_tick_ms.load();
+    if (last == 0 || RackNowMs() - last < 250 || g_kept_world.at == 0 || g_objs.count <= 0) {
+        return;
+    }
+    if (!StillThere(g_kept_world)) {
+        ForgetKeptObjects("its world is gone");
+        g_kept_world = {};
+        g_kept_pawn_ref = 0;
+    }
+}
+// The d-pad direction that toggles the gun's attachment. CycleWeaponMod (pawn 0x381c400) calls the
+// gun's vt+0xb78 (0x3973b10) with the direction (0 up, 1 down, 2 left, 3 right), which looks
+// through the gun's mods (+0x440, 0x40 each: the slot's FName at +0x00, the mod at +0x38) for the
+// one in the slot that direction names (+0x7b8, +0x7c0, +0x7c8, +0x7d0: filled by the game for the
+// hand that holds the gun) and toggles it when it is an FWWeaponMod (its class at 0x5910a80) whose
+// vt+0x2d0 says it can be. The same look, without the toggle; up when none is found.
+static Core::Vr::FullVr::Dir UtilityDir(u64 weapon) {
+    using Dir = Core::Vr::FullVr::Dir;
+    using CallBool = u8(PS4_SYSV_ABI*)(u64);
+    static constexpr Dir Order[4]{Dir::Up, Dir::Down, Dir::Left, Dir::Right};
+    const u64 vt = *reinterpret_cast<const u64*>(weapon);
+    const u64 mod_class = *reinterpret_cast<const u64*>(0x805910a80ULL);
+    if (!Readable(vt + 0xb78, 8) || *reinterpret_cast<const u64*>(vt + 0xb78) != 0x803973b10ULL ||
+        !Readable(weapon, 0x7d8) || mod_class < 0x1000000000ULL || !Readable(mod_class, 0x98)) {
+        return Dir::Up;
+    }
+    const u64 data = *reinterpret_cast<const u64*>(weapon + 0x440);
+    const s32 count = *reinterpret_cast<const s32*>(weapon + 0x448);
+    if (data < 0x1000000000ULL || count <= 0 || count > 64 ||
+        !Readable(data, static_cast<u64>(count) * 0x40)) {
+        return Dir::Up;
+    }
+    const s32 depth = *reinterpret_cast<const s32*>(mod_class + 0x90);
+    u32 found = 0;
+    for (u32 d = 0; d < 4; ++d) {
+        const u64 name = *reinterpret_cast<const u64*>(weapon + 0x7b8 + 8 * d);
+        for (s32 i = 0; i < count && name != 0; ++i) {
+            const u64 entry = data + static_cast<u64>(i) * 0x40;
+            const u64 mod = *reinterpret_cast<const u64*>(entry + 0x38);
+            if (*reinterpret_cast<const u64*>(entry) != name || mod < 0x1000000000ULL ||
+                !Readable(mod, 0x18) || !InTitleData(*reinterpret_cast<const u64*>(mod))) {
+                continue;
+            }
+            const u64 cls = *reinterpret_cast<const u64*>(mod + 0x10);
+            if (cls < 0x1000000000ULL || !Readable(cls, 0x98) ||
+                depth > *reinterpret_cast<const s32*>(cls + 0x90)) {
+                continue;
+            }
+            const u64 chain = *reinterpret_cast<const u64*>(cls + 0x88);
+            if (chain < 0x1000000000ULL || !Readable(chain + 8 * static_cast<u64>(depth), 8) ||
+                *reinterpret_cast<const u64*>(chain + 8 * static_cast<u64>(depth)) !=
+                    mod_class + 0x88) {
+                continue;
+            }
+            const u64 can = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(mod) + 0x2d0);
+            if (InTitleCode(can) && reinterpret_cast<CallBool>(can)(mod) != 0) {
+                found |= 1u << d;
             }
         }
-        const float want = l.base * k;
-        if (*reinterpret_cast<const float*>(l.light + 0x2a4) != want) {
-            reinterpret_cast<SetIntensity>(0x801ccc3e0ULL)(l.light, want);
+    }
+    Dir dir = Dir::Up;
+    for (u32 d = 0; d < 4; ++d) {
+        if ((found & (1u << d)) != 0) {
+            dir = Order[d];
+            break;
         }
     }
-    std::erase_if(lights, [](const Flicker& l) { return l.light == 0; });
+    LOG_INFO(Lib_Move, "VR mode: gun {:#x} toggles an attachment with d-pad{}{}{}{}{}", weapon,
+             (found & 1) != 0 ? " up" : "", (found & 2) != 0 ? " down" : "",
+             (found & 4) != 0 ? " left" : "", (found & 8) != 0 ? " right" : "",
+             found == 0 ? ": none found, up is sent" : "");
+    return dir;
 }
 
-// Christmas corner in the main menu (18 Dec, G: "a Christmas tree with presents and some tinsel
-// and lighting"). The game has no tree, so: a potted plant, the hotel's string lights, cardboard
-// boxes as presents. Only in the main menu (its cable mesh SM_MainMenuWires_01 is loaded there).
-// Each is a StaticMeshActor made with SpawnActor (0x1facf90), its mesh component set movable
-// (mobility +0x1be = 2, else a placed mesh will not take a new model), given the model loaded with
-// StaticLoadObject, and placed with SetActorTransform (0x1a1ec30) from where the player first
-// stood, facing their way. xmas.txt in the launcher's folder (read every 2 s, so it is placed
-// live): one line per thing: model path, forward right up in cm, turn in degrees, size.
-// 18 Dec (G: the corner was there at first, but not back in the menu after a match): the new
-// menu world can sit at the old one's address, so leaving the menu says to start afresh.
-static bool g_xmas_left = false;
-static void TendXmas(u64 world, const WorldPlace& start) {
-    using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
-    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
-    using LoadFn = u64(PS4_SYSV_ABI*)(u64, u64, const char16_t*, const char16_t*, u32, u64, bool);
-    using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
-    using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
-    using SetXfFn = u8(PS4_SYSV_ABI*)(u64, const float*, u32, u64, u32);
-    using SetMeshFn = bool(PS4_SYSV_ABI*)(u64, u64);
-    struct Thing {
-        std::string path;
-        float fwd, right, up, turn, size;
-        u64 actor;
-        std::string material; // optional: a material path after the size (a coloured glow)
-        // Where the model's middle sits from its pivot, at size 1 (18 Dec: the hotel's string
-        // lights are modelled where they hang in the hotel, far from their pivot, so they never
-        // showed); taken off so the middle lands on the spot asked for.
-        Core::Vr::Vec3 centre;
-        bool measured;
-        // A coloured light (line "light fwd right up red green blue brightness"): twinkles.
-        bool light;
-        u8 r, g, b;
-        float power;
-        u32 phase;
-    };
-    using SetIntensity = void(PS4_SYSV_ABI*)(u64, float);
-    static const bool on = [] {
-        const char* value = std::getenv("SHADPS4_VR_XMAS");
-        return value != nullptr && value[0] == '1'; // off unless asked for (19 Dec: menu crashes)
-    }();
-    static u64 done_world = 0;
-    static bool in_menu = false;
-    static WorldPlace origin{};
-    static std::vector<Thing> things;
-    static u32 frame = 0;
-    if (!on || world == 0) {
-        return;
+static std::mutex g_mode_game_mutex;
+static Core::Vr::FullVr::Game g_mode_game{};
+static s64 g_mode_game_ms = 0;
+static std::atomic<u32> g_mode_life{0};
+
+// Which of the character's weapons is the pistol. The loadout's secondary weapon is the second
+// entry of Weapons (pawn +0x1928); the guns' own models confirm it where they can: a pistol's
+// moving part is its slide (FindRackPart's name 3), a rifle's a charging handle or bolt. When
+// exactly one gun has a slide, that one is the pistol. Looked at again when the list changes.
+static s32 PistolIndex(const u64* weapons, s32 count) {
+    static std::array<u64, 16> seen{};
+    static s32 seen_count = -1;
+    static s32 pistol = -1;
+    if (count == seen_count && std::equal(weapons, weapons + count, seen.begin())) {
+        return pistol;
     }
-    // Twinkling: each light fades between dim and bright on its own beat.
-    ++frame;
-    for (auto& t : things) {
-        if (!t.light || t.actor < 0x1000000000ULL || !Readable(t.actor, 0x160)) {
-            continue;
-        }
-        const u64 comp = *reinterpret_cast<const u64*>(t.actor + 0x158);
-        if (comp < 0x1000000000ULL || !Readable(comp, 0x2b0)) {
-            continue;
-        }
-        const float s = 0.5f + 0.5f * std::sin((frame + t.phase) * 0.12f);
-        reinterpret_cast<SetIntensity>(0x801ccc3e0ULL)(comp, t.power * (0.15f + 0.85f * s * s));
-    }
-    if (frame % 60 != 0) {
-        return;
-    }
-    const auto find = [](const char16_t* text) {
-        u64 name = 0;
-        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, text, 1);
-        return reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
-    };
-    if (g_xmas_left) {
-        g_xmas_left = false;
-        done_world = 0;
-    }
-    if (world != done_world) {
-        done_world = world;
-        things.clear();
-        in_menu = true;
-        origin = start;
-        LOG_INFO(Lib_Move, "Christmas: main menu world {:#x}, placed from ({:.0f} {:.0f} {:.0f})",
-                 world, origin.pos.x, origin.pos.y, origin.pos.z);
-    }
-    if (!in_menu) {
-        return;
-    }
-    // The list, from xmas.txt (written with the defaults the first time).
-    std::string path;
-    if (const char* base = std::getenv("LOCALAPPDATA")) {
-        path = std::string{base} + "\\com.fzh-resurrection.launcher\\xmas.txt";
-    }
-    if (path.empty()) {
-        return;
-    }
-    if (FILE* f = std::fopen(path.c_str(), "r"); f == nullptr) {
-        if (FILE* w = std::fopen(path.c_str(), "w")) {
-            std::fputs(
-                "# Christmas corner: model, forward right up (cm), turn, size. light forward right up red green blue brightness\n"
-                "/Game/Main/Art/Environment/Props/Global/PlantPotted_01/Meshes/Kit/SM_PlantPotted_01_01.SM_PlantPotted_01_01 80 160 0 0 1.6\n"
-                "light 80 130 120 255 20 20 3000\n"
-                "light 110 165 170 20 255 40 3000\n"
-                "light 50 175 200 40 80 255 3000\n"
-                "light 80 190 90 255 180 20 3000\n"
-                "light 80 90 260 255 20 20 6000\n"
-                "light 80 40 260 20 255 40 6000\n"
-                "light 80 -10 260 40 80 255 6000\n"
-                "light 80 -60 260 255 180 20 6000\n"
-                "light 80 -110 260 255 20 20 6000\n"
-                "light 80 -160 260 20 255 40 6000\n"
-                "light 80 -210 260 40 80 255 6000\n"
-                "/Game/Main/Art/Environment/Arch/Hotel/HotelAtrium_01/Meshes/Parts/SM_HotelAtrium_01_StringLight_01.SM_HotelAtrium_01_StringLight_01 80 40 290 12 1.5 /Game/Main/Art/Weapons/Global/Attach/Trinket/GlowStick_01/Materials/MI_Global_Attach_Trinket_GlowStick_01.MI_Global_Attach_Trinket_GlowStick_01\n"
-                "/Game/Main/Art/Environment/Arch/Hotel/HotelAtrium_01/Meshes/Parts/SM_HotelAtrium_01_StringLight_01.SM_HotelAtrium_01_StringLight_01 80 40 280 -12 1.5 /Game/Main/Art/Weapons/Global/Attach/Trinket/GlowStick_01/Materials/MI_Global_Attach_Trinket_GlowStick_02.MI_Global_Attach_Trinket_GlowStick_02\n",
-                w);
-            std::fclose(w);
-        }
-    } else {
-        std::fclose(f);
-    }
-    std::vector<Thing> wanted;
-    if (FILE* f = std::fopen(path.c_str(), "r")) {
-        char line[512];
-        while (std::fgets(line, sizeof(line), f)) {
-            char model[400]{};
-            Thing t{};
-            t.size = 1.0f;
-            if (line[0] == '#') {
-                continue;
+    seen_count = count;
+    std::copy(weapons, weapons + count, seen.begin());
+    pistol = count >= 2 ? 1 : -1;
+    s32 slides = 0, slide = -1;
+    std::string kinds;
+    for (s32 k = 0; k < count; ++k) {
+        const u64 w = weapons[k];
+        s32 kind = -1;
+        if (w >= 0x1000000000ULL && Readable(w + 0x3c8, 8) &&
+            InTitleData(*reinterpret_cast<const u64*>(w))) {
+            const u64 mesh = *reinterpret_cast<const u64*>(w + 0x3c8);
+            if (mesh >= 0x1000000000ULL) {
+                if (const RackPart* part = FindRackPart(mesh); part != nullptr && part->found) {
+                    kind = part->kind;
+                }
             }
-            if (std::strncmp(line, "light ", 6) == 0) {
-                int r = 255, g = 255, b = 255;
-                t.power = 300.0f;
-                if (std::sscanf(line + 6, "%f %f %f %d %d %d %f", &t.fwd, &t.right, &t.up, &r, &g,
-                                &b, &t.power) < 3) {
+        }
+        if (kind == 3) {
+            ++slides;
+            slide = k;
+        }
+        kinds += fmt::format(" {}:{}", k, kind == 3 ? "slide" : kind >= 0 ? "handle" : "?");
+    }
+    if (slides == 1) {
+        pistol = slide;
+    }
+    LOG_INFO(Lib_Move, "VR mode: {} weapons, moving parts{}; the pistol is weapon {}", count,
+             kinds, pistol);
+    return pistol;
+}
+
+// The game's own left-handed play follows the gun hand. The character's DominantHand (+0xbfa,
+// EControllerHand: 0 left, 1 right; replicated) is what the game's option and its SwitchDominantHand
+// action set, through SetDominantHand (pawn vt+0xc90, 0x3813bd0): it stores the hand (and asks the
+// server, ServerSetDominantHand, on a guest), gives every gun the hand (gun vt+0xa48: the gun's
+// left-handed model, its anims and its attachment slots) and the anim instance follows (bRightHanded,
+// +0x4d9): the gun on the left hand's grab socket, the support hand on the gun's
+// SupportHandRightSocket. Called again only after a second if the game puts it back.
+static void KeepDominantHand(u64 pawn, bool setter_known) {
+    using SetHand = void(PS4_SYSV_ABI*)(u64, u8);
+    static u64 told_pawn = 0;
+    static s64 tried_ms = 0;
+    const u8 want = GunHandRight() ? 1 : 0;
+    const u8 now = *reinterpret_cast<const u8*>(pawn + 0xbfa);
+    if (now == want) {
+        return;
+    }
+    const s64 ms = RackNowMs();
+    if (pawn == told_pawn && ms - tried_ms < 1000) {
+        return;
+    }
+    if (!setter_known) {
+        if (told_pawn != pawn) {
+            told_pawn = pawn;
+            LOG_WARNING(Lib_Move, "VR mode: the character's dominant hand cannot be set (its setter "
+                                  "is not where it was): the game draws it {}-handed",
+                        now == 0 ? "left" : "right");
+        }
+        return;
+    }
+    LOG_INFO(Lib_Move, "VR mode: the character's dominant hand was {}: set to the gun hand, {}",
+             now == 0 ? "left" : now == 1 ? "right" : "other", want == 0 ? "left" : "right");
+    told_pawn = pawn;
+    tried_ms = ms;
+    reinterpret_cast<SetHand>(0x803813bd0ULL)(pawn, want);
+}
+
+// Every frame on the game's thread: what the full VR mode needs from the game. Only through the
+// player's own controller and character as kept (see TendWeapon), each checked to be the same live
+// object first: the controller with no character is the death cam; the character it has must be
+// the kept one, or nothing is read from it.
+namespace GunSounds {
+static std::string ObjectName(u64 object);
+}
+static bool PauseMenuOpen(u64 controller);
+static void LogWalking(u64 pawn);
+static void ShellInHand(u64 world, u64 pawn, u64 body);
+
+static void TendModeState() {
+    using WeakGet = u64(PS4_SYSV_ABI*)(u64);
+    using CallBool = u8(PS4_SYSV_ABI*)(u64);
+    using CallBoolInt = u8(PS4_SYSV_ABI*)(u64, s32);
+    Core::Vr::FullVr::Game game;
+    game.life = g_mode_life.load();
+    Kept pawn_k, controller_k;
+    {
+        std::lock_guard lock{g_mode_mutex};
+        pawn_k = g_mode_pawn;
+        controller_k = g_mode_controller;
+    }
+    const bool world = g_kept_world.at != 0 && g_objs.count > 0 && StillThere(g_kept_world);
+    if (world && controller_k.at != 0 && StillThere(controller_k) &&
+        Readable(controller_k.at + 0x348, 8)) {
+        const u64 pawn = *reinterpret_cast<const u64*>(controller_k.at + 0x348);
+        if (pawn == 0) {
+            game.death_cam = true;
+        } else if (pawn == pawn_k.at && StillThere(pawn_k) && Readable(pawn, 0x1ea0)) {
+            const u8* p = reinterpret_cast<const u8*>(pawn);
+            const u64 vt = *reinterpret_cast<const u64*>(pawn);
+            const auto slot = [vt](u64 at, u64 want) {
+                return Readable(vt + at, 8) && *reinterpret_cast<const u64*>(vt + at) == want;
+            };
+            const bool knocked = p[0x1a79] != 0;
+            game.menu_open = PauseMenuOpen(controller_k.at);
+            LogWalking(pawn);
+            KeepDominantHand(pawn, slot(0xc90, 0x803813bd0ULL));
+            game.in_match = true;
+            game.eagle_eye = *reinterpret_cast<const u64*>(pawn + 0x1e00) != 0 && !knocked;
+            if (slot(0x16d8, 0x80381ebb0ULL)) {
+                game.previewing =
+                    reinterpret_cast<CallBool>(0x80381ebb0ULL)(pawn) != 0; // IsPreviewing
+            }
+            if (slot(0x1728, 0x80381fb60ULL)) {
+                for (s32 s = 0; s < 2 && game.detonator_slot < 0; ++s) {
+                    // HasActiveDeployable: only a placed C4 is kept there.
+                    if (reinterpret_cast<CallBoolInt>(0x80381fb60ULL)(pawn, s) != 0) {
+                        game.detonator_slot = s;
+                    }
+                }
+            }
+            const u64 list = *reinterpret_cast<const u64*>(pawn + 0x1928);
+            const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1930);
+            const s32 index = *reinterpret_cast<const s32*>(pawn + 0x1938);
+            u64 weapon = 0;
+            if (list >= 0x1000000000ULL && count > 0 && count < 16 &&
+                Readable(list, static_cast<u64>(count) * 8)) {
+                game.weapons = count;
+                game.pistol = PistolIndex(reinterpret_cast<const u64*>(list), count);
+                if (index >= 0 && index < count) {
+                    game.weapon = index;
+                    weapon = reinterpret_cast<const u64*>(list)[index];
+                }
+            }
+            if (weapon >= 0x1000000000ULL && Readable(weapon, 0x700) &&
+                InTitleData(*reinterpret_cast<const u64*>(weapon))) {
+                const u64 wvt = *reinterpret_cast<const u64*>(weapon);
+                // UnderbarrelWeapon (+0x6f4), as the gun's own vt+0xb90 (0x3974010) gets it.
+                if (Readable(wvt + 0xb90, 8) &&
+                    *reinterpret_cast<const u64*>(wvt + 0xb90) == 0x803974010ULL) {
+                    game.underbarrel = reinterpret_cast<WeakGet>(0x800803df0ULL)(weapon + 0x6f4) != 0;
+                }
+                static Core::Vr::FullVr::Dir utility = Core::Vr::FullVr::Dir::Up;
+                if (g_mode_weapon.at != weapon || !StillThere(g_mode_weapon)) {
+                    g_mode_weapon = Keep(weapon);
+                    utility = UtilityDir(weapon);
+                }
+                game.utility = utility;
+            }
+            // Left, right and default interact components: the focused interactable (+0xae8).
+            // Not our own things: the right one has the gun in the hand in focus nearly all the
+            // time (its grips are interactables; bench and the owner's log, 21 Dec: "something to
+            // interact with" stayed true for whole matches and took 73 squeezes as Cross).
+            const auto ours = [&](u64 interactable) {
+                u64 actor = Readable(interactable, 0x28)
+                                ? *reinterpret_cast<const u64*>(interactable + 0x20)
+                                : 0;
+                for (int depth = 0; depth < 4 && actor >= 0x1000000000ULL; ++depth) {
+                    if (actor == pawn) {
+                        return true;
+                    }
+                    for (s32 k = 0; k < game.weapons; ++k) {
+                        if (reinterpret_cast<const u64*>(list)[k] == actor) {
+                            return true;
+                        }
+                    }
+                    // What it hangs from (a magazine on a gun, a gun on the character).
+                    if (!Readable(actor, 0x160)) {
+                        break;
+                    }
+                    const u64 root = *reinterpret_cast<const u64*>(actor + 0x158);
+                    if (root < 0x1000000000ULL || !Readable(root, 0x110)) {
+                        break;
+                    }
+                    const u64 parent = *reinterpret_cast<const u64*>(root + 0x100);
+                    if (parent < 0x1000000000ULL || !Readable(parent, 0x28)) {
+                        break;
+                    }
+                    actor = *reinterpret_cast<const u64*>(parent + 0x20);
+                }
+                return false;
+            };
+            u32 ignored = 0;
+            for (u32 i = 0; i < 3; ++i) {
+                const u64 c = *reinterpret_cast<const u64*>(pawn + 0xae0 + i * 8);
+                if (c < 0x1000000000ULL || !Readable(c, 0xaf0) ||
+                    !InTitleData(*reinterpret_cast<const u64*>(c))) {
                     continue;
                 }
-                t.light = true;
-                t.r = static_cast<u8>(std::clamp(r, 0, 255));
-                t.g = static_cast<u8>(std::clamp(g, 0, 255));
-                t.b = static_cast<u8>(std::clamp(b, 0, 255));
-                t.phase = static_cast<u32>(wanted.size()) * 37u;
-                t.path = "light";
-                wanted.push_back(t);
-                continue;
-            }
-            // Only a full model path (18 Dec: a bare word crashed StaticLoadObject).
-            char material[400]{};
-            if (std::sscanf(line, "%399s %f %f %f %f %f %399s", model, &t.fwd, &t.right, &t.up,
-                            &t.turn, &t.size, material) < 4 ||
-                model[0] != '/' || std::strchr(model, '.') == nullptr) {
-                continue;
-            }
-            t.path = model;
-            if (material[0] == '/' && std::strchr(material, '.') != nullptr) {
-                t.material = material;
-                t.path += std::string{" "} + material; // a new material makes it anew
-            }
-            wanted.push_back(t);
-        }
-        std::fclose(f);
-    }
-    // Keep the ones already made (same model, same place in the list).
-    for (size_t i = 0; i < wanted.size(); ++i) {
-        if (i < things.size() && things[i].path == wanted[i].path) {
-            wanted[i].actor = things[i].actor;
-            wanted[i].centre = things[i].centre;
-            wanted[i].measured = things[i].measured;
-            if (wanted[i].light && wanted[i].actor >= 0x1000000000ULL &&
-                Readable(wanted[i].actor, 0x160)) {
-                const u64 comp = *reinterpret_cast<const u64*>(wanted[i].actor + 0x158);
-                if (comp >= 0x1000000000ULL && Readable(comp, 0x2b0)) {
-                    u8* c = reinterpret_cast<u8*>(comp + 0x2a8); // LightColor, B G R A
-                    c[0] = wanted[i].b;
-                    c[1] = wanted[i].g;
-                    c[2] = wanted[i].r;
+                const u64 focus = reinterpret_cast<WeakGet>(0x800803df0ULL)(c + 0xae8);
+                if (focus == 0) {
+                    continue;
+                }
+                if (ours(focus)) {
+                    ignored |= 1u << i;
+                } else {
+                    game.interact_focus = true;
                 }
             }
+            static u32 ignored_was = 0;
+            if (ignored != ignored_was) {
+                ignored_was = ignored;
+                LOG_INFO(Lib_Move,
+                         "VR mode: interact components in focus on our own character or its gear "
+                         "(not counted): left {}, right {}, default {}",
+                         (ignored & 1) != 0, (ignored & 2) != 0, (ignored & 4) != 0);
+            }
+            static bool was_knocked = false;
+            if (knocked != was_knocked) {
+                was_knocked = knocked;
+                LOG_INFO(Lib_Move, "VR mode: {}", knocked ? "knocked down" : "up again");
+            }
         }
     }
-    for (size_t i = 0; i < things.size(); ++i) {
-        const bool kept = i < wanted.size() && wanted[i].actor == things[i].actor;
-        if (!kept && things[i].actor >= 0x1000000000ULL && Readable(things[i].actor, 0x160)) {
-            // Not wanted any more: shrunk away.
-            alignas(16) float xf[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.001f, 0.001f, 0.001f, 0};
-            reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(things[i].actor, xf, 0, 0, 0);
-        }
+    std::lock_guard lock{g_mode_game_mutex};
+    const auto& was = g_mode_game;
+    if (game.in_match != was.in_match || game.death_cam != was.death_cam ||
+        game.eagle_eye != was.eagle_eye || game.detonator_slot != was.detonator_slot ||
+        game.underbarrel != was.underbarrel || game.interact_focus != was.interact_focus ||
+        game.previewing != was.previewing || game.weapon != was.weapon ||
+        game.pistol != was.pistol || game.life != was.life || game.menu_open != was.menu_open) {
+        LOG_INFO(Lib_Move,
+                 "VR mode: in match {}, death cam {}, Eagle Eye {}, previewing {}, detonator slot "
+                 "{}, underbarrel {}, something to interact with {}, weapon {} of {} (pistol {}), "
+                 "character {}, pause menu {}",
+                 game.in_match, game.death_cam, game.eagle_eye, game.previewing,
+                 game.detonator_slot, game.underbarrel, game.interact_focus, game.weapon,
+                 game.weapons, game.pistol, game.life, game.menu_open);
     }
-    const Core::Vr::Vec3 f3 = Core::Vr::Rotate(origin.rot, {1.0f, 0.0f, 0.0f});
-    const float yaw0 = std::atan2(f3.y, f3.x);
-    const Core::Vr::Vec3 fwd{std::cos(yaw0), std::sin(yaw0), 0.0f};
-    const Core::Vr::Vec3 right{-std::sin(yaw0), std::cos(yaw0), 0.0f};
-    for (auto& t : wanted) {
-        if (t.actor != 0 && !Readable(t.actor, 0x160)) {
-            t.actor = 0;
-        }
-        if (t.actor == 0 && t.light) {
-            const u64 cls = find(u"PointLight");
-            if (cls < 0x1000000000ULL) {
-                LOG_INFO(Lib_Move, "Christmas: no PointLight class");
-                t.actor = 1;
-                continue;
-            }
-            alignas(16) u8 params[0x40]{};
-            reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
-            params[0x28] = 1;
-            alignas(16) float xf[12]{0, 0, 0, 1, origin.pos.x, origin.pos.y, origin.pos.z, 0,
-                                     1, 1, 1, 0};
-            const u64 actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
-            const u64 comp = actor >= 0x1000000000ULL
-                                 ? *reinterpret_cast<const u64*>(actor + 0x158)
-                                 : 0;
-            if (comp < 0x1000000000ULL || !Readable(comp, 0x2b0)) {
-                LOG_INFO(Lib_Move, "Christmas: light not made ({:#x})", actor);
-                t.actor = 1;
-                continue;
-            }
-            u8* c = reinterpret_cast<u8*>(comp + 0x2a8);
-            LOG_INFO(Lib_Move,
-                     "Christmas: light {:#x}: mobility {}, brightness {:.0f}, colour {} {} {} {}",
-                     actor, *reinterpret_cast<const u8*>(comp + 0x1be),
-                     *reinterpret_cast<const float*>(comp + 0x2a4), c[0], c[1], c[2], c[3]);
-            *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
-            c[0] = t.b;
-            c[1] = t.g;
-            c[2] = t.r;
-            reinterpret_cast<SetIntensity>(0x801ccc3e0ULL)(comp, t.power);
-            t.actor = actor;
-        }
-        if (t.actor == 0) {
-            const u64 cls = find(u"StaticMeshActor");
-            const std::string model_path = t.path.substr(0, t.path.find(' '));
-            std::u16string wide(model_path.begin(), model_path.end());
-            const u64 mesh = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, wide.c_str(), nullptr,
-                                                                      0, 0, true);
-            if (cls < 0x1000000000ULL || mesh < 0x1000000000ULL) {
-                LOG_INFO(Lib_Move, "Christmas: cannot make {} (class {:#x}, model {:#x})", t.path,
-                         cls, mesh);
-                t.actor = 1; // not tried again on this map
-                continue;
-            }
-            alignas(16) u8 params[0x40]{};
-            reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
-            params[0x28] = 1;
-            alignas(16) float xf[12]{0, 0, 0, 1, origin.pos.x, origin.pos.y, origin.pos.z, 0,
-                                     1, 1, 1, 0};
-            const u64 actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, xf, params);
-            const u64 comp = actor >= 0x1000000000ULL
-                                 ? *reinterpret_cast<const u64*>(actor + 0x158)
-                                 : 0;
-            if (comp < 0x1000000000ULL || !Readable(comp, 0x6a0)) {
-                LOG_INFO(Lib_Move, "Christmas: {} not made ({:#x})", t.path, actor);
-                t.actor = 1;
-                continue;
-            }
-            *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
-            const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x868);
-            const bool ok = InTitleCode(fn) && reinterpret_cast<SetMeshFn>(fn)(comp, mesh);
-            if (ok && !t.material.empty()) {
-                // UPrimitiveComponent::SetMaterial (vtable +0x518: this, element index, material).
-                using SetMatFn = void(PS4_SYSV_ABI*)(u64, s32, u64);
-                std::u16string wm(t.material.begin(), t.material.end());
-                const u64 mat = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, wm.c_str(), nullptr,
-                                                                         0, 0, true);
-                const u64 mfn =
-                    *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(comp) + 0x518);
-                if (mat >= 0x1000000000ULL && InTitleCode(mfn)) {
-                    reinterpret_cast<SetMatFn>(mfn)(comp, 0, mat);
-                }
-                LOG_INFO(Lib_Move, "Christmas: material {} ({:#x})", t.material, mat);
-            }
-            LOG_INFO(Lib_Move, "Christmas: made {:#x} with {} ({})", actor, t.path,
-                     ok ? "model set" : "model refused");
-            t.actor = actor;
-        }
-        if (t.actor < 0x1000000000ULL) {
-            continue;
-        }
-        const float yaw = yaw0 + t.turn * 3.14159265f / 180.0f;
-        alignas(16) float xf[12]{0.0f,
-                                 0.0f,
-                                 std::sin(yaw * 0.5f),
-                                 std::cos(yaw * 0.5f),
-                                 origin.pos.x + fwd.x * t.fwd + right.x * t.right,
-                                 origin.pos.y + fwd.y * t.fwd + right.y * t.right,
-                                 origin.pos.z + t.up,
-                                 0.0f,
-                                 t.size,
-                                 t.size,
-                                 t.size,
-                                 0.0f};
-        // The middle's offset turns and grows with the model (kept at size 1, unturned).
-        const auto offset = [&] {
-            const float c = std::cos(yaw), s = std::sin(yaw);
-            return Core::Vr::Vec3{(t.centre.x * c - t.centre.y * s) * t.size,
-                                  (t.centre.x * s + t.centre.y * c) * t.size, t.centre.z * t.size};
-        };
-        if (!t.light) {
-            const Core::Vr::Vec3 o = offset();
-            xf[4] -= o.x;
-            xf[5] -= o.y;
-            xf[6] -= o.z;
-        }
-        reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(t.actor, xf, 0, 0, 0);
-        if (!t.light && !t.measured) {
-            // AActor::GetActorBounds (0x1a1f880: this, only colliding, origin out, extent out).
-            using BoundsFn = void(PS4_SYSV_ABI*)(u64, bool, float*, float*);
-            alignas(16) float o[4]{}, e[4]{};
-            reinterpret_cast<BoundsFn>(0x801a1f880ULL)(t.actor, false, o, e);
-            {
-                // Back to size 1, unturned.
-                const float dx = (o[0] - xf[4]) / t.size, dy = (o[1] - xf[5]) / t.size;
-                const float c = std::cos(-yaw), s = std::sin(-yaw);
-                t.centre = {dx * c - dy * s, dx * s + dy * c, (o[2] - xf[6]) / t.size};
-            }
-            t.measured = true;
-            const float off_pivot = std::sqrt(t.centre.x * t.centre.x + t.centre.y * t.centre.y +
-                                        t.centre.z * t.centre.z);
-            if (off_pivot < 200.0f) {
-                t.centre = {0.0f, 0.0f, 0.0f}; // an ordinary model: its pivot is fine
-            }
-            LOG_INFO(Lib_Move,
-                     "Christmas: {} is {:.0f} x {:.0f} x {:.0f} cm, its middle ({:.0f} {:.0f} "
-                     "{:.0f}) from its pivot",
-                     t.path.substr(t.path.rfind('/') + 1), e[0] * 2, e[1] * 2, e[2] * 2,
-                     t.centre.x, t.centre.y, t.centre.z);
-            const Core::Vr::Vec3 off = offset();
-            xf[4] -= off.x;
-            xf[5] -= off.y;
-            xf[6] -= off.z;
-            reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(t.actor, xf, 0, 0, 0);
-        }
-    }
-    things = std::move(wanted);
+    g_mode_game = game;
+    g_mode_game_ms = RackNowMs();
 }
-// The main menu has no player (TendWeapon never runs there), so this runs from the game's own
-// thread in sceMoveReadStateLatest. In the menu (its cable mesh SM_MainMenuWires_01 is loaded):
-// the World object and the cable mesh's component are found among all objects; the corner is
-// placed from that component.
-static void MenuTick() {
+
+Core::Vr::FullVr::Game ModeGame() {
+    std::lock_guard lock{g_mode_game_mutex};
+    // Not read lately (the game is loading, or the mode is off): nothing is known.
+    if (g_mode_game_ms == 0 || RackNowMs() - g_mode_game_ms > 500) {
+        return {};
+    }
+    return g_mode_game;
+}
+// Where the gun in the hand has the support hand, in the struct's space (as the free arm places
+// the free hand), place and turn: the gun model's own SupportHandLeftSocket, on its support-hand
+// bone (l_supportHand_ue), or for a left gun hand SupportHandRightSocket on r_supportHand_ue (every
+// gun model has both, its left-handed model too, e.g. SKEL_AssaultRifle_M15_L_01_01; bench 21 Dec:
+// the game's own left-handed hold puts the right hand there). The gun's own animation puts that
+// bone where the support hand goes for what is fitted under it: ANM_M_178cm_support_hand_pos (the
+// handguard), vertical_grip_hand_pos, angled_grip_hand_pos, underbarrel_hand_pos (the gun's
+// GripAnimData, keyed by the mod's class), and the game's own hold puts the hand there with this
+// turn (bench 21 Dec: the game's target and the socket were the same place).
+static bool SupportHandSpot(Core::Vr::Vec3& at, Core::Vr::Quat& rot) {
+    using SocketFn = void(PS4_SYSV_ABI*)(float*, u64, u64, u32);
     using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
-    using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
-    static u32 calls = 0;
-    static u64 world = 0;
-    static WorldPlace start{};
-    static u32 misses = 0;
-    // SHADPS4_VR_XMAS=0: no Christmas corner, and no looking for the menu either (19 Dec: a
-    // crash at 0x801d2775e twice in the main menu while it looked).
-    static const bool xmas_on = [] {
-        const char* value = std::getenv("SHADPS4_VR_XMAS");
-        return value != nullptr && value[0] == '1'; // off unless asked for (19 Dec: menu crashes)
+    static const char16_t* const socket_name =
+        GunHandRight() ? u"SupportHandLeftSocket" : u"SupportHandRightSocket";
+    static const char16_t* const bone_name =
+        GunHandRight() ? u"l_supportHand_ue" : u"r_supportHand_ue";
+    static u64 support = 0, rail = 0, static_mesh = 0;
+    if (support == 0) {
+        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&support, socket_name, 1);
+        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&rail, u"BottomRailSocket", 1);
+        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&static_mesh, u"StaticMesh", 1);
+    }
+    const char* const socket_text =
+        GunHandRight() ? "SupportHandLeftSocket" : "SupportHandRightSocket";
+    const char* const bone_text = GunHandRight() ? "l_supportHand_ue" : "r_supportHand_ue";
+    const u64 gun = g_held_gun_ptr;
+    if (!g_map.ok || gun < 0x1000000000ULL || !Readable(gun, 0x3d0)) {
+        return false;
+    }
+    const u64 mesh = *reinterpret_cast<const u64*>(gun + 0x3c8);
+    if (mesh < 0x1000000000ULL || !Readable(mesh, 0x6a0)) {
+        return false;
+    }
+    const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(mesh) + 0x3f8);
+    if (!InTitleCode(fn)) {
+        return false;
+    }
+    alignas(16) float s[12]{};
+    reinterpret_cast<SocketFn>(fn)(s, mesh, support, 0);
+    Core::Vr::Vec3 world{s[4], s[5], s[6]};
+    const Core::Vr::Quat turn{s[0], s[1], s[2], s[3]};
+    if (!std::isfinite(world.x) || (s[0] == 0.0f && s[1] == 0.0f && s[2] == 0.0f && s[3] == 0.0f)) {
+        return false;
+    }
+    // A foregrip: a static mesh fixed on the model at its bottom rail (the gun's own components
+    // hang from its model; looked at once per gun).
+    static u64 looked_for = 0;
+    static Kept foregrip{};
+    if (looked_for != gun) {
+        looked_for = gun;
+        foregrip = {};
+        for (u64 off = 0x158; off < 0x800 && Readable(gun + off, 8); off += 8) {
+            const u64 c = *reinterpret_cast<const u64*>(gun + off);
+            if (c < 0x1000000000ULL || (c & 7) != 0 || c == mesh || !Readable(c, 0x6a0) ||
+                *reinterpret_cast<const u64*>(c + 0x100) != mesh ||
+                *reinterpret_cast<const u64*>(c + 0x108) != rail) {
+                continue;
+            }
+            const u64 sm = *reinterpret_cast<const u64*>(c + 0x698);
+            const u64 sm_cls = sm >= 0x1000000000ULL && Readable(sm, 0x18)
+                                   ? *reinterpret_cast<const u64*>(sm + 0x10)
+                                   : 0;
+            if (sm_cls >= 0x1000000000ULL && Readable(sm_cls, 0x20) &&
+                *reinterpret_cast<const u64*>(sm_cls + 0x18) == static_mesh) {
+                foregrip = Keep(c);
+            }
+        }
+        // The gun's mods are not all among its fields: also every object hanging from its model.
+        for (s32 i = 0; i < g_objs.count && g_objs.flat != 0 && foregrip.at == 0; ++i) {
+            const u64 item = g_objs.flat + static_cast<u64>(i) * 0x18;
+            if (!SlotReadable(item)) {
+                break;
+            }
+            const u64 c = *reinterpret_cast<const u64*>(item);
+            if (c < 0x1000000000ULL || !Readable(c, 0x6a0) ||
+                *reinterpret_cast<const u64*>(c + 0x20) != gun ||
+                *reinterpret_cast<const u64*>(c + 0x100) != mesh ||
+                *reinterpret_cast<const u64*>(c + 0x108) != rail) {
+                continue;
+            }
+            const u64 sm = *reinterpret_cast<const u64*>(c + 0x698);
+            const u64 sm_cls = sm >= 0x1000000000ULL && Readable(sm, 0x18)
+                                   ? *reinterpret_cast<const u64*>(sm + 0x10)
+                                   : 0;
+            if (sm_cls >= 0x1000000000ULL && Readable(sm_cls, 0x20) &&
+                *reinterpret_cast<const u64*>(sm_cls + 0x18) == static_mesh) {
+                foregrip = Keep(c);
+            }
+        }
+        LOG_INFO(Lib_Move, "Free arm: gun {:#x}: the support hand goes {}", gun,
+                 foregrip.at != 0 ? std::string{"on its foregrip"}
+                                  : fmt::format("on its handguard ({})", socket_text));
+        // From the game's gun hand, in its axes, as the learnt grip is given.
+        static u64 bone = 0;
+        if (bone == 0) {
+            reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&bone, bone_name, 1);
+        }
+        alignas(16) float b[12]{};
+        reinterpret_cast<SocketFn>(fn)(b, mesh, bone, 0);
+        const auto local = [](const Core::Vr::Vec3& w) {
+            const Core::Vr::Vec3 l = BodyLocal(w);
+            return Core::Vr::Rotate(Core::Vr::Conjugate(g_gun_rot),
+                                    {l.x - g_gun[0], l.y - g_gun[1], l.z - g_gun[2]});
+        };
+        const Core::Vr::Vec3 a = local(world), c = local({b[4], b[5], b[6]});
+        LOG_INFO(Lib_Move,
+                 "Free arm: from the {} hand: {} ({:.0f} {:.0f} {:.0f}), {} ({:.0f} {:.0f} {:.0f}), "
+                 "the grip learnt from the game ({:.0f} {:.0f} {:.0f})",
+                 GunArm().name, socket_text, a.x, a.y, a.z, bone_text, c.x, c.y, c.z,
+                 g_grip_local.x, g_grip_local.y, g_grip_local.z);
+    }
+    static u64 told_for = 0;
+    if (foregrip.at != 0 && told_for != gun && StillThere(foregrip)) {
+        told_for = gun;
+        // Along the foregrip, from where it is fixed: how far down it and off it the socket is.
+        const WorldPlace g = ReadWorld(foregrip.at);
+        const Core::Vr::Vec3 d{world.x - g.pos.x, world.y - g.pos.y, world.z - g.pos.z};
+        const Core::Vr::Vec3 l = Core::Vr::Rotate(Core::Vr::Conjugate(g.rot), d);
+        LOG_INFO(Lib_Move,
+                 "Free arm: the support-hand socket is ({:.1f} {:.1f} {:.1f}) cm from where the "
+                 "foregrip is fixed, in the foregrip's axes",
+                 l.x, l.y, l.z);
+    }
+    at = BodyLocal(world);
+    rot = Core::Vr::Normalize(Core::Vr::Multiply(Core::Vr::Conjugate(g_map.body.rot), turn));
+    return true;
+}
+
+// ---- Look-only pieces of the full VR mode: the slung gun and the equipment on the body ----
+// Our own StaticMeshActors and SkeletalMeshActors, made at run time and fixed on the character's
+// body mesh. Each is checked not to replicate when made (Actor.bReplicates, found by name in the
+// game's reflection data; bench 21 Dec: +0x82 bit 0x20, set on the character, the gun and PR 36's
+// spare magazines, clear on ours). Only they are shown or hidden; the game's own gun is hidden by
+// its components' visibility, which these components do not replicate (ActorComponent.bReplicates
+// clear on every one of them, checked before each is touched).
+namespace Pieces {
+
+using FindFast = u64(PS4_SYSV_ABI*)(u64, u64, u64, bool, bool, u32, u32);
+using MakeName = void(PS4_SYSV_ABI*)(u64*, const char16_t*, u32);
+using SpawnFn = u64(PS4_SYSV_ABI*)(u64, u64, const float*, void*);
+using ParamsCtor = void(PS4_SYSV_ABI*)(void*);
+using SetXfFn = u8(PS4_SYSV_ABI*)(u64, const float*, u32, u64, u32);
+using LoadFn = u64(PS4_SYSV_ABI*)(u64, u64, const char16_t*, const char16_t*, u32, u64, bool);
+using SetStaticFn = bool(PS4_SYSV_ABI*)(u64, u64);
+using SetSkeletalFn = void(PS4_SYSV_ABI*)(u64, u64, u8);
+using SetMatFn = void(PS4_SYSV_ABI*)(u64, s32, u64);
+using AttachFn = u8(PS4_SYSV_ABI*)(u64, u64, u64, u64);
+using SetBoolFn = void(PS4_SYSV_ABI*)(u64, u8);
+using VisibilityFn = void(PS4_SYSV_ABI*)(u64, u8, u32);
+using CountFn = s32(PS4_SYSV_ABI*)(u64, s32);
+
+static u64 Name(const char16_t* text) {
+    u64 v = 0;
+    reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&v, text, 1);
+    return v;
+}
+static u64 FindClass(const char16_t* name) {
+    return reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, Name(name), false, true, 0, 0);
+}
+static u64 ClassName(u64 object) {
+    if (object < 0x1000000000ULL || !Readable(object, 0x18)) {
+        return 0;
+    }
+    const u64 cls = *reinterpret_cast<const u64*>(object + 0x10);
+    return cls >= 0x1000000000ULL && Readable(cls, 0x20) ? *reinterpret_cast<const u64*>(cls + 0x18)
+                                                          : 0;
+}
+
+// A one-bit UPROPERTY of a class, by name: the byte it is in and its bit (a UBoolProperty: size
+// +0x34, offset +0x44, byte offset +0x71, mask +0x72).
+struct Bit {
+    u32 offset{};
+    u8 mask{};
+    bool known{};
+    bool In(u64 object) const {
+        return known && Readable(object + offset, 1) &&
+               (*reinterpret_cast<const u8*>(object + offset) & mask) != 0;
+    }
+};
+static Bit FindBit(const char16_t* cls_name, const char16_t* name) {
+    Bit bit;
+    const u64 cls = FindClass(cls_name);
+    const u64 prop =
+        cls >= 0x1000000000ULL
+            ? reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, cls, Name(name), false, false, 0, 0)
+            : 0;
+    if (prop < 0x1000000000ULL || !Readable(prop, 0x78) ||
+        *reinterpret_cast<const u64*>(prop + 0x20) != cls ||
+        *reinterpret_cast<const u32*>(prop + 0x34) != 1) {
+        return bit;
+    }
+    const u8 mask = *reinterpret_cast<const u8*>(prop + 0x72);
+    const u32 offset = *reinterpret_cast<const u32*>(prop + 0x44) +
+                       *reinterpret_cast<const u8*>(prop + 0x71);
+    if (offset < 0x400 && mask != 0 && (mask & (mask - 1)) == 0) {
+        bit = {offset, mask, true};
+    }
+    return bit;
+}
+static const Bit& ActorReplicates() {
+    static const Bit bit = FindBit(u"Actor", u"bReplicates");
+    return bit;
+}
+static const Bit& ComponentReplicates() {
+    static const Bit bit = FindBit(u"ActorComponent", u"bReplicates");
+    return bit;
+}
+static const Bit& Hidden() {
+    static const Bit bit = FindBit(u"Actor", u"bHidden");
+    return bit;
+}
+static const Bit& ComponentVisible() {
+    static const Bit bit = FindBit(u"SceneComponent", u"bVisible");
+    return bit;
+}
+
+// Once: what the replicate flags say about the character (it must replicate, or the flag is not
+// read right) and about the first piece made.
+static bool CheckedReplication(u64 pawn, u64 piece, const char* what) {
+    const Bit& bit = ActorReplicates();
+    static bool logged = false;
+    const bool ok = bit.known && bit.In(pawn) && !bit.In(piece);
+    if (!logged) {
+        logged = true;
+        LOG_INFO(Lib_Move,
+                 "Pieces: replicate flag {} (+{:#x} bit {:#x}): our character {}, our {} {}{}",
+                 bit.known ? "found" : "not found", bit.offset, bit.mask,
+                 bit.In(pawn) ? "replicates" : "does not", what,
+                 bit.In(piece) ? "replicates" : "does not",
+                 ok ? "" : ": pieces are not used");
+    }
+    return ok;
+}
+
+// A piece: a StaticMeshActor with `mesh` (a cube if none), or a SkeletalMeshActor with a skeletal
+// mesh, far away and hidden, without collision. Made only if it does not replicate.
+static Kept Make(u64 world, u64 pawn, bool skeletal, u64 mesh, const char* what) {
+    static u64 static_cls = 0, skeletal_cls = 0;
+    if (static_cls == 0) {
+        static_cls = FindClass(u"StaticMeshActor");
+        skeletal_cls = FindClass(u"SkeletalMeshActor");
+    }
+    const u64 cls = skeletal ? skeletal_cls : static_cls;
+    if (cls < 0x1000000000ULL) {
+        return {};
+    }
+    alignas(16) u8 params[0x40]{};
+    reinterpret_cast<ParamsCtor>(0x8025aef90ULL)(params);
+    params[0x28] = 1;
+    alignas(16) float away[12]{0, 0, 0, 1, 0, 0, -100000.0f, 0, 0.01f, 0.01f, 0.01f, 0};
+    const u64 actor = reinterpret_cast<SpawnFn>(0x801facf90ULL)(world, cls, away, params);
+    const u64 comp = actor >= 0x1000000000ULL && Readable(actor, 0x160)
+                         ? *reinterpret_cast<const u64*>(actor + 0x158)
+                         : 0;
+    if (comp < 0x1000000000ULL || !Readable(comp, 0x6a0)) {
+        return {};
+    }
+    if (!CheckedReplication(pawn, actor, what)) {
+        const u64 destroy = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(actor) + 0x2c8);
+        if (InTitleCode(destroy)) {
+            reinterpret_cast<SetBoolFn>(destroy)(actor, 0);
+        }
+        return {};
+    }
+    *reinterpret_cast<u8*>(comp + 0x1be) = 2; // movable
+    reinterpret_cast<SetBoolFn>(0x801a0e0f0ULL)(actor, 0); // no collision
+    const u64 cvt = *reinterpret_cast<const u64*>(comp);
+    bool meshed = false;
+    if (skeletal) {
+        const u64 fn = *reinterpret_cast<const u64*>(cvt + 0x870); // SetSkeletalMesh
+        if (mesh >= 0x1000000000ULL && InTitleCode(fn)) {
+            reinterpret_cast<SetSkeletalFn>(fn)(comp, mesh, 1);
+            meshed = *reinterpret_cast<const u64*>(comp + 0x688) == mesh;
+        }
+    } else {
+        static u64 cube = 0, white = 0;
+        static u32 loaded_gen = 0;
+        if (cube == 0 || loaded_gen != g_world_gen) {
+            loaded_gen = g_world_gen; // a new map may have freed them
+            cube = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(0, 0, u"/Engine/BasicShapes/Cube.Cube",
+                                                            nullptr, 0, 0, true);
+            white = reinterpret_cast<LoadFn>(0x8007ef0a0ULL)(
+                0, 0,
+                u"/Game/Main/Art/Environment/Arch/FakeNews/Stage_Walls/Materials/"
+                u"MI_WhiteLight_01.MI_WhiteLight_01",
+                nullptr, 0, 0, true);
+        }
+        const u64 fn = *reinterpret_cast<const u64*>(cvt + 0x868); // SetStaticMesh
+        if (InTitleCode(fn)) {
+            reinterpret_cast<SetStaticFn>(fn)(comp, mesh >= 0x1000000000ULL ? mesh : cube);
+            meshed = *reinterpret_cast<const u64*>(comp + 0x698) ==
+                     (mesh >= 0x1000000000ULL ? mesh : cube);
+        }
+        const u64 mat_fn = *reinterpret_cast<const u64*>(cvt + 0x518);
+        if (mesh < 0x1000000000ULL && white >= 0x1000000000ULL && InTitleCode(mat_fn)) {
+            reinterpret_cast<SetMatFn>(mat_fn)(comp, 0, white);
+        }
+    }
+    static u32 told = 0;
+    if (told++ < 12) {
+        LOG_INFO(Lib_Move, "Pieces: {} {:#x} made ({}, mesh {:#x} {})", what, actor,
+                 skeletal ? "skeletal" : "static", mesh, meshed ? "set" : "not set");
+    }
+    return Keep(actor);
+}
+
+static void Show(const Kept& piece, bool visible) {
+    if (!StillThere(piece)) {
+        return;
+    }
+    const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(piece.at) + 0x2c0);
+    if (InTitleCode(fn)) {
+        reinterpret_cast<SetBoolFn>(fn)(piece.at, visible ? 0 : 1); // SetActorHiddenInGame
+    }
+}
+
+static void Place(const Kept& piece, const Core::Vr::Quat& rot, const Core::Vr::Vec3& at,
+                  const Core::Vr::Vec3& size) {
+    if (!StillThere(piece)) {
+        return;
+    }
+    alignas(16) float xf[12]{rot.x, rot.y, rot.z, rot.w, at.x, at.y, at.z, 0.0f,
+                             size.x, size.y, size.z, 0.0f};
+    reinterpret_cast<SetXfFn>(0x801a1ec30ULL)(piece.at, xf, 0, 0, 0);
+}
+
+// Fixed on the body mesh where it is now (it then moves with the character).
+static void Fix(const Kept& piece, u64 body) {
+    if (StillThere(piece) && body >= 0x1000000000ULL) {
+        reinterpret_cast<AttachFn>(0x801a105c0ULL)(piece.at, body, 0x8058974c8ULL, 0);
+    }
+}
+
+static void Destroy(const Kept& piece) {
+    if (!StillThere(piece)) {
+        return;
+    }
+    const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(piece.at) + 0x2c8);
+    if (InTitleCode(fn)) {
+        reinterpret_cast<SetBoolFn>(fn)(piece.at, 0); // K2_DestroyActor
+    }
+}
+
+// The materials a mesh component draws with in place of its mesh's own (MeshComponent.
+// OverrideMaterials, a TArray found by name): the gun's parts are drawn only with the ones the game
+// gave them (bench 21 Dec: copies with the meshes' own materials were not drawn at all).
+static int CopyMaterials(u64 from, u64 to_actor) {
+    static const u32 offset = [] {
+        const u64 cls = FindClass(u"MeshComponent");
+        const u64 prop = cls >= 0x1000000000ULL
+                             ? reinterpret_cast<FindFast>(0x8007e89e0ULL)(
+                                   0, cls, Name(u"OverrideMaterials"), false, false, 0, 0)
+                             : 0;
+        return prop >= 0x1000000000ULL && Readable(prop, 0x48) &&
+                       *reinterpret_cast<const u64*>(prop + 0x20) == cls
+                   ? *reinterpret_cast<const u32*>(prop + 0x44)
+                   : 0u;
     }();
-    if (!xmas_on) {
-        return;
+    const u64 to = Readable(to_actor, 0x160) ? *reinterpret_cast<const u64*>(to_actor + 0x158) : 0;
+    if (offset == 0 || offset > 0x1000 || !Readable(from + offset, 0x10) || to < 0x1000000000ULL) {
+        return -1;
     }
-    if (++calls % 30 != 0) {
-        if (world != 0) {
-            TendXmas(world, start);
+    const u64 list = *reinterpret_cast<const u64*>(from + offset);
+    const s32 count = *reinterpret_cast<const s32*>(from + offset + 8);
+    if (list < 0x1000000000ULL || count <= 0 || count > 32 ||
+        !Readable(list, static_cast<u64>(count) * 8)) {
+        return 0;
+    }
+    const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(to) + 0x518);
+    int copied = 0;
+    for (s32 i = 0; i < count && InTitleCode(fn); ++i) {
+        const u64 material = reinterpret_cast<const u64*>(list)[i];
+        if (material >= 0x1000000000ULL) {
+            reinterpret_cast<SetMatFn>(fn)(to, i, material);
+            ++copied;
         }
-        return;
     }
-    const auto find = [](const char16_t* text) {
-        u64 name = 0;
-        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&name, text, 1);
-        return reinterpret_cast<FindFast>(0x8007e89e0ULL)(0, 0, name, false, true, 0, 0);
+    return copied;
+}
+
+// The mesh a component draws: a static mesh (+0x698) or a skeletal one (+0x688), told apart by
+// the class of the asset.
+struct Drawn {
+    u64 mesh{};
+    bool skeletal{};
+};
+static std::optional<Drawn> DrawnBy(u64 comp) {
+    static const u64 static_mesh = Name(u"StaticMesh");
+    static const u64 skeletal_mesh = Name(u"SkeletalMesh");
+    if (!Readable(comp, 0x6a0)) {
+        return std::nullopt;
+    }
+    const u64 sm = *reinterpret_cast<const u64*>(comp + 0x698);
+    if (sm >= 0x1000000000ULL && (sm & 7) == 0 && ClassName(sm) == static_mesh) {
+        return Drawn{sm, false};
+    }
+    const u64 sk = *reinterpret_cast<const u64*>(comp + 0x688);
+    if (sk >= 0x1000000000ULL && (sk & 7) == 0 && ClassName(sk) == skeletal_mesh) {
+        return Drawn{sk, true};
+    }
+    return std::nullopt;
+}
+
+} // namespace Pieces
+
+// The gun hanging while the right arm is free (see FreeRightArm): the game's gun goes with that
+// hand, so for this player its drawn parts are hidden and copies of them are shown where it hung,
+// fixed on the body. A copy is made of each part that draws a mesh (the gun's model, its sights and
+// other mods, the magazine in it), once per gun and magazine; shown, the copies take the parts'
+// places of that moment (the gun still where it hangs), and the parts come back when the arm goes
+// back on the gun.
+// The chest's frame in the game's world, as the places hang from it (BodyPlaces from the head and
+// the chest's heading the input thread set): the base of the neck, and the turn about the
+// vertical that faces the chest's way.
+struct BodyFrame {
+    Core::Vr::FullVr::Body body;
+    Core::Vr::Vec3 neck;
+    Core::Vr::Quat level;
+};
+static std::optional<BodyFrame> BodyInTheWorld() {
+    if (!g_map.ok) {
+        return std::nullopt;
+    }
+    const Core::Vr::FullVr::Body body = Core::Vr::FullVr::BodyPlaces::From(
+        g_map.head, g_map.head_rot,
+        Core::Vr::FullVr::HeadYaw(g_map.head_rot) + g_body_turn.load(), g_gun_right.load());
+    const auto neck = ToWorld(body.neck);
+    const auto ahead = ToWorld(Core::Vr::FullVr::Plus(body.neck, body.forward));
+    if (!neck || !ahead) {
+        return std::nullopt;
+    }
+    const float yaw = std::atan2(ahead->y - neck->y, ahead->x - neck->x);
+    return BodyFrame{body, *neck, {0.0f, 0.0f, std::sin(yaw * 0.5f), std::cos(yaw * 0.5f)}};
+}
+
+struct SlungPart {
+    Kept real{};
+    Kept copy{};
+    bool was_visible{};
+    // Where the copy hangs in the chest's frame (game units), and its turn and size.
+    Core::Vr::Vec3 at{};
+    Core::Vr::Quat rot{0.0f, 0.0f, 0.0f, 1.0f};
+    Core::Vr::Vec3 size{1.0f, 1.0f, 1.0f};
+};
+static void SlungGunCopy(u64 world, u64 pawn, u64 body) {
+    static u64 done_world = 0;
+    static u32 done_gen = 0;
+    static Kept gun_kept{};
+    static u64 magazine = 0;
+    static std::vector<SlungPart> parts;
+    static bool shown = false;
+    static bool failed = false;
+    if (world != done_world || done_gen != g_world_gen) {
+        done_world = world;
+        done_gen = g_world_gen;
+        parts.clear(); // the old world's, never touched again
+        gun_kept = {};
+        shown = false;
+        failed = false;
+    }
+    const auto restore = [&] {
+        for (SlungPart& p : parts) {
+            Pieces::Show(p.copy, false);
+            if (StillThere(p.real) && p.was_visible) {
+                reinterpret_cast<Pieces::VisibilityFn>(0x801d2b8d0ULL)(p.real.at, 1, 1);
+            }
+        }
+        shown = false;
     };
-    // In the menu: its World object is named after the map (L_MainMenu).
-    const u64 world_cls = find(u"World");
-    u64 menu = find(u"L_MainMenu");
-    const u64 wires = find(u"SM_MainMenuWires_01");
-    bool is_world = menu >= 0x1000000000ULL && Readable(menu, 0x20) &&
-                    *reinterpret_cast<const u64*>(menu + 0x10) == world_cls;
-    // 19 Dec (log): before and after a match the game is in L_Lobby, not L_MainMenu. The
-    // corner goes up there too.
-    // 19 Dec: two crashes (0x801c77fbe) right after the corner went up in the lobby while it was
-    // loading, so this is off until it can wait for the lobby to finish loading.
-    if (false && !is_world) {
-        const u64 lobby = find(u"L_Lobby");
-        if (lobby >= 0x1000000000ULL && Readable(lobby, 0x20) &&
-            *reinterpret_cast<const u64*>(lobby + 0x10) == world_cls) {
-            menu = lobby;
-            is_world = true;
+    // Asked for a moment (the gun has come to hang with the arm still on it), and kept until the
+    // arm is all the way back on the gun.
+    static s64 wanted_since = -1;
+    const bool asked = g_arm_wanted.load();
+    if (!asked) {
+        wanted_since = -1;
+    } else if (wanted_since < 0) {
+        wanted_since = RackNowMs();
+    }
+    const bool want = (asked && RackNowMs() - wanted_since >= 250) ||
+                      (shown && g_arm_free.load() > 0.0f);
+    // The equipped weapon (pawn +0x1928 Weapons, +0x1938 the equipped one's index).
+    u64 gun = 0;
+    if (pawn >= 0x1000000000ULL && Readable(pawn, 0x1940)) {
+        const u64 list = *reinterpret_cast<const u64*>(pawn + 0x1928);
+        const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1930);
+        const s32 index = *reinterpret_cast<const s32*>(pawn + 0x1938);
+        if (list >= 0x1000000000ULL && index >= 0 && index < count && count < 16 &&
+            Readable(list, static_cast<u64>(count) * 8)) {
+            gun = reinterpret_cast<const u64*>(list)[index];
         }
     }
-    // 18 Dec (G: back in the menu after a match, no corner): the name lookup can give an old,
-    // dying object of that name first. With the menu's cables loaded, every object is looked
-    // through for a World named L_MainMenu.
-    if (!is_world && wires >= 0x1000000000ULL && world_cls >= 0x1000000000ULL &&
-        (g_objs.count > 0 || FindObjTable(wires))) {
-        u64 want = 0;
-        reinterpret_cast<MakeName>(0x8005d7ea0ULL)(&want, u"L_MainMenu", 1);
+    const bool gun_ok = gun >= 0x1000000000ULL && Readable(gun, 0x480) &&
+                        InTitleData(*reinterpret_cast<const u64*>(gun));
+    if (shown && (!want || !gun_ok || gun != gun_kept.at)) {
+        restore();
+    }
+    g_arm_ready.store(shown);
+    if (shown) {
+        // Every frame where it hangs on the chest (fixed on the body mesh instead, the copies
+        // drifted a metre off within seconds, bench 21 Dec).
+        if (const auto frame = BodyInTheWorld()) {
+            for (const SlungPart& p : parts) {
+                Pieces::Place(p.copy, Core::Vr::Normalize(Core::Vr::Multiply(frame->level, p.rot)),
+                              Core::Vr::FullVr::Plus(frame->neck, Core::Vr::Rotate(frame->level, p.at)),
+                              p.size);
+            }
+        }
+    }
+    if (shown && !parts.empty() && g_map.ok) {
+        static u32 tick = 0;
+        if ((tick++ % 300) == 150) {
+            const u64 copy_root = StillThere(parts.front().copy)
+                                      ? *reinterpret_cast<const u64*>(parts.front().copy.at + 0x158)
+                                      : 0;
+            const auto t = copy_root != 0 ? ToTracker(ReadWorld(copy_root).pos) : std::nullopt;
+            const Core::Vr::FullVr::Body b = Core::Vr::FullVr::BodyPlaces::From(
+                g_map.head, g_map.head_rot,
+                Core::Vr::FullVr::HeadYaw(g_map.head_rot) + g_body_turn.load(), g_gun_right.load());
+            if (t) {
+                const Core::Vr::Vec3 d = Core::Vr::FullVr::Minus(*t, b.neck);
+                const WorldPlace w = ReadWorld(copy_root);
+                LOG_INFO(Lib_Move,
+                         "Slung gun: the copy of the gun's model at ({:.0f} {:.0f} {:.0f}) cm from "
+                         "the neck, size ({:.2f} {:.2f} {:.2f})",
+                         Core::Vr::FullVr::Dot(d, b.side) * 100.0f, d.y * 100.0f,
+                         Core::Vr::FullVr::Dot(d, b.forward) * 100.0f, w.size.x, w.size.y, w.size.z);
+            }
+        }
+    }
+    if (!want || shown || !gun_ok || failed || body < 0x1000000000ULL || !g_map.ok) {
+        return;
+    }
+    {
+        // Only once the gun is where it hangs (just after a spawn it is anywhere).
+        const Core::Vr::FullVr::Body b = Core::Vr::FullVr::BodyPlaces::From(
+            g_map.head, g_map.head_rot,
+            Core::Vr::FullVr::HeadYaw(g_map.head_rot) + g_body_turn.load(), g_gun_right.load());
+        const u64 root = Readable(gun, 0x160) ? *reinterpret_cast<const u64*>(gun + 0x158) : 0;
+        const auto at = root >= 0x1000000000ULL && Readable(root, 0x1b0)
+                            ? ToTracker(ReadWorld(root).pos)
+                            : std::nullopt;
+        const float to_rifle =
+            at ? Core::Vr::FullVr::Distance(*at, b.At(Core::Vr::FullVr::BodyPlaces::RifleCentre))
+               : 99.0f;
+        const float to_holster =
+            at ? Core::Vr::FullVr::Distance(*at, b.At(Core::Vr::FullVr::BodyPlaces::Holster))
+               : 99.0f;
+        // ... and has stopped there: about where it hangs, and still on the body since the last
+        // frame. (Live, 21 Dec: the headset's space and the game's were 10 to 17 cm apart, 3 on the
+        // bench, so a 15 cm limit was never met and the arm stayed on the gun; and the head is
+        // never still, so the gun is watched from the chest, where the miss is the same each frame.)
+        static std::optional<Core::Vr::Vec3> last;
+        std::optional<Core::Vr::Vec3> on_body;
+        if (const auto frame = BodyInTheWorld(); frame && at) {
+            on_body = Core::Vr::Rotate(Core::Vr::Conjugate(frame->level),
+                                       Core::Vr::FullVr::Minus(ReadWorld(root).pos, frame->neck));
+        }
+        const bool still =
+            on_body && last && Core::Vr::FullVr::Distance(*on_body, *last) < 1.0f; // cm
+        last = on_body;
+        static u32 waited = 0;
+        if (std::min(to_rifle, to_holster) > 0.40f || !still) {
+            if ((waited++ % 180) == 90) {
+                LOG_INFO(Lib_Move,
+                         "Slung gun: waiting for the gun to hang ({:.2f} m from the chest's place, "
+                         "{:.2f} m from the holster, {})",
+                         to_rifle, to_holster, still ? "still" : "moving");
+            }
+            return;
+        }
+        waited = 0;
+    }
+    const u64 mag_now = *reinterpret_cast<const u64*>(gun + 0x478);
+    bool stale = gun != gun_kept.at || !StillThere(gun_kept) || mag_now != magazine;
+    for (const SlungPart& p : parts) {
+        stale = stale || !StillThere(p.real) || !StillThere(p.copy);
+    }
+    if (stale) {
+        for (const SlungPart& p : parts) {
+            Pieces::Destroy(p.copy);
+        }
+        parts.clear();
+        gun_kept = Keep(gun);
+        magazine = mag_now;
+        const Pieces::Bit& replicates = Pieces::ComponentReplicates();
+        const Pieces::Bit& visible = Pieces::ComponentVisible();
+        if (!replicates.known || !visible.known || g_objs.flat == 0) {
+            failed = true;
+            LOG_INFO(Lib_Move, "Slung gun: not shown (component flags known {} {}, object table {})",
+                     replicates.known, visible.known, g_objs.flat != 0);
+            return;
+        }
+        int skipped = 0;
+        int materials = 0;
         for (s32 i = 0; i < g_objs.count; ++i) {
-            const u64 o = ObjectAt(i);
+            const u64 item = g_objs.flat + static_cast<u64>(i) * 0x18;
+            if (!SlotReadable(item)) {
+                break;
+            }
+            const u64 o = *reinterpret_cast<const u64*>(item);
             if (o < 0x1000000000ULL || !Readable(o, 0x28)) {
                 continue;
             }
-            if (*reinterpret_cast<const u64*>(o + 0x10) == world_cls &&
-                *reinterpret_cast<const u64*>(o + 0x18) == want) {
-                menu = o;
-                is_world = true;
-                break;
+            const u64 outer = *reinterpret_cast<const u64*>(o + 0x20);
+            if (outer != gun && (magazine == 0 || outer != magazine)) {
+                continue;
             }
-        }
-    }
-    {
-        static u64 last_menu = 1, last_wires = 1;
-        static bool last_world = false;
-        if (menu != last_menu || wires != last_wires || is_world != last_world) {
-            last_menu = menu;
-            last_wires = wires;
-            last_world = is_world;
-            LOG_INFO(Lib_Move, "Christmas: menu now: L_MainMenu {:#x} (a world: {}, class {:#x}), "
-                     "cables {:#x}", menu, is_world,
-                     menu >= 0x1000000000ULL && Readable(menu, 0x20)
-                         ? *reinterpret_cast<const u64*>(menu + 0x10) : 0, wires);
-        }
-    }
-    static u32 logged = 0;
-    if ((logged++ % 20) == 0 && logged < 400) {
-        LOG_INFO(Lib_Move, "Christmas: menu check: L_MainMenu {:#x} (a world: {}), cables {:#x}",
-                 menu, is_world, wires);
-    }
-    if (!is_world) {
-        if (world != 0) {
-            LOG_INFO(Lib_Move, "Christmas: left the main menu");
-            g_xmas_left = true;
-        }
-        world = 0;
-        // 19 Dec: after a match the game shows a lobby that is not L_MainMenu. Which maps have
-        // a live World now is written down (on change), so the lobby can be named.
-        static u32 scans = 0;
-        if (world_cls >= 0x1000000000ULL && (scans++ % 10) == 0) {
-            static const char16_t* const maps[] = {
-                u"L_Apartments", u"L_Blacksite", u"L_Bunker", u"L_Cargo", u"L_Compound",
-                u"L_Containment", u"L_Data", u"L_Docks", u"L_Embassy", u"L_FakeNews", u"L_Fob",
-                u"L_Gauntlet", u"L_Hangar", u"L_Hotel", u"L_Lobby", u"L_OilRig", u"L_Prepper",
-                u"L_Social", u"L_Tutorial", u"L_UCT", u"L_Warehouse", u"L_Limbo",
-                u"L_MainMenu", u"L_MainMenuLoader", u"L_Entry", u"L_Frontend", u"L_Startup"};
-            std::string live;
-            for (const char16_t* m : maps) {
-                const u64 o = find(m);
-                if (o >= 0x1000000000ULL && Readable(o, 0x20) &&
-                    *reinterpret_cast<const u64*>(o + 0x10) == world_cls) {
-                    if (!live.empty()) {
-                        live += ", ";
-                    }
-                    for (const char16_t* c = m; *c != 0; ++c) {
-                        live.push_back(static_cast<char>(*c));
-                    }
-                    char at[24];
-                    std::snprintf(at, sizeof(at), " %#llx", static_cast<unsigned long long>(o));
-                    live += at;
-                }
+            const auto drawn = Pieces::DrawnBy(o);
+            if (!drawn || !visible.In(o)) {
+                continue;
             }
-            static std::string last_live = "-";
-            if (live != last_live) {
-                last_live = live;
-                LOG_INFO(Lib_Move, "Worlds now: {}", live.empty() ? "none of the known maps" : live);
+            if (replicates.In(o)) {
+                ++skipped;
+                continue;
             }
+            const Kept copy =
+                Pieces::Make(world, pawn, drawn->skeletal, drawn->mesh, "slung gun piece");
+            if (copy.at == 0) {
+                ++skipped;
+                continue;
+            }
+            materials += std::max(0, Pieces::CopyMaterials(o, copy.at));
+            parts.push_back({Keep(o), copy, true});
         }
-        return;
-    }
-    if (world != 0) {
-        if (world == menu) {
-            TendXmas(world, start);
+        LOG_INFO(Lib_Move,
+                 "Slung gun: gun {:#x} (magazine {:#x}): {} parts copied with {} of their materials, "
+                 "{} left as they are",
+                 gun, magazine, parts.size(), materials, skipped);
+        if (parts.empty()) {
+            failed = true;
+            LOG_INFO(Lib_Move, "Slung gun: nothing to copy: the {} arm stays on the gun",
+                     GunArm().name);
             return;
         }
-        world = 0;
     }
-    if (misses < 3 && !FindObjTable(menu)) {
-        ++misses;
+    const auto frame = BodyInTheWorld();
+    if (!frame) {
         return;
     }
-    // Where to put it from: the menu's camera (CameraActor or CineCameraActor), else the cables.
-    const u64 cam_cls[2]{find(u"CameraActor"), find(u"CineCameraActor")};
-    const u64 smc_cls = find(u"StaticMeshComponent");
-    u64 cam = 0, comp = 0;
-    for (s32 i = 0; i < g_objs.count; ++i) {
-        const u64 o = ObjectAt(i);
-        if (o < 0x1000000000ULL || !Readable(o, 0x20)) {
-            continue;
+    const Core::Vr::Quat back = Core::Vr::Conjugate(frame->level);
+    for (SlungPart& p : parts) {
+        const WorldPlace w = ReadWorld(p.real.at);
+        p.at = Core::Vr::Rotate(back, Core::Vr::FullVr::Minus(w.pos, frame->neck));
+        p.rot = Core::Vr::Normalize(Core::Vr::Multiply(back, w.rot));
+        p.size = w.size;
+        Pieces::Place(p.copy, w.rot, w.pos, w.size);
+        Pieces::Show(p.copy, true);
+        p.was_visible = Pieces::ComponentVisible().In(p.real.at);
+        if (p.was_visible) {
+            reinterpret_cast<Pieces::VisibilityFn>(0x801d2b8d0ULL)(p.real.at, 0, 1);
         }
-        if ((*reinterpret_cast<const u32*>(o + 0x8) & 0x30) != 0) {
-            continue;
-        }
-        const u64 cls = *reinterpret_cast<const u64*>(o + 0x10);
-        if (cls == 0) {
-            continue;
-        }
-        if (cam == 0 && (cls == cam_cls[0] || cls == cam_cls[1]) && Readable(o, 0x160)) {
-            const u64 root = *reinterpret_cast<const u64*>(o + 0x158);
-            if (root >= 0x1000000000ULL && Readable(root, 0x1c0)) {
-                cam = root;
+    }
+    shown = true;
+    g_arm_ready.store(true);
+    static u32 told = 0;
+    if ((told++ % 10) == 0 && g_map.ok && !parts.empty()) {
+        // Where the copy hangs, in the chest's way from the base of the neck (as BodyPlaces gives
+        // the places: the rifle's grip at (11 -35 18) cm).
+        const Core::Vr::FullVr::Body b = Core::Vr::FullVr::BodyPlaces::From(
+            g_map.head, g_map.head_rot,
+            Core::Vr::FullVr::HeadYaw(g_map.head_rot) + g_body_turn.load(), g_gun_right.load());
+        const auto from_neck = [&](u64 component) {
+            const auto t = Readable(component, 0x1b0) ? ToTracker(ReadWorld(component).pos)
+                                                      : std::nullopt;
+            if (!t) {
+                return std::string{"-"};
             }
-        } else if (comp == 0 && cls == smc_cls && wires >= 0x1000000000ULL &&
-                   Readable(o, 0x6a0) && *reinterpret_cast<const u64*>(o + 0x698) == wires) {
-            comp = o;
+            const Core::Vr::Vec3 d = Core::Vr::FullVr::Minus(*t, b.neck);
+            return fmt::format("({:.0f} {:.0f} {:.0f})", Core::Vr::FullVr::Dot(d, b.side) * 100.0f,
+                               d.y * 100.0f, Core::Vr::FullVr::Dot(d, b.forward) * 100.0f);
+        };
+        for (size_t i = 0; i < parts.size() && i < 3; ++i) {
+            const u64 copy_root = StillThere(parts[i].copy)
+                                      ? *reinterpret_cast<const u64*>(parts[i].copy.at + 0x158)
+                                      : 0;
+            LOG_INFO(Lib_Move,
+                     "Slung gun: part {} at {} cm from the neck (side, up, forward), its copy at {}, "
+                     "the copy {}",
+                     i, from_neck(parts[i].real.at), from_neck(copy_root),
+                     Pieces::Hidden().In(parts[i].copy.at) ? "hidden" : "shown");
         }
     }
-    const u64 from = cam != 0 ? cam : comp;
-    u64 found_world = menu;
-    LOG_INFO(Lib_Move, "Christmas: in the main menu {:#x}: camera {:#x}, cable component {:#x}",
-             menu, cam, comp);
-    if (from == 0 && misses < 3) {
-        ++misses;
-        g_objs = {}; // maybe the wrong table: look again next time
+}
+
+// The weapon not in use, shown where it is taken from (BodyPlaces): the pistol in its holster at the
+// gun hand's hip while the rifle is in use, the rifle slung on the chest while the pistol is. The
+// game shows no such weapon on the body, so copies of its drawn parts (its model, mods and
+// magazine; never one whose component replicates, nor one hidden in game) are made as for the
+// slung gun, kept in their places
+// on the gun's model, and the model is put every frame so that its own grip (PrimaryGripComponent)
+// is at the place and its barrel (grip to MuzzleSocket) and top lie as BodyPlaces::Slung says, in the
+// chest's frame (not the head's pitch). Hidden while that weapon is the one in use.
+struct OtherPart {
+    Kept real{};
+    Kept copy{};
+    Core::Vr::Vec3 at{}; // from the model, in its turn (game units)
+    Core::Vr::Quat rot{0.0f, 0.0f, 0.0f, 1.0f};
+    Core::Vr::Vec3 size{1.0f, 1.0f, 1.0f};
+};
+static void OtherWeaponOnBody(u64 world, u64 pawn) {
+    using SocketFn = void(PS4_SYSV_ABI*)(float*, u64, u64, u32);
+    static u64 done_world = 0;
+    static u32 done_gen = 0;
+    static Kept gun_kept{};
+    static u64 magazine = 0;
+    static std::vector<OtherPart> parts;
+    static bool shown = false;
+    static bool pistol = false;
+    static Core::Vr::Vec3 grip_at{}, barrel{};
+    static u64 failed_for = 0;
+    if (world != done_world || done_gen != g_world_gen) {
+        done_world = world;
+        done_gen = g_world_gen;
+        parts.clear();
+        gun_kept = {};
+        shown = false;
+        failed_for = 0;
+    }
+    const auto show = [&](bool on) {
+        for (const OtherPart& p : parts) {
+            Pieces::Show(p.copy, on);
+        }
+        if (on != shown) {
+            shown = on;
+            LOG_INFO(Lib_Move, "Weapon on the body: the {} {}", pistol ? "pistol" : "rifle",
+                     on ? "is shown where it is taken from" : "is hidden (in use, or out of a match)");
+        }
+    };
+    Core::Vr::FullVr::Game game;
+    {
+        std::lock_guard lock{g_mode_game_mutex};
+        game = g_mode_game;
+    }
+    u64 gun = 0;
+    if (pawn >= 0x1000000000ULL && Readable(pawn, 0x1940)) {
+        const u64 list = *reinterpret_cast<const u64*>(pawn + 0x1928);
+        const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1930);
+        const s32 index = *reinterpret_cast<const s32*>(pawn + 0x1938);
+        if (list >= 0x1000000000ULL && index >= 0 && index < count && count == 2 &&
+            Readable(list, 16)) {
+            gun = reinterpret_cast<const u64*>(list)[1 - index];
+        }
+    }
+    const bool gun_ok = gun >= 0x1000000000ULL && Readable(gun, 0x900) &&
+                        InTitleData(*reinterpret_cast<const u64*>(gun));
+    if (shown && (!gun_ok || gun != gun_kept.at || !game.in_match)) {
+        show(false);
+    }
+    if (!gun_ok || !game.in_match || !g_map.ok || failed_for == gun) {
         return;
     }
-    world = found_world;
-    // The menu camera stands at the world's middle, unturned (seen 18 Dec); without it the
-    // corner is placed from there.
-    start = from != 0 ? ReadWorld(from) : WorldPlace{{0.0f, 0.0f, 0.0f, 1.0f}, {}, {1.0f, 1.0f, 1.0f}};
-    LOG_INFO(Lib_Move, "Christmas: placed from {} turn {:.2f} {:.2f} {:.2f} {:.2f}", from != 0 ? "the camera" : "the middle", start.rot.x, start.rot.y, start.rot.z, start.rot.w);
-    TendXmas(world, start);
+    const u64 mesh = *reinterpret_cast<const u64*>(gun + 0x3c8);
+    if (mesh < 0x1000000000ULL || !Readable(mesh, 0x6a0)) {
+        return;
+    }
+    const u64 mag_now = *reinterpret_cast<const u64*>(gun + 0x478);
+    bool stale = gun != gun_kept.at || !StillThere(gun_kept) || mag_now != magazine;
+    for (const OtherPart& p : parts) {
+        stale = stale || !StillThere(p.real) || !StillThere(p.copy);
+    }
+    if (stale) {
+        for (const OtherPart& p : parts) {
+            Pieces::Destroy(p.copy);
+        }
+        parts.clear();
+        shown = false;
+        gun_kept = Keep(gun);
+        magazine = mag_now;
+        pistol = *reinterpret_cast<const u8*>(gun + 0x7a5) != 0; // bIsPistol
+        const Pieces::Bit& replicates = Pieces::ComponentReplicates();
+        static const Pieces::Bit hidden = Pieces::FindBit(u"SceneComponent", u"bHiddenInGame");
+        // The model's own grip and barrel, in its axes.
+        const WorldPlace m = ReadWorld(mesh);
+        const Core::Vr::Quat back = Core::Vr::Conjugate(m.rot);
+        const auto local = [&](const Core::Vr::Vec3& w) {
+            return Core::Vr::Rotate(back, Core::Vr::FullVr::Minus(w, m.pos));
+        };
+        const u64 grip = *reinterpret_cast<const u64*>(gun + 0x3e8);
+        const u64 fn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(mesh) + 0x3f8);
+        alignas(16) float s[12]{};
+        if (InTitleCode(fn)) {
+            reinterpret_cast<SocketFn>(fn)(s, mesh, *reinterpret_cast<const u64*>(gun + 0x490), 0);
+        }
+        bool ok = replicates.known && hidden.known && g_objs.flat != 0 && grip >= 0x1000000000ULL &&
+                  Readable(grip, 0x1b0) && InTitleCode(fn);
+        if (ok) {
+            grip_at = local(ReadWorld(grip).pos);
+            barrel = Core::Vr::FullVr::Minus(local({s[4], s[5], s[6]}), grip_at);
+            ok = Core::Vr::FullVr::Dot(barrel, barrel) > 4.0f;
+        }
+        int skipped = 0, materials = 0;
+        for (s32 i = 0; ok && i < g_objs.count; ++i) {
+            const u64 item = g_objs.flat + static_cast<u64>(i) * 0x18;
+            if (!SlotReadable(item)) {
+                break;
+            }
+            const u64 o = *reinterpret_cast<const u64*>(item);
+            if (o < 0x1000000000ULL || !Readable(o, 0x28)) {
+                continue;
+            }
+            const u64 outer = *reinterpret_cast<const u64*>(o + 0x20);
+            if (outer != gun && (magazine == 0 || outer != magazine)) {
+                continue;
+            }
+            const auto drawn = Pieces::DrawnBy(o);
+            if (!drawn || hidden.In(o)) {
+                continue;
+            }
+            if (replicates.In(o)) {
+                ++skipped;
+                continue;
+            }
+            const Kept copy = Pieces::Make(world, pawn, drawn->skeletal, drawn->mesh,
+                                           "weapon-on-the-body piece");
+            if (copy.at == 0) {
+                ++skipped;
+                continue;
+            }
+            materials += std::max(0, Pieces::CopyMaterials(o, copy.at));
+            const WorldPlace w = ReadWorld(o);
+            parts.push_back({Keep(o), copy, local(w.pos),
+                             Core::Vr::Normalize(Core::Vr::Multiply(back, w.rot)), w.size});
+        }
+        LOG_INFO(Lib_Move,
+                 "Weapon on the body: the {} {:#x} (magazine {:#x}): {} parts copied with {} of their "
+                 "materials, {} left out; its grip ({:.1f} {:.1f} {:.1f}) and barrel ({:.1f} {:.1f} "
+                 "{:.1f}) on its model; the game's own is {} and its model {}",
+                 pistol ? "pistol" : "rifle", gun, magazine, parts.size(), materials, skipped,
+                 grip_at.x, grip_at.y, grip_at.z, barrel.x, barrel.y, barrel.z,
+                 Pieces::Hidden().In(gun) ? "hidden" : "not hidden",
+                 Pieces::ComponentVisible().In(mesh) ? "visible" : "invisible");
+        if (!ok || parts.empty()) {
+            failed_for = gun;
+            LOG_INFO(Lib_Move, "Weapon on the body: not shown (flags known {} {}, object table {}, "
+                               "grip and barrel known {})",
+                     replicates.known, hidden.known, g_objs.flat != 0, ok);
+            return;
+        }
+    }
+    // Where it hangs, as the gun hand would hold it there (the chest's frame, BodyPlaces::Slung).
+    using Places = Core::Vr::FullVr::BodyPlaces;
+    const Core::Vr::FullVr::Body b =
+        Places::From(g_map.head, g_map.head_rot,
+                     Core::Vr::FullVr::HeadYaw(g_map.head_rot) + g_body_turn.load(), g_gun_right.load());
+    const Core::Vr::Pose hang =
+        Places::Slung(pistol ? Places::Weapon::Pistol : Places::Weapon::Rifle, b);
+    const auto at = ToWorld(hang.position);
+    const auto ahead = ToWorld(Core::Vr::FullVr::Plus(
+        hang.position, Core::Vr::Rotate(hang.orientation, {0.0f, 0.0f, -0.1f})));
+    const auto above = ToWorld(Core::Vr::FullVr::Plus(
+        hang.position, Core::Vr::Rotate(hang.orientation, {0.0f, 0.1f, 0.0f})));
+    if (!at || !ahead || !above) {
+        return;
+    }
+    const Core::Vr::Quat turn = Core::Vr::FullVr::AlignTurn(
+        barrel, {0.0f, 0.0f, 1.0f}, Core::Vr::FullVr::Minus(*ahead, *at),
+        Core::Vr::FullVr::Minus(*above, *at));
+    const Core::Vr::Vec3 model = Core::Vr::FullVr::Minus(*at, Core::Vr::Rotate(turn, grip_at));
+    for (const OtherPart& p : parts) {
+        Pieces::Place(p.copy, Core::Vr::Normalize(Core::Vr::Multiply(turn, p.rot)),
+                      Core::Vr::FullVr::Plus(model, Core::Vr::Rotate(turn, p.at)), p.size);
+    }
+    if (!shown) {
+        show(true);
+    }
+    static u32 tick = 0;
+    const auto model_part = std::find_if(parts.begin(), parts.end(),
+                                         [&](const OtherPart& p) { return p.real.at == mesh; });
+    if ((tick++ % 600) == 300 && model_part != parts.end() && StillThere(model_part->copy)) {
+        // Where the copy of the model is, read back, against the place (cm from the base of the
+        // neck: to the gun hand's side, up, forward).
+        const u64 root = *reinterpret_cast<const u64*>(model_part->copy.at + 0x158);
+        const auto seen = Readable(root, 0x1b0) ? ToTracker(ReadWorld(root).pos) : std::nullopt;
+        const auto grip_seen = seen ? ToTracker(Core::Vr::FullVr::Plus(
+                                          ReadWorld(root).pos,
+                                          Core::Vr::Rotate(ReadWorld(root).rot, grip_at)))
+                                    : std::nullopt;
+        if (grip_seen) {
+            const Core::Vr::Vec3 d = Core::Vr::FullVr::Minus(*grip_seen, b.neck);
+            const Core::Vr::Vec3 want = Core::Vr::FullVr::Minus(hang.position, b.neck);
+            LOG_INFO(Lib_Move,
+                     "Weapon on the body: the {}'s grip at ({:.0f} {:.0f} {:.0f}) cm from the neck, "
+                     "its place ({:.0f} {:.0f} {:.0f})",
+                     pistol ? "pistol" : "rifle", Core::Vr::FullVr::Dot(d, b.side) * 100.0f,
+                     d.y * 100.0f, Core::Vr::FullVr::Dot(d, b.forward) * 100.0f,
+                     Core::Vr::FullVr::Dot(want, b.side) * 100.0f, want.y * 100.0f,
+                     Core::Vr::FullVr::Dot(want, b.forward) * 100.0f);
+        }
+    }
 }
+
+// The equipment in each slot, shown at its place high on the chest (BodyPlaces::Slots, from the
+// head and the chest's heading as the input thread set them) while the slot still has uses left
+// and the item is not in a hand: the item's own model, read from the game's files (the grenade or
+// device class in the slot, pawn +0x1940; its uses from GetEquipmentCount, 0x381d210), shrunk to
+// fit the place; a white block where the model is not known.
+struct EquipmentModel {
+    const char16_t* item;
+    const char16_t* mesh;
+    float radius;
+};
+static constexpr EquipmentModel EquipmentModels[]{
+    {u"BP_AmmoBag_C", u"/Game/Main/Art/Environment/Props/Global/AmmoBag/Meshes/Ammobag_AmmoBag_02.Ammobag_AmmoBag_02", 15.0f},
+    {u"BP_C4SatchelCharge_C", u"/Game/Main/Art/Equipment/C4Satchel_01_01/Meshes/SM_C4Satchel_01_01.SM_C4Satchel_01_01", 19.1f},
+    {u"BP_C4SatchelCharge_Blue_C", u"/Game/Main/Art/Equipment/C4Satchel_01_01/Meshes/SM_C4Satchel_01_01_Blue.SM_C4Satchel_01_01_Blue", 19.1f},
+    {u"BP_DoorBlocker_C", u"/Game/Main/Art/Equipment/Piranha_01_01/Meshes/SM_Piranha_01_01.SM_Piranha_01_01", 59.5f},
+    {u"BP_DoorBlocker_Blue_C", u"/Game/Main/Art/Equipment/Piranha_01_01/Meshes/SM_Piranha_01_02.SM_Piranha_01_02", 59.5f},
+    {u"BP_Grenade_Flashbang_C", u"/Game/Main/Art/Equipment/GrenadeCanister_01_01/Meshes/SM_GrenadeCanister_01_01.SM_GrenadeCanister_01_01", 8.7f},
+    {u"BP_Grenade_Frag_C", u"/Game/Main/Art/Equipment/GrenadeFrag_01_01/Meshes/SM_GrenadeFrag_01_01.SM_GrenadeFrag_01_01", 6.0f},
+    {u"BP_Grenade_Impact_C", u"/Game/Main/Art/Equipment/GrenadeFrag_01_01/Meshes/SM_GrenadeFrag_01_01.SM_GrenadeFrag_01_01", 6.0f},
+    {u"BP_Grenade_InstaSmoke_C", u"/Game/Main/Art/Equipment/GrenadeQuickSmoke_01_01/Meshes/SM_GrenadeQuickSmoke_01_01.SM_GrenadeQuickSmoke_01_01", 7.9f},
+    {u"BP_Grenade_InstaSmoke_Blue_C", u"/Game/Main/Art/Equipment/GrenadeQuickSmoke_01_01/Meshes/SM_GrenadeQuickSmoke_01_03.SM_GrenadeQuickSmoke_01_03", 7.9f},
+    {u"BP_Grenade_InstaSmoke_Red_C", u"/Game/Main/Art/Equipment/GrenadeQuickSmoke_01_01/Meshes/SM_GrenadeQuickSmoke_01_01.SM_GrenadeQuickSmoke_01_01", 7.9f},
+    {u"BP_Grenade_InstaSmoke_Yellow_C", u"/Game/Main/Art/Equipment/GrenadeQuickSmoke_01_01/Meshes/SM_GrenadeQuickSmoke_01_04.SM_GrenadeQuickSmoke_01_04", 7.9f},
+    {u"BP_Grenade_NerveGas_C", u"/Game/Main/Art/Equipment/GrenadeQuickSmoke_01_01/Meshes/SM_GrenadeQuickSmoke_01_01.SM_GrenadeQuickSmoke_01_01", 7.9f},
+    {u"BP_Grenade_Smoke_C", u"/Game/Main/Art/Equipment/GrenadeCanister_01_01/Meshes/SM_GrenadeCanister_01_01.SM_GrenadeCanister_01_01", 8.7f},
+    {u"BP_Grenade_Smoke_Blue_C", u"/Game/Main/Art/Equipment/GrenadeCanister_01_01/Meshes/SM_GrenadeCanister_01_01_Blue.SM_GrenadeCanister_01_01_Blue", 8.7f},
+    {u"BP_Grenade_Smoke_Green_C", u"/Game/Main/Art/Equipment/GrenadeCanister_01_01/Meshes/SM_GrenadeCanister_01_01_Green.SM_GrenadeCanister_01_01_Green", 8.7f},
+    {u"BP_Grenade_Smoke_Orange_C", u"/Game/Main/Art/Equipment/GrenadeCanister_01_01/Meshes/SM_GrenadeCanister_01_01_Orange.SM_GrenadeCanister_01_01_Orange", 8.7f},
+    {u"BP_Grenade_Smoke_Pink_C", u"/Game/Main/Art/Equipment/GrenadeCanister_01_01/Meshes/SM_GrenadeCanister_01_01.SM_GrenadeCanister_01_01", 8.7f},
+    {u"BP_Grenade_Smoke_Purple_C", u"/Game/Main/Art/Equipment/GrenadeCanister_01_01/Meshes/SM_GrenadeCanister_01_01.SM_GrenadeCanister_01_01", 8.7f},
+    {u"BP_Grenade_Smoke_Red_C", u"/Game/Main/Art/Equipment/GrenadeCanister_01_01/Meshes/SM_GrenadeCanister_01_01_Red.SM_GrenadeCanister_01_01_Red", 8.7f},
+    {u"BP_Grenade_Sticky_C", u"/Game/Main/Art/Equipment/StickyGrenade_01/Meshes/StickyGrenade_01.StickyGrenade_01", 4.4f},
+    {u"BP_MineConcussion_C", u"/Game/Main/Art/Equipment/GrenadeConcussionMine_01_01/Meshes/SM_GrenadeConcussionMineDeployIdle_01_01.SM_GrenadeConcussionMineDeployIdle_01_01", 9.8f},
+    {u"BP_MineNerveGas_C", u"/Game/Main/Art/Equipment/NerveGasTrap_01/Meshes/SM_NerveGasTrap_01.SM_NerveGasTrap_01", 14.1f},
+    {u"BP_MineProximity_C", u"/Game/Main/Art/Equipment/MineTripExplosion_01_01/Meshes/SM_MineTripExplosion_01_01.SM_MineTripExplosion_01_01", 8.0f},
+    {u"BP_MotionSensor_C", u"/Game/Main/Art/Equipment/MotionSensor_01/Meshes/MotionSensor_01.MotionSensor_01", 14.3f},
+    {u"BP_MotionSensor_Blue_C", u"/Game/Main/Art/Equipment/MotionSensor_01/Meshes/MotionSensor_02.MotionSensor_02", 14.3f},
+    {u"BP_Noisemaker_C", u"/Game/Main/Art/Equipment/Noisemaker_01/Meshes/Noisemaker_01.Noisemaker_01", 7.7f},
+    {u"BP_SignalBooster_C", u"/Game/Main/Art/Equipment/SignalBooster_01_01/Meshes/SM_SignalBooster_01_01.SM_SignalBooster_01_01", 16.1f},
+    {u"BP_SignalJammer_C", u"/Game/Main/Art/Equipment/Jammer_01_01/Meshes/SM_Jammer_01_01.SM_Jammer_01_01", 21.6f},
+};
+// Models are shrunk to fit a ball of this radius, cm.
+static constexpr float EquipmentFit = 6.5f;
+
+// A bone of the body's mesh in the world (its place and turn), if it can be read.
+static std::optional<WorldPlace> BoneInTheWorld(u64 body, const char16_t* bone) {
+    using SocketFn = void(PS4_SYSV_ABI*)(float*, u64, u64, u32);
+    if (body < 0x1000000000ULL || !Readable(body, 8)) {
+        return std::nullopt;
+    }
+    const u64 vt = *reinterpret_cast<const u64*>(body);
+    const u64 fn = Readable(vt + 0x3f8, 8) ? *reinterpret_cast<const u64*>(vt + 0x3f8) : 0;
+    if (!InTitleCode(fn)) {
+        return std::nullopt;
+    }
+    alignas(16) float xf[12]{0.0f, 0.0f, 0.0f, 1.0f};
+    reinterpret_cast<SocketFn>(fn)(xf, body, Pieces::Name(bone), 0);
+    const Core::Vr::Quat rot = Core::Vr::Normalize({xf[0], xf[1], xf[2], xf[3]});
+    if (!std::isfinite(xf[4]) || !std::isfinite(rot.w)) {
+        return std::nullopt;
+    }
+    return WorldPlace{rot, {xf[4], xf[5], xf[6]}, {1.0f, 1.0f, 1.0f}};
+}
+// The bone of the free hand or the gun hand (the weapon bones l_ and r_weapon_ue stay where the
+// game's animations put them, not with the hand the arm hook moves: bench 22 Dec, l_weapon_ue by the
+// head with the hand 30 cm ahead).
+static const char16_t* HandBone(bool gun_hand) {
+    return GunHandRight() == gun_hand ? u"r_hand_ue" : u"l_hand_ue";
+}
+
+// How a small prop is held: turned (pitch, yaw, roll, degrees) and moved (cm) in the left hand's
+// bone l_hand_ue (+Z from the wrist to the fingers, -X out of the palm, -Y to the thumb), at a size; the middle of
+// its mesh's bounds (cm, its own axes) goes there. In the right hand's r_hand_ue, that bone's mirror
+// image with its own X turned round, the turns about Y and Z and the shift along X change sign
+// (bench 22 Dec, looking straight at the right palm: the phone's keys face out of it so).
+struct PalmHold {
+    float pitch, yaw, roll;
+    Core::Vr::Vec3 shift;
+    float scale;
+    Core::Vr::Vec3 middle;
+};
+static std::optional<WorldPlace> InThePalm(u64 body, bool gun_hand, const PalmHold& hold) {
+    const auto bone = BoneInTheWorld(body, HandBone(gun_hand));
+    if (!bone) {
+        return std::nullopt;
+    }
+    const bool right = GunHandRight() == gun_hand;
+    const Core::Vr::Quat turn = Core::Vr::Normalize(Core::Vr::Multiply(
+        bone->rot, right ? FromRotator(-hold.pitch, -hold.yaw, hold.roll)
+                         : FromRotator(hold.pitch, hold.yaw, hold.roll)));
+    const Core::Vr::Vec3 shift{right ? -hold.shift.x : hold.shift.x, hold.shift.y, hold.shift.z};
+    const Core::Vr::Vec3 at = Core::Vr::FullVr::Plus(bone->pos, Core::Vr::Rotate(bone->rot, shift));
+    return WorldPlace{turn,
+                      Core::Vr::FullVr::Minus(
+                          at, Core::Vr::Rotate(turn, Core::Vr::FullVr::Times(hold.middle,
+                                                                             hold.scale))),
+                      {hold.scale, hold.scale, hold.scale}};
+}
+// The same on the body: turned from `level` (the chest's heading in the game), moved in its axes
+// (forward, to the right, up; cm) from `spot` (tracker space).
+static std::optional<WorldPlace> Upright(const Core::Vr::Quat& level, const Core::Vr::Vec3& spot,
+                                         const PalmHold& hold) {
+    const auto place = ToWorld(spot);
+    if (!place) {
+        return std::nullopt;
+    }
+    const Core::Vr::Quat turn = Core::Vr::Normalize(
+        Core::Vr::Multiply(level, FromRotator(hold.pitch, hold.yaw, hold.roll)));
+    const Core::Vr::Vec3 at = Core::Vr::FullVr::Plus(*place, Core::Vr::Rotate(level, hold.shift));
+    return WorldPlace{turn,
+                      Core::Vr::FullVr::Minus(
+                          at, Core::Vr::Rotate(turn, Core::Vr::FullVr::Times(hold.middle,
+                                                                             hold.scale))),
+                      {hold.scale, hold.scale, hold.scale}};
+}
+
+// The detonator: the game has none, a mobile phone of its props stands for it (CellPhone_01, an
+// open flip phone 19.6 cm long, its bounds' middle at (0 -0.3 9.7) cm), shown 14 cm long.
+static constexpr const char16_t* DetonatorMesh =
+    u"/Game/Main/Art/Environment/Props/Global/CellPhone_01/Meshes/CellPhone_01.CellPhone_01";
+static constexpr Core::Vr::Vec3 PhoneMiddle{-0.01f, -0.32f, 9.71f};
+// In the hand its keys and screen face out of the palm, the keys at the wrist's end and the
+// screen toward the fingers, on which it leans. (As the model comes, its face is toward the thumb:
+// a quarter turn about its length puts it out of the palm. Live, 22 Dec: "its screen and keys
+// face down"; seen on the bench from straight in front of the palm.)
+static constexpr PalmHold DetonatorInHand{22.0f, 90.0f, 0.0f, {-4.5f, 0.5f, 6.5f}, 0.72f,
+                                          PhoneMiddle};
+static constexpr PalmHold DetonatorOnChest{0.0f, 90.0f, 0.0f, {3.0f, 0.0f, 0.0f}, 0.72f,
+                                           PhoneMiddle};
+// (A white block where the phone did not load: the engine's 1 m cube, centred.)
+static constexpr PalmHold DetonatorBlock{0.0f, 0.0f, 0.0f, {3.0f, 0.0f, 0.0f}, 0.04f, {}};
+
+struct SlotPiece {
+    u64 item_class{};
+    Kept piece{};
+    float scale{1.0f};
+    bool fixed{};
+    bool shown{};
+    bool failed{};
+    s64 let_go_at{-100000};
+    // The block that stands for the detonator while this slot's C4 waits.
+    Kept detonator{};
+    bool detonator_shown{};
+    bool detonator_failed{};
+    bool detonator_model{};
+};
+static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
+    static u64 done_world = 0;
+    static u32 done_gen = 0;
+    static std::array<SlotPiece, 2> slots{};
+    if (world != done_world || done_gen != g_world_gen) {
+        done_world = world;
+        done_gen = g_world_gen;
+        slots = {}; // the old world's pieces went with it
+        LOG_INFO(Lib_Move, "VR mode: the map is {}", GunSounds::ObjectName(world));
+    }
+    if (pawn < 0x1000000000ULL || !Readable(pawn, 0x1ea0) || body < 0x1000000000ULL ||
+        !g_map.ok) {
+        return;
+    }
+    Core::Vr::FullVr::Game game;
+    {
+        std::lock_guard lock{g_mode_game_mutex};
+        game = g_mode_game;
+    }
+    const u64 items = *reinterpret_cast<const u64*>(pawn + 0x1940);
+    const s32 count = *reinterpret_cast<const s32*>(pawn + 0x1948);
+    const s32 in_use = *reinterpret_cast<const s32*>(pawn + 0x19a0); // EquippedItemIndex
+    // Where the places are now, and the chest's heading in the game.
+    using Places = Core::Vr::FullVr::BodyPlaces;
+    const Core::Vr::FullVr::Body place_body =
+        Places::From(g_map.head, g_map.head_rot,
+                     Core::Vr::FullVr::HeadYaw(g_map.head_rot) + g_body_turn.load(),
+                     g_gun_right.load());
+    const auto w0 = ToWorld(g_map.head);
+    const auto w1 = ToWorld(Core::Vr::FullVr::Plus(g_map.head, place_body.forward));
+    if (!w0 || !w1) {
+        return;
+    }
+    const float yaw = std::atan2(w1->y - w0->y, w1->x - w0->x);
+    const Core::Vr::Quat level{0.0f, 0.0f, std::sin(yaw * 0.5f), std::cos(yaw * 0.5f)};
+    static u32 logged = 0;
+    const bool log_now = (logged++ % 600) == 0;
+    for (s32 slot = 0; slot < 2; ++slot) {
+        SlotPiece& s = slots[slot];
+        const u64 item = items >= 0x1000000000ULL && slot < count && Readable(items, 0x10)
+                             ? reinterpret_cast<const u64*>(items)[slot]
+                             : 0;
+        const u64 item_class = item >= 0x1000000000ULL && Readable(item, 0x18)
+                                   ? *reinterpret_cast<const u64*>(item + 0x10)
+                                   : 0;
+        if (item_class != s.item_class) {
+            if (s.item_class != 0) {
+                LOG_INFO(Lib_Move, "Equipment on the body: slot {} {}", slot,
+                         item_class == 0 ? "is empty now: its piece is gone" : "holds something else");
+            }
+            Pieces::Destroy(s.piece);
+            Pieces::Destroy(s.detonator);
+            s = SlotPiece{.item_class = item_class};
+        }
+        {
+            // The detonator: at the slot's place while its C4 waits, in the hand that took it.
+            const bool waits = game.in_match && game.detonator_slot == slot;
+            if (waits && s.detonator.at == 0 && !s.detonator_failed) {
+                // (The game has no detonator model: a mobile phone of its props stands for it.)
+                const u64 phone = reinterpret_cast<Pieces::LoadFn>(0x8007ef0a0ULL)(
+                    0, 0, DetonatorMesh, nullptr, 0, 0, true);
+                s.detonator_model = phone >= 0x1000000000ULL;
+                s.detonator = Pieces::Make(world, pawn, false, phone, "detonator");
+                s.detonator_failed = s.detonator.at == 0;
+                LOG_INFO(Lib_Move, "Equipment on the body: slot {}'s C4 waits: its detonator {}",
+                         slot,
+                         s.detonator_failed  ? "could not be shown"
+                         : s.detonator_model ? "(a phone) is shown at the place"
+                                             : "(a white block: the phone did not load) is shown");
+            }
+            if (waits && s.detonator.at != 0) {
+                // In a hand it lies in the palm and turns with the hand; else it stands against
+                // the chest at the slot's place, its keypad outward.
+                const bool in_hand = g_detonator_slot.load() == slot;
+                const PalmHold hold =
+                    s.detonator_model ? (in_hand ? DetonatorInHand : DetonatorOnChest)
+                                      : DetonatorBlock;
+                std::optional<WorldPlace> w;
+                Core::Vr::Vec3 spot = place_body.At(Places::Slots[slot]);
+                if (in_hand) {
+                    w = InThePalm(body, g_detonator_gun_hand.load(), hold);
+                    auto& runtime = Core::Vr::Runtime::Instance();
+                    if (const auto gun_hand = runtime.GetFreeGunHand();
+                        g_detonator_gun_hand.load() && gun_hand.tracked) {
+                        spot = gun_hand.pose.position;
+                    } else if (const auto hand = runtime.GetOffHand();
+                               !g_detonator_gun_hand.load() && hand.tracked) {
+                        spot = hand.pose.position;
+                    }
+                }
+                if (!w) {
+                    w = Upright(level, spot, hold);
+                }
+                if (w) {
+                    Pieces::Place(s.detonator, w->rot, w->pos, w->size);
+                }
+                static bool told_hand = false;
+                if (in_hand != told_hand && w) {
+                    told_hand = in_hand;
+                    LOG_INFO(Lib_Move, "Equipment on the body: the detonator is {} ({:.0f} {:.0f} "
+                                       "{:.0f} in the game)",
+                             in_hand ? fmt::format("in the {} hand", g_detonator_gun_hand.load()
+                                                                         ? "gun"
+                                                                         : "free")
+                                     : std::string{"on the chest"},
+                             w->pos.x, w->pos.y, w->pos.z);
+                }
+            }
+            if (s.detonator.at != 0 && waits != s.detonator_shown) {
+                Pieces::Show(s.detonator, waits);
+                s.detonator_shown = waits;
+            }
+        }
+        if (item_class == 0) {
+            continue;
+        }
+        const s32 uses = reinterpret_cast<Pieces::CountFn>(0x80381d210ULL)(pawn, slot);
+        // Let go, the item is still on its way out of the hand for a moment (the game throws it
+        // about half a second later, and only then counts it used).
+        const bool held = g_equipment_slot.load() == slot;
+        if (held) {
+            s.let_go_at = RackNowMs();
+        }
+        const bool in_hand = held || RackNowMs() - s.let_go_at < 1000 ||
+                             (game.previewing && in_use == slot) || game.detonator_slot == slot;
+        const bool want = game.in_match && uses > 0 && !(slot == 0 && game.underbarrel) && !in_hand;
+        if (want && s.piece.at == 0 && !s.failed) {
+            const u64 name = Pieces::ClassName(item);
+            const EquipmentModel* model = nullptr;
+            for (const EquipmentModel& m : EquipmentModels) {
+                if (Pieces::Name(m.item) == name) {
+                    model = &m;
+                }
+            }
+            u64 mesh = 0;
+            if (model != nullptr) {
+                mesh = reinterpret_cast<Pieces::LoadFn>(0x8007ef0a0ULL)(0, 0, model->mesh, nullptr,
+                                                                        0, 0, true);
+            }
+            s.scale = model != nullptr ? std::min(1.0f, EquipmentFit / model->radius) : 0.06f;
+            s.piece = Pieces::Make(world, pawn, false, mesh, "equipment piece");
+            s.failed = s.piece.at == 0;
+            LOG_INFO(Lib_Move,
+                     "Equipment on the body: slot {} holds {:#x} (class name {:#x}), {} uses: {}",
+                     slot, item, name, uses,
+                     s.failed                    ? "no piece made"
+                     : mesh >= 0x1000000000ULL   ? "its model, shown at its place"
+                     : model != nullptr          ? "its model did not load: a white block"
+                                                 : "no model known: a white block");
+        }
+        if (s.piece.at == 0) {
+            continue;
+        }
+        // (3 cm out from the place's middle: the game's chest is about 10 cm in front of its
+        // spine there, bench 21 Dec.)
+        const Core::Vr::Vec3 local{Places::Slots[slot].x, Places::Slots[slot].y,
+                                   Places::Slots[slot].z + 0.03f};
+        const auto at = ToWorld(place_body.At(local));
+        if (!at) {
+            continue;
+        }
+        Pieces::Place(s.piece, level, *at, {s.scale, s.scale, s.scale});
+        if (!s.fixed) {
+            Pieces::Fix(s.piece, body);
+            Pieces::Place(s.piece, level, *at, {s.scale, s.scale, s.scale});
+            s.fixed = true;
+        }
+        if (want != s.shown) {
+            Pieces::Show(s.piece, want);
+            s.shown = want;
+            LOG_INFO(Lib_Move, "Equipment on the body: slot {} {} ({} uses{})", slot,
+                     want ? "shown" : "hidden", uses, in_hand ? ", in a hand" : "");
+        }
+        if (log_now && want) {
+            LOG_INFO(Lib_Move, "Equipment on the body: slot {} at ({:.0f} {:.0f} {:.0f}) in the game",
+                     slot, at->x, at->y, at->z);
+        }
+    }
+    if (log_now) {
+        // Where the game's own chest is against the places (measured on the body's bones, in the
+        // chest's way: to the gun hand's side, up, forward, cm from the base of the neck we take).
+        using SocketFn = void(PS4_SYSV_ABI*)(float*, u64, u64, u32);
+        static const u64 bones[3]{Pieces::Name(u"c_neck_a_ue"), Pieces::Name(u"c_chest_ue"),
+                                  Pieces::Name(u"c_torso_c_ue")};
+        const u64 fn = Readable(body, 8) ? *reinterpret_cast<const u64*>(
+                                               *reinterpret_cast<const u64*>(body) + 0x3f8)
+                                         : 0;
+        std::string at;
+        for (const u64 bone : bones) {
+            alignas(16) float xf[12]{};
+            if (InTitleCode(fn)) {
+                reinterpret_cast<SocketFn>(fn)(xf, body, bone, 0);
+            }
+            if (const auto t = ToTracker({xf[4], xf[5], xf[6]})) {
+                const Core::Vr::Vec3 d = Core::Vr::FullVr::Minus(*t, place_body.neck);
+                at += fmt::format(" ({:.0f} {:.0f} {:.0f})",
+                                  Core::Vr::FullVr::Dot(d, place_body.side) * 100.0f, d.y * 100.0f,
+                                  Core::Vr::FullVr::Dot(d, place_body.forward) * 100.0f);
+            }
+        }
+        LOG_INFO(Lib_Move, "Equipment on the body: the game's neck, chest, upper belly at{}; the "
+                           "places at (+-17 -8 16), the models 3 cm further out",
+                 at);
+    }
+}
+
+// ---- The game's own sounds for what the hands do to the gun (21 Dec, G: "use the original
+// sounds, they are in the game") ----
+// The game posts them from the gun's reload animations (its RightHandWeaponAnimData and
+// LeftHandWeaponAnimData: ReloadAnim, ReloadFromEmptyAnim, a shotgun's ReloadLoopAnim and
+// ReloadOutroAnim). Each holds the Wwise plugin's AnimNotify_AkEvent notifies, one per action
+// (Event, the AkAudioEvent; Attach Name, root_ue). One is played the game's way: its own Notify
+// (UAnimNotify::Notify, vt+0x240 = 0x1b5e1c0), which runs the blueprint's Received_Notify:
+// GetAkComponent on the gun's mesh, then PostAkEvent. None of these is replicated (the 1.83
+// reflection records give PostAkEvent, GetAkComponent and Received_Notify no net flags): only this
+// player hears it, as with the game's own reload.
+namespace GunSounds {
+
+using Core::Vr::GunSound;
+
+static std::atomic<u32> g_wanted{0};
+static std::atomic<s64> g_wanted_ms{0};
+static constexpr u64 NotifyFn = 0x801b5e1c0ULL;
+
+// A name's text (FName: index, number) from the game's name table (GNames, the pointer at
+// 0x5698040: chunks of 0x4000 entries; an entry's +0 has bit 0 set for wide text, its text at
+// +0x10; read as FName::ToString 0x5d92c0 does).
+static std::string NameText(u64 name) {
+    const s32 index = static_cast<s32>(name & 0xffffffffULL);
+    const u32 number = static_cast<u32>(name >> 32);
+    if (index < 0 || index >= 0x200000 || !Readable(0x805698040ULL, 8)) {
+        return {};
+    }
+    const u64 table = *reinterpret_cast<const u64*>(0x805698040ULL);
+    const u64 chunk_at = table + static_cast<u64>(index >> 14) * 8;
+    if (table < 0x10000 || !Readable(chunk_at, 8)) {
+        return {};
+    }
+    const u64 chunk = *reinterpret_cast<const u64*>(chunk_at);
+    const u64 entry_at = chunk + static_cast<u64>(index & 0x3fff) * 8;
+    if (chunk < 0x10000 || !Readable(entry_at, 8)) {
+        return {};
+    }
+    const u64 entry = *reinterpret_cast<const u64*>(entry_at);
+    if (entry < 0x10000 || !Readable(entry, 0x12)) {
+        return {};
+    }
+    const bool wide = (*reinterpret_cast<const u32*>(entry) & 1) != 0;
+    const u64 width = wide ? 2 : 1;
+    std::string text;
+    for (u64 i = 0; i < 128 && Readable(entry + 0x10 + i * width, width); ++i) {
+        const u32 c = wide ? *reinterpret_cast<const u16*>(entry + 0x10 + i * 2)
+                           : *reinterpret_cast<const u8*>(entry + 0x10 + i);
+        if (c == 0) {
+            break;
+        }
+        text += c < 0x80 ? static_cast<char>(c) : '?';
+    }
+    if (number != 0) {
+        text += fmt::format("_{}", number - 1);
+    }
+    return text;
+}
+
+static std::string ObjectName(u64 object) {
+    return object >= 0x1000000000ULL && Readable(object, 0x20)
+               ? NameText(*reinterpret_cast<const u64*>(object + 0x18))
+               : std::string{"?"};
+}
+
+// A property of a class or struct, or of one it derives from (SuperStruct +0x30), by name; 0 when
+// there is none or it is not of the type named.
+static u64 FindProperty(u64 owner, const char16_t* name, u64 type) {
+    const u64 wanted = Pieces::Name(name);
+    for (u64 s = owner; s >= 0x1000000000ULL && Readable(s, 0x38);
+         s = *reinterpret_cast<const u64*>(s + 0x30)) {
+        const u64 prop =
+            reinterpret_cast<Pieces::FindFast>(0x8007e89e0ULL)(0, s, wanted, false, false, 0, 0);
+        if (prop >= 0x1000000000ULL && Readable(prop, 0x78)) {
+            return Pieces::ClassName(prop) == type ? prop : 0;
+        }
+    }
+    return 0;
+}
+static u32 OffsetOf(u64 prop) {
+    return prop != 0 ? *reinterpret_cast<const u32*>(prop + 0x44) : 0;
+}
+// What a struct or array property holds (UStructProperty::Struct, UArrayProperty::Inner: +0x70).
+static u64 Held(u64 prop) {
+    return prop != 0 ? *reinterpret_cast<const u64*>(prop + 0x70) : 0;
+}
+
+struct Types {
+    u64 object = Pieces::Name(u"ObjectProperty");
+    u64 structure = Pieces::Name(u"StructProperty");
+    u64 array = Pieces::Name(u"ArrayProperty");
+    u64 number = Pieces::Name(u"FloatProperty");
+    u64 script_struct = Pieces::Name(u"ScriptStruct");
+    u64 ak_notify = Pieces::Name(u"AnimNotify_AkEvent_C");
+    u64 ak_event = Pieces::Name(u"AkAudioEvent");
+};
+static const Types& Type() {
+    static const Types types;
+    return types;
+}
+
+struct Sound {
+    Kept notify{};
+    u64 anim{};
+    std::string event;
+    std::string anim_name;
+    float at{};
+};
+struct GunSet {
+    Kept gun{};
+    std::string gun_name;
+    std::array<std::optional<Sound>, 4> sounds{};
+    std::string missing; // why nothing was found, if so
+};
+
+// The notifies of an animation (AnimSequenceBase Notifies +0x78, FAnimNotifyEvent 0xa8 bytes:
+// Notify +0x48, LinkValue +0x24 in the 1.83 records; looked up by name and checked).
+struct Notifies {
+    u32 list{};
+    u32 size{};
+    u32 notify{};
+    u32 at{};
+    bool known{};
+};
+static const Notifies& NotifiesLayout(u64 anim) {
+    static Notifies layout;
+    static bool looked = false;
+    if (looked || anim < 0x1000000000ULL || !Readable(anim, 0x20)) {
+        return layout;
+    }
+    looked = true;
+    const Types& t = Type();
+    const u64 list = FindProperty(*reinterpret_cast<const u64*>(anim + 0x10), u"Notifies", t.array);
+    const u64 inner = Held(list);
+    const u64 event = inner >= 0x1000000000ULL && Readable(inner, 0x78) &&
+                              Pieces::ClassName(inner) == t.structure
+                          ? Held(inner)
+                          : 0;
+    if (event >= 0x1000000000ULL && Pieces::ClassName(event) == t.script_struct) {
+        layout.list = OffsetOf(list);
+        layout.size = *reinterpret_cast<const u32*>(inner + 0x34);
+        layout.notify = OffsetOf(FindProperty(event, u"Notify", t.object));
+        layout.at = OffsetOf(FindProperty(event, u"LinkValue", t.number));
+        layout.known = layout.list != 0 && layout.size >= 0x50 && layout.size <= 0x200 &&
+                       layout.notify != 0 && layout.notify + 8 <= layout.size &&
+                       layout.at + 4 <= layout.size;
+    }
+    LOG_INFO(Lib_Move,
+             "Gun sounds: animation notifies {} (list +{:#x}, {:#x} bytes each, notify +{:#x}, "
+             "time +{:#x})",
+             layout.known ? "found" : "not found", layout.list, layout.size, layout.notify,
+             layout.at);
+    return layout;
+}
+
+struct NotifyAt {
+    u64 notify{};
+    u64 anim{};
+};
+
+// The gun's reload animations, its gun hand's first, each once.
+static std::vector<u64> ReloadAnims(u64 gun) {
+    const Types& t = Type();
+    const u64 cls = *reinterpret_cast<const u64*>(gun + 0x10);
+    std::vector<u64> anims;
+    const auto add = [&](u64 anim) {
+        if (anim >= 0x1000000000ULL && Readable(anim, 0x20) &&
+            std::find(anims.begin(), anims.end(), anim) == anims.end()) {
+            anims.push_back(anim);
+        }
+    };
+    const std::array<const char16_t*, 2> sides =
+        GunHandRight() ? std::array{u"RightHandWeaponAnimData", u"LeftHandWeaponAnimData"}
+                       : std::array{u"LeftHandWeaponAnimData", u"RightHandWeaponAnimData"};
+    for (const char16_t* side : sides) {
+        const u64 prop = FindProperty(cls, side, t.structure);
+        const u64 data = Held(prop);
+        if (data < 0x1000000000ULL || Pieces::ClassName(data) != t.script_struct) {
+            continue;
+        }
+        const u64 base = gun + OffsetOf(prop);
+        const auto object = [&](const char16_t* name) {
+            const u64 p = FindProperty(data, name, t.object);
+            return p != 0 && Readable(base + OffsetOf(p), 8)
+                       ? *reinterpret_cast<const u64*>(base + OffsetOf(p))
+                       : 0;
+        };
+        add(object(u"ReloadAnim"));
+        add(object(u"ReloadFromEmptyAnim"));
+        if (const u64 loops = FindProperty(data, u"ReloadLoopAnim", t.array);
+            loops != 0 && Readable(base + OffsetOf(loops), 0x10)) {
+            const u64 list = *reinterpret_cast<const u64*>(base + OffsetOf(loops));
+            const s32 count = *reinterpret_cast<const s32*>(base + OffsetOf(loops) + 8);
+            for (s32 i = 0; i < count && i < 8 && Readable(list + i * 8, 8); ++i) {
+                add(reinterpret_cast<const u64*>(list)[i]);
+            }
+        }
+        add(object(u"ReloadOutroAnim"));
+    }
+    return anims;
+}
+
+static GunSet Resolve(u64 gun) {
+    GunSet set;
+    set.gun = Keep(gun);
+    set.gun_name = ObjectName(*reinterpret_cast<const u64*>(gun + 0x10));
+    const Types& t = Type();
+    const std::vector<u64> anims = ReloadAnims(gun);
+    if (anims.empty()) {
+        set.missing = "no reload animation found on the gun";
+        return set;
+    }
+    const Notifies& layout = NotifiesLayout(anims.front());
+    if (!layout.known) {
+        set.missing = "the animations' notifies were not found";
+        return set;
+    }
+    std::deque<std::string> names; // (a deque: the views into it stay put)
+    Core::Vr::GunSoundChoice<NotifyAt> choice;
+    u64 event_class = 0;
+    u32 event_at = 0;
+    int events = 0;
+    for (const u64 anim : anims) {
+        std::vector<Core::Vr::ReloadEvent<NotifyAt>> found;
+        if (!Readable(anim + layout.list, 0x10)) {
+            continue;
+        }
+        const u64 list = *reinterpret_cast<const u64*>(anim + layout.list);
+        const s32 count = *reinterpret_cast<const s32*>(anim + layout.list + 8);
+        for (s32 i = 0; i < count && i < 64; ++i) {
+            const u64 entry = list + static_cast<u64>(i) * layout.size;
+            if (!Readable(entry, layout.size)) {
+                break;
+            }
+            const u64 notify = *reinterpret_cast<const u64*>(entry + layout.notify);
+            if (notify < 0x1000000000ULL || Pieces::ClassName(notify) != t.ak_notify) {
+                continue;
+            }
+            const u64 cls = *reinterpret_cast<const u64*>(notify + 0x10);
+            if (cls != event_class) {
+                event_class = cls;
+                event_at = OffsetOf(FindProperty(cls, u"Event", t.object));
+            }
+            const u64 event = event_at != 0 && Readable(notify + event_at, 8)
+                                  ? *reinterpret_cast<const u64*>(notify + event_at)
+                                  : 0;
+            if (event < 0x1000000000ULL || Pieces::ClassName(event) != t.ak_event) {
+                continue;
+            }
+            names.push_back(ObjectName(event));
+            found.push_back({*reinterpret_cast<const float*>(entry + layout.at), names.back(),
+                             NotifyAt{notify, anim}});
+            ++events;
+        }
+        choice.Offer(std::move(found));
+    }
+    for (u32 s = 0; s < static_cast<u32>(GunSound::Count); ++s) {
+        if (const auto pick = choice.Of(static_cast<GunSound>(s))) {
+            set.sounds[s] = Sound{Keep(pick->handle.notify), pick->handle.anim,
+                                  std::string{pick->name}, ObjectName(pick->handle.anim),
+                                  pick->at};
+        }
+    }
+    if (events == 0) {
+        set.missing = fmt::format("no sound events in its {} reload animations", anims.size());
+    }
+    std::string told;
+    for (u32 s = 0; s < static_cast<u32>(GunSound::Count); ++s) {
+        const auto& sound = set.sounds[s];
+        told += fmt::format("; {}: {}", Core::Vr::GunSoundNames[s],
+                            sound ? fmt::format("{} ({} at {:.2f} s)", sound->event,
+                                                sound->anim_name, sound->at)
+                                  : std::string{"none"});
+    }
+    LOG_INFO(Lib_Move, "Gun sounds: {} {:#x}, {} reload animations, {} sound events{}",
+             set.gun_name, gun, anims.size(), events, told);
+    return set;
+}
+
+static const GunSet* Of(u64 gun) {
+    static std::array<GunSet, 4> sets{};
+    static size_t next = 0;
+    for (GunSet& set : sets) {
+        if (set.gun.at == gun) {
+            if (StillThere(set.gun)) {
+                return &set;
+            }
+            set = {};
+        }
+    }
+    GunSet& set = sets[next++ % sets.size()];
+    set = Resolve(gun);
+    return &set;
+}
+
+static void Fallback(GunSound sound, const std::string& gun, std::string_view why) {
+    using Core::Vr::Cue;
+    static constexpr std::array<Cue, 4> Cues{Cue::Count, Cue::MagazineSeated, Cue::HandleBack,
+                                             Cue::HandleForward};
+    const Cue cue = Cues[static_cast<u32>(sound)];
+    LOG_INFO(Lib_Move, "Gun sounds: {}: {} ({}): {}",
+             Core::Vr::GunSoundNames[static_cast<u32>(sound)], why, gun,
+             cue != Cue::Count ? "the synthesised click instead" : "no sound");
+    if (cue != Cue::Count) {
+        Core::Vr::Cues::Play(cue);
+    }
+}
+
+static void Play(const GunSet& set, u64 gun, GunSound sound) {
+    const auto& found = set.sounds[static_cast<u32>(sound)];
+    if (!found) {
+        Fallback(sound, set.gun_name,
+                 set.missing.empty() ? "the gun's reload has no sound for it" : set.missing);
+        return;
+    }
+    const u64 mesh = Readable(gun + 0x3c8, 8) ? *reinterpret_cast<const u64*>(gun + 0x3c8) : 0;
+    if (!StillThere(found->notify) || !Readable(found->anim, 0x20)) {
+        Fallback(sound, set.gun_name, "its notify is gone");
+        return;
+    }
+    if (mesh < 0x1000000000ULL || !Readable(mesh, 0x20) ||
+        !InTitleData(*reinterpret_cast<const u64*>(mesh))) {
+        Fallback(sound, set.gun_name, "the gun's mesh was not found");
+        return;
+    }
+    const u64 vt = *reinterpret_cast<const u64*>(found->notify.at);
+    const u64 fn = InTitleData(vt) && Readable(vt + 0x240, 8)
+                       ? *reinterpret_cast<const u64*>(vt + 0x240)
+                       : 0;
+    if (fn != NotifyFn) {
+        Fallback(sound, set.gun_name,
+                 fmt::format("its notify's Notify is {:#x}, not {:#x}", fn, NotifyFn));
+        return;
+    }
+    using Notify = void(PS4_SYSV_ABI*)(u64, u64, u64);
+    reinterpret_cast<Notify>(fn)(found->notify.at, mesh, found->anim);
+    LOG_INFO(Lib_Move, "Gun sounds: {}: the game's {} posted ({}, from its {} at {:.2f} s, on mesh "
+                       "{:#x})",
+             Core::Vr::GunSoundNames[static_cast<u32>(sound)], found->event, set.gun_name,
+             found->anim_name, found->at, mesh);
+}
+
+// On the game's thread, with the gun in the hands (0: none found).
+static void Tend(u64 gun) {
+    const u32 wanted = g_wanted.exchange(0);
+    if (wanted == 0) {
+        return;
+    }
+    const s64 late = RackNowMs() - g_wanted_ms.load();
+    for (u32 s = 0; s < static_cast<u32>(GunSound::Count); ++s) {
+        if ((wanted & (1u << s)) == 0) {
+            continue;
+        }
+        const auto sound = static_cast<GunSound>(s);
+        if (late > 500) {
+            LOG_INFO(Lib_Move, "Gun sounds: {}: {} ms late, not played",
+                     Core::Vr::GunSoundNames[s], late);
+        } else if (gun < 0x1000000000ULL || !Readable(gun, 0x3d0) ||
+                   !InTitleData(*reinterpret_cast<const u64*>(gun))) {
+            Fallback(sound, "?", "no gun in the hands found");
+        } else {
+            Play(*Of(gun), gun, sound);
+        }
+    }
+}
+
+} // namespace GunSounds
+
+// The pause menu is open over the match: the player controller's bPaused (AFWPlayerController,
+// next to its PauseMenuClass and PauseMenu in the 1.83 records; TogglePauseMenu sets it), found
+// by name once per controller class.
+static bool PauseMenuOpen(u64 controller) {
+    static u64 for_class = 0;
+    static u32 at = 0;
+    static u8 mask = 0;
+    if (controller < 0x1000000000ULL || !Readable(controller, 0x20)) {
+        return false;
+    }
+    const u64 cls = *reinterpret_cast<const u64*>(controller + 0x10);
+    if (cls != for_class) {
+        for_class = cls;
+        const u64 prop = GunSounds::FindProperty(cls, u"bPaused", Pieces::Name(u"BoolProperty"));
+        at = prop != 0 ? GunSounds::OffsetOf(prop) + *reinterpret_cast<const u8*>(prop + 0x71) : 0;
+        mask = prop != 0 ? *reinterpret_cast<const u8*>(prop + 0x73) : 0;
+        LOG_INFO(Lib_Move, "VR mode: the pause menu's switch (bPaused) is {} (+{:#x}, mask {:#x})",
+                 mask != 0 ? "found" : "not found: the menu keeps the mode's controls", at, mask);
+    }
+    return mask != 0 && Readable(controller + at, 1) &&
+           (*reinterpret_cast<const u8*>(controller + at) & mask) != 0;
+}
+
+// A gun that loads shells (the pump shotguns: its reload's sound is a shell going in) gives the
+// hand a "magazine" with no model of its own, and the spare ones at the hip have none either: the
+// player saw nothing on the body or in the hand (live, 22 Dec: "I do not see the shells on me and
+// cannot take them from anywhere"). Shells are shown instead: the game's own 12 gauge shell (the
+// case a KSG12 ejects), a row of them at the free hand's hip while there are spares, one in the free
+// hand while it carries one. The game fills the gun from the one shell.
+static constexpr const char16_t* ShellMesh =
+    u"/Game/Main/Art/Weapons/ShotGun/KSG12_01/Case_01/Meshes/"
+    u"SM_ShotGun_KSG12_01_Case_01.SM_ShotGun_KSG12_01_Case_01";
+static constexpr Core::Vr::Vec3 ShellMiddle{0.0f, 0.01f, 0.0f};
+static constexpr PalmHold ShellInPalm{0.0f, 0.0f, 90.0f, {-3.0f, 0.5f, 6.5f}, 1.4f, ShellMiddle};
+// The first shell of the row at the hip, upright; the others follow it toward the back, 2 apart
+// per spare magazine the game has (up to 6).
+static constexpr PalmHold ShellsAtHip{0.0f, 0.0f, 90.0f, {9.0f, 0.0f, 3.0f}, 2.2f, ShellMiddle};
+static constexpr float ShellGap = 5.5f;
+static constexpr int HipShells = 6;
+
+static void ShellInHand(u64 world, u64 pawn, u64 body) {
+    using CallInt = s32(PS4_SYSV_ABI*)(u64);
+    static u64 done_world = 0;
+    static u32 done_gen = 0;
+    static Kept shell{};
+    static std::array<Kept, HipShells> row{};
+    static std::array<bool, HipShells> row_shown{};
+    static u64 mesh = 0;
+    static bool loaded = false, failed = false, shown = false;
+    static int told_row = -1;
+    if (world != done_world || done_gen != g_world_gen) {
+        done_world = world;
+        done_gen = g_world_gen;
+        shell = {};
+        row = {};
+        row_shown = {};
+        mesh = 0;
+        loaded = failed = shown = false;
+        told_row = -1;
+    }
+    g_shell_middle.reset();
+    const u64 gun = g_held_gun_ptr;
+    bool tube = false;
+    s32 rounds = 0, pool = 0;
+    if (gun >= 0x1000000000ULL && Readable(gun, 0x500) &&
+        InTitleData(*reinterpret_cast<const u64*>(gun))) {
+        const auto& in = GunSounds::Of(gun)->sounds[static_cast<u32>(Core::Vr::GunSound::MagazineIn)];
+        tube = in && in->event.find("Shell") != std::string::npos;
+        const u64 vt = *reinterpret_cast<const u64*>(gun);
+        const u64 rounds_fn = *reinterpret_cast<const u64*>(vt + 0xac0);
+        const u64 pool_fn = *reinterpret_cast<const u64*>(vt + 0xa78);
+        if (tube && InTitleCode(rounds_fn) && InTitleCode(pool_fn)) {
+            rounds = reinterpret_cast<CallInt>(rounds_fn)(gun);
+            pool = reinterpret_cast<CallInt>(pool_fn)(gun);
+        }
+    }
+    g_tube_gun.store(tube);
+    const bool unracked = g_unracked_mag != 0 && gun == g_unracked_gun;
+    const bool wanted = tube && !unracked && pool > 0 && rounds < g_mag_capacity;
+    if (g_shells_wanted.exchange(wanted) != wanted) {
+        LOG_INFO(Lib_Move, "Free arm: the shotgun {} ({} of {} rounds, {} spare)",
+                 wanted ? "takes shells from the hip" : "takes no shell now", rounds,
+                 g_mag_capacity, pool);
+    }
+    if (!tube && shell.at == 0 && told_row <= 0) {
+        return;
+    }
+    if (!loaded && tube) {
+        loaded = true;
+        mesh = reinterpret_cast<Pieces::LoadFn>(0x8007ef0a0ULL)(0, 0, ShellMesh, nullptr, 0, 0,
+                                                                true);
+        LOG_INFO(Lib_Move, "Free arm: shells for the shotgun: {}",
+                 mesh >= 0x1000000000ULL ? "the game's 12 gauge shell"
+                                         : "white blocks (the shell did not load)");
+    }
+    const PalmHold palm = mesh != 0 ? ShellInPalm : DetonatorBlock;
+
+    // In the free hand while it carries one.
+    const u64 mag = g_hand_mag;
+    const u64 root = tube && mag >= 0x1000000000ULL && Readable(mag, 0x160)
+                         ? *reinterpret_cast<const u64*>(mag + 0x158)
+                         : 0;
+    const bool want = root >= 0x1000000000ULL && Readable(root, 0x1b0);
+    if (want && shell.at == 0 && !failed) {
+        shell = Pieces::Make(world, pawn, false, mesh, "shell in the hand");
+        failed = shell.at == 0;
+    }
+    if (want && shell.at != 0) {
+        if (const auto w = InThePalm(body, false, palm)) {
+            Pieces::Place(shell, w->rot, w->pos, w->size);
+            g_shell_middle = Core::Vr::FullVr::Plus(
+                w->pos, Core::Vr::Rotate(w->rot, Core::Vr::FullVr::Times(palm.middle, palm.scale)));
+        }
+    }
+    if (shell.at != 0 && want != shown) {
+        Pieces::Show(shell, want);
+        shown = want;
+    }
+
+    // At the hip: two for each spare magazine.
+    int count = 0;
+    if (tube && g_map.ok) {
+        count = std::clamp((pool + g_mag_capacity - 1) / g_mag_capacity, 0, 3) * 2;
+    }
+    using Places = Core::Vr::FullVr::BodyPlaces;
+    const Core::Vr::FullVr::Body place_body = Places::From(
+        g_map.head, g_map.head_rot, Core::Vr::FullVr::HeadYaw(g_map.head_rot) + g_body_turn.load(),
+        g_gun_right.load());
+    const auto w0 = ToWorld(g_map.head);
+    const auto w1 = ToWorld(Core::Vr::FullVr::Plus(g_map.head, place_body.forward));
+    std::optional<Core::Vr::Quat> level;
+    if (w0 && w1) {
+        const float yaw = std::atan2(w1->y - w0->y, w1->x - w0->x);
+        level = Core::Vr::Quat{0.0f, 0.0f, std::sin(yaw * 0.5f), std::cos(yaw * 0.5f)};
+    }
+    const PalmHold hip = mesh != 0 ? ShellsAtHip : DetonatorBlock;
+    for (int i = 0; i < HipShells; ++i) {
+        const bool show = i < count && level.has_value();
+        if (show && row[i].at == 0 && !failed) {
+            row[i] = Pieces::Make(world, pawn, false, mesh, "shell at the hip");
+            failed = row[i].at == 0;
+        }
+        if (row[i].at == 0) {
+            continue;
+        }
+        if (show) {
+            PalmHold at = hip;
+            at.shift.x -= ShellGap * static_cast<float>(i);
+            if (const auto w = Upright(*level, place_body.At(Places::Magazines), at)) {
+                Pieces::Place(row[i], w->rot, w->pos, w->size);
+            }
+        }
+        if (row_shown[i] != show) {
+            Pieces::Show(row[i], show);
+            row_shown[i] = show;
+        }
+    }
+    if (count != told_row) {
+        told_row = count;
+        LOG_INFO(Lib_Move, "Free arm: {} shell(s) shown at the hip", count);
+    }
+}
+
+// How fast the character walks and what the game allows it (live, 21 Dec: "I walk very slowly"
+// with the stick pushed all the way): told every two seconds while it moves, from the character's
+// movement component and the speed rules found by name (0 or -1: not found).
+static void LogWalking(u64 pawn) {
+    static u64 for_class = 0;
+    static u32 comp_at = 0, velocity_at = 0, max_at = 0, crouched_at = 0;
+    static u32 pawn_floats[4]{};
+    static u32 sprint_at = 0;
+    static u8 sprint_mask = 0;
+    static constexpr std::array<const char16_t*, 4> Floats{
+        u"MoveSpeedMultiplier", u"MovementSpeedMultiplier", u"PawnMaxWalkSpeed",
+        u"PawnMaxCrouchWalkSpeed"};
+    static s64 told_ms = 0;
+    const s64 now = RackNowMs();
+    if (now - told_ms < 2000 || pawn < 0x1000000000ULL || !Readable(pawn, 0x20)) {
+        return;
+    }
+    const u64 cls = *reinterpret_cast<const u64*>(pawn + 0x10);
+    if (cls != for_class) {
+        for_class = cls;
+        const u64 number = Pieces::Name(u"FloatProperty");
+        comp_at = GunSounds::OffsetOf(
+            GunSounds::FindProperty(cls, u"CharacterMovement", Pieces::Name(u"ObjectProperty")));
+        velocity_at = max_at = crouched_at = 0;
+        const u64 comp = comp_at != 0 ? *reinterpret_cast<const u64*>(pawn + comp_at) : 0;
+        if (comp >= 0x1000000000ULL && Readable(comp, 0x20)) {
+            const u64 comp_cls = *reinterpret_cast<const u64*>(comp + 0x10);
+            velocity_at = GunSounds::OffsetOf(
+                GunSounds::FindProperty(comp_cls, u"Velocity", Pieces::Name(u"StructProperty")));
+            max_at = GunSounds::OffsetOf(GunSounds::FindProperty(comp_cls, u"MaxWalkSpeed", number));
+            crouched_at = GunSounds::OffsetOf(
+                GunSounds::FindProperty(comp_cls, u"MaxWalkSpeedCrouched", number));
+        }
+        for (size_t i = 0; i < Floats.size(); ++i) {
+            pawn_floats[i] = GunSounds::OffsetOf(GunSounds::FindProperty(cls, Floats[i], number));
+        }
+        const u64 sprint = GunSounds::FindProperty(cls, u"bSprinting", Pieces::Name(u"BoolProperty"));
+        sprint_at = sprint != 0
+                        ? GunSounds::OffsetOf(sprint) + *reinterpret_cast<const u8*>(sprint + 0x71)
+                        : 0;
+        sprint_mask = sprint != 0 ? *reinterpret_cast<const u8*>(sprint + 0x73) : 0;
+    }
+    const u64 comp = comp_at != 0 && Readable(pawn + comp_at, 8)
+                         ? *reinterpret_cast<const u64*>(pawn + comp_at)
+                         : 0;
+    if (comp < 0x1000000000ULL || velocity_at == 0 || !Readable(comp + velocity_at, 12)) {
+        return;
+    }
+    const float* v = reinterpret_cast<const float*>(comp + velocity_at);
+    const float speed = std::sqrt(v[0] * v[0] + v[1] * v[1]);
+    if (!(speed > 10.0f)) {
+        return;
+    }
+    told_ms = now;
+    float off = 0.0f;
+    if (const u64 root = Readable(pawn, 0x160) ? *reinterpret_cast<const u64*>(pawn + 0x158) : 0;
+        root >= 0x1000000000ULL && Readable(root, 0x1b0)) {
+        const Core::Vr::Vec3 ahead = Core::Vr::Rotate(ReadWorld(root).rot, {1.0f, 0.0f, 0.0f});
+        off = (std::atan2(v[1], v[0]) - std::atan2(ahead.y, ahead.x)) * 57.29578f;
+        off -= 360.0f * std::round(off / 360.0f);
+    }
+    const auto number = [](u64 base, u32 at) {
+        return at != 0 && Readable(base + at, 4) ? *reinterpret_cast<const float*>(base + at)
+                                                 : -1.0f;
+    };
+    const int sprinting = sprint_mask != 0 && Readable(pawn + sprint_at, 1)
+                              ? (*reinterpret_cast<const u8*>(pawn + sprint_at) & sprint_mask) != 0
+                              : -1;
+    LOG_INFO(Lib_Move,
+             "VR mode: walking at {:.0f} cm/s (max walk {:.0f}, crouched {:.0f}; the character's "
+             "multipliers {:.2f} {:.2f}, its max walk {:.0f}, crouch walk {:.0f}; sprinting {}; "
+             "head at {:.0f} cm; gun arm free {:.0f}%; moving {:.0f} degrees off the way the "
+             "character faces)",
+             speed, number(comp, max_at), number(comp, crouched_at), number(pawn, pawn_floats[0]),
+             number(pawn, pawn_floats[1]), number(pawn, pawn_floats[2]),
+             number(pawn, pawn_floats[3]), sprinting, g_game_head_z.load(),
+             g_arm_free.load() * 100.0f, off);
+}
+
+void PlayGunSound(Core::Vr::GunSound sound) {
+    GunSounds::g_wanted_ms.store(RackNowMs());
+    GunSounds::g_wanted.fetch_or(1u << static_cast<u32>(sound));
+}
+
+// The free left arm reaches as far on every body: a female body's arms are shorter (the
+// character's DefaultMeshArmLength, found by name: 58 on the male body, 56 on the female one), so
+// away from the front grip the arm is stretched by FullVr::ArmReach. The property is found once in
+// the character's class or the classes it comes from; its value is read every frame.
+static void TendArmReach(u64 pawn) {
+    static u64 told_for = 0;
+    static u32 offset = 0;
+    if (pawn < 0x1000000000ULL || !Readable(pawn, 0x20)) {
+        return;
+    }
+    if (offset == 0) {
+        const u64 name = Pieces::Name(u"DefaultMeshArmLength");
+        u64 prop = 0;
+        for (u64 cls = *reinterpret_cast<const u64*>(pawn + 0x10);
+             cls >= 0x1000000000ULL && prop == 0 && Readable(cls, 0x40);
+             cls = *reinterpret_cast<const u64*>(cls + 0x30)) {
+            prop = reinterpret_cast<Pieces::FindFast>(0x8007e89e0ULL)(0, cls, name, false, false, 0, 0);
+        }
+        offset = prop >= 0x1000000000ULL && Readable(prop, 0x48) &&
+                         *reinterpret_cast<const u32*>(prop + 0x34) == 4
+                     ? *reinterpret_cast<const u32*>(prop + 0x44)
+                     : 0xffffffffu;
+    }
+    const float length = offset < 0x4000 && Readable(pawn + offset, 4)
+                             ? *reinterpret_cast<const float*>(pawn + offset)
+                             : 0.0f;
+    const float reach = Core::Vr::FullVr::ArmReach(length);
+    if (pawn != told_for || reach != g_arm_reach.load()) {
+        told_for = pawn;
+        g_arm_reach.store(reach);
+        LOG_INFO(Lib_Move,
+                 "Free arm: this body's arm length is {:.1f}: away from the grip the {} arm is "
+                 "stretched {:.3f}x",
+                 length, FreeArm().name, reach);
+    }
+}
+
+// The character's anim graph switches the left hand between open and closed at once (its
+// BlendListByBool on bLeftHandHoldingObject has blend times of 0; the right hand's has 0.1 s): it
+// is given the right hand's 0.1 s, in this machine's anim instance only. Found by its node's name
+// in the anim blueprint's class, once per anim instance.
+static void SoftenLeftHandSwitch(u64 anim) {
+    static u64 done_for = 0;
+    if (anim == done_for || anim < 0x1000000000ULL || !Readable(anim, 0x20)) {
+        return;
+    }
+    done_for = anim;
+    static const u64 node_name =
+        Pieces::Name(u"AnimGraphNode_BlendListByBool_C2FF0AB04E5D26B0AD66739E7831C279");
+    u64 prop = 0;
+    for (u64 cls = *reinterpret_cast<const u64*>(anim + 0x10); cls >= 0x1000000000ULL && prop == 0 &&
+                                                               Readable(cls, 0x40);
+         cls = *reinterpret_cast<const u64*>(cls + 0x30)) {
+        prop = reinterpret_cast<Pieces::FindFast>(0x8007e89e0ULL)(0, cls, node_name, false, false, 0, 0);
+    }
+    const u32 off = prop >= 0x1000000000ULL && Readable(prop, 0x48)
+                        ? *reinterpret_cast<const u32*>(prop + 0x44)
+                        : 0;
+    if (off == 0 || !Readable(anim + off + 0x50, 8)) {
+        LOG_INFO(Lib_Move, "Hands: the left hand's open/closed switch was not found: it switches at once");
+        return;
+    }
+    const u64 times = *reinterpret_cast<const u64*>(anim + off + 0x40);
+    const s32 count = *reinterpret_cast<const s32*>(anim + off + 0x48);
+    if (times < 0x1000000000ULL || count != 2 || !Readable(times, 8)) {
+        return;
+    }
+    float* t = reinterpret_cast<float*>(times);
+    if (t[0] < 0.01f && t[1] < 0.01f) {
+        t[0] = t[1] = 0.1f;
+        LOG_INFO(Lib_Move, "Hands: the left hand opens and closes over 0.1 s (anim +{:#x})", off);
+    }
+}
+
 static void TendWeapon(u64 anim) {
     using WeakGet = u64(PS4_SYSV_ABI*)(u64);
+    using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
     using Call = void(PS4_SYSV_ABI*)(u64);
     using CallInt = s32(PS4_SYSV_ABI*)(u64);
     static std::atomic<u32> calls{};
     const u32 n = calls.fetch_add(1);
+    // The player character and its world, before anything kept is used.
+    const u64 pawn_now = reinterpret_cast<WeakGet>(0x800803df0ULL)(anim + 0x4d0);
+    u64 world_now = 0;
+    if (pawn_now >= 0x1000000000ULL && Readable(pawn_now, 0x160) &&
+        InTitleData(*reinterpret_cast<const u64*>(pawn_now))) {
+        const u64 wfn =
+            *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(pawn_now) + 0x140);
+        if (InTitleCode(wfn)) {
+            world_now = reinterpret_cast<GetWorldFn>(wfn)(pawn_now);
+        }
+    }
+    CheckKeptWorld(anim, pawn_now, world_now);
+    if (world_now >= 0x1000000000ULL) {
+        g_grenade_pawn.store(pawn_now);
+        if (FullModeWanted() && Readable(pawn_now, 0x358)) {
+            const u64 controller = *reinterpret_cast<const u64*>(pawn_now + 0x350);
+            std::lock_guard lock{g_mode_mutex};
+            if (g_mode_pawn.at != pawn_now) {
+                g_mode_pawn = Keep(pawn_now);
+                g_mode_life.fetch_add(1);
+            }
+            if (controller >= 0x1000000000ULL && g_mode_controller.at != controller) {
+                g_mode_controller = Keep(controller);
+            }
+        }
+    }
+    {
+        // The reload's magazines and the gun model they sit on, kept between events: let go of
+        // if the game has done away with them meanwhile.
+        static Kept hand_mag{}, unracked_mag{}, home_parent{};
+        const auto check = [](u64& now, Kept& kept, const char* what) {
+            if (now != kept.at) {
+                kept = Keep(now);
+            } else if (now != 0 && !StillThere(kept)) {
+                LOG_INFO(Lib_Move, "Free arm: the {} {:#x} is gone: let go of", what, now);
+                now = 0;
+                kept = {};
+            }
+        };
+        check(g_hand_mag, hand_mag, "magazine in hand");
+        check(g_unracked_mag, unracked_mag, "unracked magazine");
+        check(g_mag_home_parent, home_parent, "magazine's gun model");
+    }
     {
         // Every frame with a magazine in the hand: how far it is, in the game, from where it
         // goes on the gun (17 Dec: guessing that from the controllers kept missing).
@@ -4075,69 +5162,58 @@ static void TendWeapon(u64 anim) {
                 }
             }
         }
+        // A shell (see ShellInHand) goes in where the player sees it, from its middle, at the
+        // loading port: under the receiver, as far below the magazine's place as the gun's mark
+        // (WeaponMarkers' WellDrop).
+        if (to_well >= 0.0f && g_tube_gun.load() && g_shell_middle) {
+            const WorldPlace gun_w = ReadWorld(g_mag_home_parent);
+            const Core::Vr::Vec3 h = Core::Vr::Rotate(
+                gun_w.rot, {g_home_local.x * gun_w.size.x, g_home_local.y * gun_w.size.y,
+                            (g_home_local.z - 3.0f) * gun_w.size.z});
+            const float d = Core::Vr::FullVr::Distance(
+                *g_shell_middle, Core::Vr::FullVr::Plus(gun_w.pos, h));
+            to_well = d < 150.0f ? d : -1.0f;
+        }
         g_mag_to_well_cm.store(to_well);
         // A rack is wanted while the gun waiting for it is the one in the hands (17 Dec: the
         // rifle's glow followed onto the pistol).
         g_needs_rack.store(g_unracked_mag != 0 && g_held_gun == g_unracked_index);
         g_rack_stamp_ms.store(RackNowMs());
-        PlaceRackPart();
-        TendHandMagazine();
-        // The borrowed part gets its own mesh back before the gun's parts are shown again (18 Dec:
-        // two crashes came right after "parts shown again", before the part was given back).
-        GrenadeInHand(g_held_gun_ptr, g_grenade_pawn.load());
-        HideGunForGrenade(g_held_gun_ptr);
-        {
-            static bool logged_equipment = false;
-            if (g_grenade_held.load() && !logged_equipment) {
-                logged_equipment = true;
-                LogEquipment(g_grenade_pawn.load());
-            }
+        if (FullModeWanted()) {
+            PlaceRackPart();
+            TendHandMagazine();
         }
-        if (anim >= 0x1000000000ULL && Readable(anim + 0x20, 8)) {
+        if (FullModeWanted() && anim >= 0x1000000000ULL && Readable(anim + 0x20, 8)) {
             PlaceChestMags(*reinterpret_cast<const u64*>(anim + 0x20));
         }
     }
     const bool eject = g_eject_wanted.exchange(false);
     const bool events = g_mag_events_waiting.load();
-    // Every frame: the flickering lights.
-    {
-        const u64 p = reinterpret_cast<WeakGet>(0x800803df0ULL)(anim + 0x4d0);
-        if (p >= 0x1000000000ULL && Readable(p, 0x160) && InTitleData(*reinterpret_cast<const u64*>(p))) {
-            using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
-            const u64 wfn = *reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(p) + 0x140);
-            if (InTitleCode(wfn)) {
-                const u64 w = reinterpret_cast<GetWorldFn>(wfn)(p);
-                MapBrightness(w);
-                MapLights(w);
-                WhiteParts(w);
-                TendLights(p, w);
-                // 19 Dec (G wants lights placed at spots on Oil Rig): where the player's head is
-                // in the game, every 2 s, so a spot is taken from the log when they say "here".
-                {
-                    static auto last = std::chrono::steady_clock::now();
-                    const auto now = std::chrono::steady_clock::now();
-                    if (now - last > std::chrono::seconds(2)) {
-                        last = now;
-                        if (const auto h = ToWorld(g_map.head)) {
-                            const auto f = ToWorld({g_map.head.x, g_map.head.y,
-                                                    g_map.head.z - 1.0f});
-                            LOG_INFO(Lib_Move, "Spot: head at ({:.0f} {:.0f} {:.0f}), facing "
-                                     "({:.2f} {:.2f})", h->x, h->y, h->z,
-                                     f ? (f->x - h->x) / 100.0f : 0.0f,
-                                     f ? (f->y - h->y) / 100.0f : 0.0f);
-                        }
-                    }
-                }
-            }
-        }
+    const bool sounds = GunSounds::g_wanted.load() != 0;
+    // Every frame: what the held gun needs, shown on it.
+    if (world_now != 0 && FullModeWanted()) {
+        WeaponMarkers(world_now);
+        const u64 body = anim >= 0x1000000000ULL && Readable(anim + 0x20, 8)
+                             ? *reinterpret_cast<const u64*>(anim + 0x20)
+                             : 0;
+        SlungGunCopy(world_now, pawn_now, body);
+        OtherWeaponOnBody(world_now, pawn_now);
+        EquipmentOnBody(world_now, pawn_now, body);
+        ShellInHand(world_now, pawn_now, body);
+        SoftenLeftHandSwitch(anim);
+        TendArmReach(pawn_now);
     }
-    if (!eject && !events && n % 60 != 0) {
+    if (!eject && !events && !sounds && n % 60 != 0) {
         return;
     }
     const u64 pawn = reinterpret_cast<WeakGet>(0x800803df0ULL)(anim + 0x4d0);
     if (pawn >= 0x1000000000ULL) {
         g_grenade_pawn.store(pawn);
         TendDust(pawn);
+    }
+    // The rest is for the full VR mode: the guns are looked up only for it.
+    if (!FullModeWanted()) {
+        return;
     }
     if (pawn >= 0x1000000000ULL && Readable(pawn, 0x18e0)) {
         // Grenade step 2 (17 Dec): the throw spot. ThrowEquipmentSpeed +0x1870,
@@ -4178,6 +5254,7 @@ static void TendWeapon(u64 anim) {
         }
     }
     u64 weapon = 0;
+    u64 held = 0;
     if (pawn != 0) {
         // The pawn's Weapons array (+0x1928: data, count), seen 17 Dec: two guns of one class.
         // Each gun's bAutoReloadOnFirePressed (+0x7a9) is switched off: reloading is by hand.
@@ -4212,13 +5289,8 @@ static void TendWeapon(u64 anim) {
                         }
                     }
                 }
-                // Only with manual reload on (SHADPS4_VR_MANUAL_RELOAD=1, the launcher's
-                // "Reload" setting); with auto reload the game's own empty-trigger reload stays.
-                static const bool manual_reload = [] {
-                    const char* v = std::getenv("SHADPS4_VR_MANUAL_RELOAD");
-                    return v != nullptr && v[0] != '\0' && v[0] != '0';
-                }();
-                if (manual_reload && o[0x7a9] == 1) {
+                // Reloading is by hand in the full VR mode (the only one this part runs for).
+                if (o[0x7a9] == 1) {
                     o[0x7a9] = 0;
                     LOG_INFO(Lib_Move, "Free arm: switched off the auto reload of gun {} ({:#x})",
                              k, w);
@@ -4252,14 +5324,21 @@ static void TendWeapon(u64 anim) {
                         best = static_cast<s32>(k);
                     }
                 }
-                // Not while a grenade is out (18 Dec: the gun is hidden then and the rifle part
-                // held at the hand made it look like the rifle, calling the pistol's grenade off).
-                if (best >= 0 && static_cast<u32>(best) != g_held_gun && !g_grenade_held.load()) {
+                if (best >= 0 && static_cast<u32>(best) != g_held_gun) {
                     LOG_INFO(Lib_Move,
                              "Free arm: gun {} is in the hand ({:.2f} m from the controller; "
                              "gun 0 at {:.2f}, gun 1 at {:.2f})",
                              best, best_d, dists[0], count > 1 ? dists[1] : -1.0f);
                     g_held_gun = static_cast<u32>(best);
+                }
+                // Best of all, the game's own: the equipped weapon's index (pawn +0x1938). (21 Dec:
+                // with the right arm free from the start the slung rifle was never at the gun
+                // controller, and the pistol was taken for the gun in the hands.)
+                const s32 equipped = *reinterpret_cast<const s32*>(pawn + 0x1938);
+                if (equipped >= 0 && static_cast<u32>(equipped) < count &&
+                    static_cast<u32>(equipped) != g_held_gun) {
+                    LOG_INFO(Lib_Move, "Free arm: gun {} is the equipped one", equipped);
+                    g_held_gun = static_cast<u32>(equipped);
                 }
                 if (g_held_gun < count) {
                     g_held_gun_ptr = reinterpret_cast<const u64*>(list)[g_held_gun];
@@ -4267,6 +5346,7 @@ static void TendWeapon(u64 anim) {
             }
             if (g_held_gun < count) {
                 weapon = reinterpret_cast<const u64*>(list)[g_held_gun];
+                held = weapon;
                 if (events) {
                     HandleMagazineEvents(anim, weapon);
                 }
@@ -4348,6 +5428,9 @@ static void TendWeapon(u64 anim) {
             }
         }
     }
+    if (sounds) {
+        GunSounds::Tend(held);
+    }
     if (pawn == 0 || weapon == 0) {
         return;
     }
@@ -4381,10 +5464,120 @@ static Core::Vr::Vec3 ToUnreal(const Core::Vr::Vec3& t) {
     return {-t.z * 100.0f, t.x * 100.0f, t.y * 100.0f};
 }
 
-static void PlaceLeftArm(u8* data, u64 anim) {
+// Unreal's FQuat to its FRotator (pitch, yaw, roll in degrees), as FQuat::Rotator does it.
+static void ToRotator(const Core::Vr::Quat& q, float out[3]) {
+    constexpr float Deg = 57.2957795f;
+    const float test = q.z * q.x - q.w * q.y;
+    const float yaw_y = 2.0f * (q.w * q.z + q.x * q.y);
+    const float yaw_x = 1.0f - 2.0f * (q.y * q.y + q.z * q.z);
+    const float yaw = std::atan2(yaw_y, yaw_x) * Deg;
+    const auto axis = [](float a) {
+        a = std::fmod(a + 180.0f, 360.0f);
+        return (a < 0.0f ? a + 360.0f : a) - 180.0f;
+    };
+    if (test < -0.4999995f) {
+        out[0] = -90.0f;
+        out[1] = yaw;
+        out[2] = axis(-yaw - 2.0f * std::atan2(q.x, q.w) * Deg);
+    } else if (test > 0.4999995f) {
+        out[0] = 90.0f;
+        out[1] = yaw;
+        out[2] = axis(yaw - 2.0f * std::atan2(q.x, q.w) * Deg);
+    } else {
+        out[0] = std::asin(2.0f * test) * Deg;
+        out[1] = yaw;
+        out[2] = std::atan2(-2.0f * (q.w * q.x + q.y * q.z), 1.0f - 2.0f * (q.x * q.x + q.y * q.y)) *
+                 Deg;
+    }
+}
+
+// The full VR mode, the gun hanging: the game's gun arm follows the gun hand itself, so the
+// player sees that hand move and use it. The game places the arm from the tracked data's gun hand
+// (the right hand, +0x68 place, +0x74 turn; the left one, +0x18 and +0x24, for a left gun hand),
+// which is set here to the gun hand's controller, eased in and out over a moment so the arm never
+// jumps. The game's gun hangs from that hand's grab socket (RightGrabSocket on r_weapon_ue, or
+// LeftGrabSocket; bench 21 Dec) and goes with it: SlungGunCopy hides it, for this player only, and
+// shows a copy where it hangs. `gun` is what the arm hook was told the gun hand is (where its grip
+// is on the hanging gun), `place` maps the headset's space to the struct's.
+static std::array<std::atomic<float>, 3> g_seen_shift{};
+static std::atomic<s64> g_seen_shift_ms{-10'000};
+bool SeenFreeHandShift(float out[3]) {
+    if (RackNowMs() - g_seen_shift_ms.load() > 500) {
+        return false;
+    }
+    for (int i = 0; i < 3; ++i) {
+        out[i] = g_seen_shift[i].load();
+    }
+    const float length = std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+    return std::isfinite(length) && length < 0.35f;
+}
+
+template <typename Place>
+static void FreeGunArm(float* f, const Core::Vr::DeviceState& real,
+                       const Core::Vr::DeviceState& gun, const Place& place, float turn) {
+    const Arm& arm = GunArm();
+    const u32 at = arm.data_place / 4;
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point last = Clock::now();
+    static Core::Vr::Pose hand{};
+    const Clock::time_point now = Clock::now();
+    const float dt = std::clamp(std::chrono::duration<float>(now - last).count(), 0.0f, 0.1f);
+    last = now;
+    g_arm_wanted.store(real.tracked);
+    const bool free = real.tracked && g_arm_ready.load();
+    float weight = g_arm_free.load();
+    weight = std::clamp(weight + (free ? dt / 0.15f : -dt / 0.10f), 0.0f, 1.0f);
+    g_arm_free.store(weight);
+    if (real.tracked) {
+        hand = real.pose;
+    }
+    static bool was_free = false;
+    if ((weight > 0.0f) != was_free) {
+        was_free = weight > 0.0f;
+        LOG_INFO(Lib_Move, "Free arm: the {} arm {}", arm.name,
+                 was_free ? "follows the gun hand (the gun hangs)" : "is back on the gun");
+    }
+    if (weight <= 0.0f) {
+        return;
+    }
+    const Core::Vr::Vec3 on_gun{f[at], f[at + 1], f[at + 2]};
+    const Core::Vr::Vec3 to = place(hand.position);
+    // The hand's own turn keeps the offset the game has between the gun controller and its hand.
+    float* rr = f + arm.data_turn / 4;
+    const Core::Vr::Quat game_right = FromRotator(rr[0], rr[1], rr[2]);
+    const Core::Vr::Quat yaw{0.0f, 0.0f, std::sin(turn / 2), std::cos(turn / 2)};
+    const Core::Vr::Quat ours_gun = Core::Vr::Multiply(yaw, ToUnrealTurn(gun.pose.orientation));
+    const Core::Vr::Quat offset =
+        Core::Vr::Normalize(Core::Vr::Multiply(Core::Vr::Conjugate(ours_gun), game_right));
+    const Core::Vr::Quat ours_hand = Core::Vr::Normalize(
+        Core::Vr::Multiply(Core::Vr::Multiply(yaw, ToUnrealTurn(hand.orientation)), offset));
+    Core::Vr::Quat want = ours_hand;
+    if (game_right.x * want.x + game_right.y * want.y + game_right.z * want.z +
+            game_right.w * want.w <
+        0.0f) {
+        want = {-want.x, -want.y, -want.z, -want.w};
+    }
+    const float k = weight * weight * (3.0f - 2.0f * weight);
+    const Core::Vr::Quat mixed = Core::Vr::Normalize(
+        {game_right.x + (want.x - game_right.x) * k, game_right.y + (want.y - game_right.y) * k,
+         game_right.z + (want.z - game_right.z) * k, game_right.w + (want.w - game_right.w) * k});
+    f[at] = on_gun.x + (to.x - on_gun.x) * k;
+    f[at + 1] = on_gun.y + (to.y - on_gun.y) * k;
+    f[at + 2] = on_gun.z + (to.z - on_gun.z) * k;
+    ToRotator(mixed, rr);
+    static u32 n = 0;
+    if ((n++ % 600) == 0) {
+        LOG_INFO(Lib_Move,
+                 "Free arm: the {} hand at ({:.0f} {:.0f} {:.0f}), on the gun it would be at "
+                 "({:.0f} {:.0f} {:.0f}) ({:.0f}% free)",
+                 arm.name, f[at], f[at + 1], f[at + 2], on_gun.x, on_gun.y, on_gun.z, k * 100.0f);
+    }
+}
+
+static void PlaceFreeArm(u8* data, u64 anim) {
     auto& runtime = Core::Vr::Runtime::Instance();
     const Core::Vr::DeviceState head = runtime.GetHead();
-    const Core::Vr::DeviceState gun = runtime.GetMainHand(); // the right controller itself
+    const Core::Vr::DeviceState gun = runtime.GetMainHand(); // the gun hand's controller itself
     const Core::Vr::DeviceState hand = runtime.GetOffHand();
     if (head.sequence == 0 || !gun.tracked || !hand.tracked) {
         return;
@@ -4392,7 +5585,8 @@ static void PlaceLeftArm(u8* data, u64 anim) {
     float* f = reinterpret_cast<float*>(data);
     const Core::Vr::Vec3 head_ue{f[0], f[1], f[2]};
     const float head_yaw = f[4]; // HeadRotation.Yaw
-    const Core::Vr::Vec3 right_ue{f[0x68 / 4], f[0x68 / 4 + 1], f[0x68 / 4 + 2]};
+    const u32 gun_at = GunArm().data_place / 4;
+    const Core::Vr::Vec3 gun_ue{f[gun_at], f[gun_at + 1], f[gun_at + 2]};
     g_game_head_z.store(head_ue.z);
 
     // How far the struct's space is turned from ours, by the heading of the head.
@@ -4407,33 +5601,34 @@ static void PlaceLeftArm(u8* data, u64 anim) {
                               head_ue.z + d.z};
     };
 
-    // Only the player's own character: its right hand is about as far from its head as the
-    // right controller is from the headset. (The game's gun hand sits a little off the
+    // Only the player's own character: its gun hand is about as far from its head as the
+    // gun controller is from the headset. (The game's gun hand sits a little off the
     // controller, so this is loose.)
     const Core::Vr::Vec3 right_guess = place(gun.pose.position);
     const auto length = [](float x, float y, float z) { return std::sqrt(x * x + y * y + z * z); };
     const float ours = length(right_guess.x - head_ue.x, right_guess.y - head_ue.y,
                               right_guess.z - head_ue.z);
     const float theirs =
-        length(right_ue.x - head_ue.x, right_ue.y - head_ue.y, right_ue.z - head_ue.z);
+        length(gun_ue.x - head_ue.x, gun_ue.y - head_ue.y, gun_ue.z - head_ue.z);
     const float miss = std::abs(ours - theirs);
     static std::atomic<u32> calls{};
     const u32 n = calls.fetch_add(1);
-    // The left hand: where the game has the right one, plus how far the left controller is
-    // from the right one.
+    // The free hand: where the game has the gun hand, plus how far the free controller is from
+    // the gun one.
     const Core::Vr::Vec3 from_right = place(hand.pose.position);
-    const Core::Vr::Vec3 left{right_ue.x + from_right.x - right_guess.x,
-                              right_ue.y + from_right.y - right_guess.y,
-                              right_ue.z + from_right.z - right_guess.z};
+    const Core::Vr::Vec3 left{gun_ue.x + from_right.x - right_guess.x,
+                              gun_ue.y + from_right.y - right_guess.y,
+                              gun_ue.z + from_right.z - right_guess.z};
     if (n < 6 || n % 900 == 0) {
+        const u32 was = FreeArm().data_place / 4;
         LOG_INFO(Lib_Move,
-                 "Free arm: head ({:.0f} {:.0f} {:.0f}) yaw {:.0f}, right hand ({:.0f} {:.0f} "
-                 "{:.0f}) from head ours ({:.0f} {:.0f} {:.0f}) length off {:.0f} cm, left was "
+                 "Free arm: head ({:.0f} {:.0f} {:.0f}) yaw {:.0f}, {} hand ({:.0f} {:.0f} "
+                 "{:.0f}) from head ours ({:.0f} {:.0f} {:.0f}) length off {:.0f} cm, {} was "
                  "({:.0f} "
                  "{:.0f} {:.0f}) now ({:.0f} {:.0f} {:.0f})",
-                 head_ue.x, head_ue.y, head_ue.z, head_yaw, right_ue.x, right_ue.y, right_ue.z,
-                 right_guess.x, right_guess.y, right_guess.z, miss, f[6], f[7], f[8], left.x,
-                 left.y, left.z);
+                 head_ue.x, head_ue.y, head_ue.z, head_yaw, GunArm().name, gun_ue.x, gun_ue.y,
+                 gun_ue.z, right_guess.x, right_guess.y, right_guess.z, miss, FreeArm().name,
+                 f[was], f[was + 1], f[was + 2], left.x, left.y, left.z);
     }
     if (miss > 30.0f || theirs < 1.0f) {
         return; // someone else, or our idea of the space is wrong
@@ -4450,33 +5645,50 @@ static void PlaceLeftArm(u8* data, u64 anim) {
             g_map.head = {head.pose.position.x, head.pose.position.y, head.pose.position.z};
             g_map.head_rot = head.pose.orientation;
             g_map.gun = {gun.pose.position.x, gun.pose.position.y, gun.pose.position.z};
+            g_map.gun_rot = gun.pose.orientation;
+            g_map.gun_ue = gun_ue;
+            // The game draws the free hand from its own gun hand, which is not where the gun
+            // controller is (live, 21 Dec: 10 to 17 cm above it), so the hand the player sees is
+            // that far from the free controller.
+            const Core::Vr::Vec3 seen = StructToTracker({gun_ue.x - right_guess.x,
+                                                         gun_ue.y - right_guess.y,
+                                                         gun_ue.z - right_guess.z});
+            g_seen_shift[0].store(seen.x);
+            g_seen_shift[1].store(seen.y);
+            g_seen_shift[2].store(seen.z);
+            g_seen_shift_ms.store(RackNowMs());
         }
     }
+    // The hand that throws: the free one, or the gun hand when it holds the equipment (the gun
+    // hanging).
+    const Core::Vr::DeviceState free_gun = runtime.GetFreeGunHand();
+    const Core::Vr::DeviceState& thrower =
+        g_equipment_gun_hand.load() && free_gun.tracked ? free_gun : hand;
     if (anim != 0) {
         TendWeapon(anim);
-        g_last_left_hand = {hand.pose.position.x, hand.pose.position.y, hand.pose.position.z};
+        g_last_left_hand = {thrower.pose.position.x, thrower.pose.position.y,
+                            thrower.pose.position.z};
         g_have_left_hand = true;
-        PlaceGrenadeSpot(g_last_left_hand);
+        if (FullModeWanted()) {
+            PlaceGrenadeSpot(g_last_left_hand);
+        }
         // The gun hand's forearm twist (17 Dec, G: twisting the gun hand, the gun goes through
-        // the forearm). The game has RightHandTwist (input +0x80), RightHandTwistTarget (anim
-        // +0x494), MaxHandTwist (+0xd84) and ArmTwistScale (+0xda4). Logged every 2 s, and
-        // arm_twist.txt "max scale" (0 = leave the game's) sets the last two, live.
+        // the forearm). The game has RightHandTwist (input +0x80; the left one's +0x30, after its
+        // turn), RightHandTwistTarget (anim +0x494; the left one's +0x444, after its IK switch),
+        // MaxHandTwist (+0xd84) and ArmTwistScale (+0xda4). Logged every 2 s, and arm_twist.txt
+        // "max scale" (0 = leave the game's) sets the last two, live.
         static u32 twist_tick = 0;
         static float want_max = 0.0f, want_scale = 0.0f;
         if ((twist_tick % 180) == 0) {
-            if (const char* base = std::getenv("LOCALAPPDATA")) {
-                const std::string path =
-                    std::string{base} + "\\com.fzh-resurrection.launcher\\arm_twist.txt";
-                float a = 0.0f, b = 0.0f;
-                if (FILE* file = std::fopen(path.c_str(), "r")) {
-                    if (std::fscanf(file, "%f %f", &a, &b) != 2) {
-                        a = b = 0.0f;
-                    }
-                    std::fclose(file);
+            float a = 0.0f, b = 0.0f;
+            if (FILE* file = OpenTuningFile("arm_twist.txt")) {
+                if (std::fscanf(file, "%f %f", &a, &b) != 2) {
+                    a = b = 0.0f;
                 }
-                want_max = a;
-                want_scale = b;
+                std::fclose(file);
             }
+            want_max = a;
+            want_scale = b;
         }
         if (Readable(anim, 0xdb0)) {
             float* max_twist = reinterpret_cast<float*>(anim + 0xd84);
@@ -4484,7 +5696,8 @@ static void PlaceLeftArm(u8* data, u64 anim) {
             if ((twist_tick % 120) == 0) {
                 LOG_INFO(Lib_Move,
                          "Arm twist: input {:.1f}, target {:.1f}, max {:.1f}, scale {:.2f}",
-                         f[0x80 / 4], *reinterpret_cast<const float*>(anim + 0x494), *max_twist,
+                         f[GunArm().data_turn / 4 + 3],
+                         *reinterpret_cast<const float*>(anim + GunArm().ik + 4), *max_twist,
                          *twist_scale);
             }
             if (want_max > 0.0f && std::isfinite(want_max)) {
@@ -4497,23 +5710,26 @@ static void PlaceLeftArm(u8* data, u64 anim) {
         ++twist_tick;
     }
     if (anim != 0 && (n < 6 || n % 300 == 0)) {
-        // What the arm actually aimed at last frame (LeftHandTransformTarget's location, after
-        // the blueprint ran) against what the native update put there (+0x600).
+        // What the free arm actually aimed at last frame (its hand's transform target's location,
+        // after the blueprint ran) against what the native update put there (+0x600, the left
+        // arm's).
+        const Arm& arm = FreeArm();
         const u8* a = reinterpret_cast<const u8*>(anim);
-        const float* target = reinterpret_cast<const float*>(a + 0x420);
+        const float* target = reinterpret_cast<const float*>(a + arm.target_place);
         const float* native = reinterpret_cast<const float*>(a + 0x600);
         LOG_INFO(Lib_Move,
                  "Free arm: last target ({:.0f} {:.0f} {:.0f}) native ({:.0f} {:.0f} {:.0f}) "
                  "armIK {} handPose {} holding {} scales {:.2f} {:.2f}",
-                 target[0], target[1], target[2], native[0], native[1], native[2], a[0x440],
-                 a[0x5a4], a[0x5a5], *reinterpret_cast<const float*>(a + 0x44c),
-                 *reinterpret_cast<const float*>(a + 0x450));
+                 target[0], target[1], target[2], native[0], native[1], native[2], a[arm.ik],
+                 a[arm.holding - 1], a[arm.holding],
+                 *reinterpret_cast<const float*>(a + arm.upper_scale),
+                 *reinterpret_cast<const float*>(a + arm.lower_scale));
     }
     {
-        // Turns: the game's right hand, and ours worked out from it. The hand's own axes sit
-        // off the controller's; take that offset from the right hand (style 1) or its mirror
+        // Turns: the game's gun hand, and the free one worked out from it. The hand's own axes
+        // sit off the controller's; take that offset from the gun hand (style 1) or its mirror
         // image (style 2).
-        const float* rr = f + 0x74 / 4; // RightHandRotation (pitch, yaw, roll)
+        const float* rr = f + GunArm().data_turn / 4; // its rotation (pitch, yaw, roll)
         const Core::Vr::Quat game_right = FromRotator(rr[0], rr[1], rr[2]);
         const Core::Vr::Quat yaw{0.0f, 0.0f, std::sin(turn / 2), std::cos(turn / 2)};
         const Core::Vr::Quat ours_right =
@@ -4525,36 +5741,41 @@ static void PlaceLeftArm(u8* data, u64 anim) {
         if (ArmTurnStyle() == 2) {
             offset = {-offset.x, offset.y, -offset.z, offset.w}; // mirrored across the hand
         }
-        std::lock_guard lock{g_left_mutex};
-        g_left[0] = left.x;
-        g_left[1] = left.y;
-        g_left[2] = left.z;
-        g_left_rot = Core::Vr::Normalize(Core::Vr::Multiply(ours_left, offset));
-        g_raw_left = hand.pose.orientation;
+        std::lock_guard lock{g_free_mutex};
+        g_free[0] = left.x;
+        g_free[1] = left.y;
+        g_free[2] = left.z;
+        g_free_rot = Core::Vr::Normalize(Core::Vr::Multiply(ours_left, offset));
+        g_raw_free = thrower.pose.orientation;
         g_raw_gun = gun.pose.orientation;
         g_raw_ok = true;
-        g_right[0] = right_ue.x;
-        g_right[1] = right_ue.y;
-        g_right[2] = right_ue.z;
-        g_right_rot = game_right;
-        g_left_valid = true;
+        g_gun[0] = gun_ue.x;
+        g_gun[1] = gun_ue.y;
+        g_gun[2] = gun_ue.z;
+        g_gun_rot = game_right;
+        g_free_valid = true;
     }
     // (The struct is left alone now, so the anim's own target stays the game's choice -- the
-    // gun's grip when it reaches for it -- until HoldLeftBlend reads it and puts ours in.)
+    // gun's grip when it reaches for it -- until HoldFreeArm reads it and puts ours in.)
+    if (FullModeWanted()) {
+        FreeGunArm(f, free_gun, gun, place, turn);
+    }
 }
 
 s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64 extra) {
     LOG_TRACE(Lib_Move, "called");
     if (handle == ArmMagic && info != nullptr) {
-        PlaceLeftArm(reinterpret_cast<u8*>(info), extra);
+        PlaceFreeArm(reinterpret_cast<u8*>(info), extra);
         return ORBIS_OK;
     }
     if (handle == BlendMagic) {
-        HoldLeftBlend(reinterpret_cast<u8*>(info));
+        if (GunHandRight()) {
+            HoldFreeArm(reinterpret_cast<u8*>(info));
+        }
         return ORBIS_OK;
     }
     if (handle == EndMagic) {
-        EndLeftArm(reinterpret_cast<u8*>(info));
+        EndOfUpdate(reinterpret_cast<u8*>(info));
         return ORBIS_OK;
     }
     if (handle == ArcMagic) {
@@ -4596,11 +5817,11 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
         }
         Core::Vr::Quat ql, qg;
         {
-            std::lock_guard lock{g_left_mutex};
+            std::lock_guard lock{g_free_mutex};
             if (!g_raw_ok) {
                 return ORBIS_OK;
             }
-            ql = g_raw_left;
+            ql = g_raw_free;
             qg = g_raw_gun;
         }
         const Core::Vr::Vec3 aim =
@@ -4619,7 +5840,7 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
         // the left controller turns it.
         static bool have_local = false;
         static Core::Vr::Vec3 local{1.0f, 0.0f, 0.0f};
-        if (!g_grenade_held.load()) {
+        if (!g_equipment_held.load()) {
             have_local = false;
         }
         if (!have_local) {
@@ -4702,8 +5923,8 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
                                    "({:.1f} {:.1f} {:.1f})",
                          s[0], s[1], s[2], s[3], s[4], s[5], s[6]);
             }
-            LOG_INFO(Lib_Move, "Grenade THROW: game right hand ({:.1f} {:.1f} {:.1f})", g_right[0],
-                     g_right[1], g_right[2]);
+            LOG_INFO(Lib_Move, "Grenade THROW: game right hand ({:.1f} {:.1f} {:.1f})", g_gun[0],
+                     g_gun[1], g_gun[2]);
             if (g_have_left_hand) {
                 if (const auto w = ToWorld(g_last_left_hand)) {
                     LOG_INFO(Lib_Move, "Grenade THROW: left hand in the world ({:.1f} {:.1f} {:.1f})",
@@ -4723,9 +5944,6 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
             InstallThrowLog(pawn);
             InstallArcStart();
         }
-        if (pawn == g_grenade_pawn.load()) {
-            g_spot_resets.fetch_add(1);
-        }
         if (pawn == g_grenade_pawn.load() && g_have_left_hand) {
             PlaceGrenadeSpot(g_last_left_hand);
             if ((seen++ % 120) == 0) {
@@ -4741,7 +5959,7 @@ s32 PS4_SYSV_ABI sceMoveGetDeviceInfo(s32 handle, OrbisMoveDeviceInfo* info, u64
         return ORBIS_MOVE_ERROR_INVALID_ARG;
     }
     Probe("device info", handle);
-    if (FakeMove()) {
+    if (FullModeWanted()) {
         *info = {};
         info->sphere_radius = 0.0225f;
         return ORBIS_OK;
@@ -4765,7 +5983,7 @@ s32 PS4_SYSV_ABI sceMoveReadStateLatest(s32 handle, OrbisMoveData* data) {
                      __builtin_return_address(0));
         }
     }
-    if (FakeMove() && __builtin_return_address(0) == reinterpret_cast<void*>(0x8001ab090ULL)) {
+    if (FullModeWanted() && __builtin_return_address(0) == reinterpret_cast<void*>(0x8001ab090ULL)) {
         // Firewall's Move input device: its update loop keeps `this` at rbp-0xb8, and its
         // frame is rbp-0xe0, so `this` sits 0x30 above our return address slot.
         static std::atomic<u32> dumps{};
@@ -4802,8 +6020,9 @@ s32 PS4_SYSV_ABI sceMoveReadStateLatest(s32 handle, OrbisMoveData* data) {
             }
         }
     }
-    MenuTick();
-    if (FakeMove()) {
+    TendLeftovers();
+    if (FullModeWanted()) {
+        TendModeState();
         HostState(data);
         return ORBIS_OK;
     }
@@ -4820,7 +6039,7 @@ s32 PS4_SYSV_ABI sceMoveReadStateRecent(s32 handle, s64 timestamp, OrbisMoveData
         return ORBIS_MOVE_ERROR_INVALID_ARG;
     }
     Probe("read recent", handle);
-    if (FakeMove()) {
+    if (FullModeWanted()) {
         HostState(data);
         *out_count = 1;
         return ORBIS_OK;

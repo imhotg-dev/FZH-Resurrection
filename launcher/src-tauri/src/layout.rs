@@ -75,6 +75,11 @@ impl Layout {
     pub fn settings_json(&self) -> PathBuf {
         self.data.join("settings.json")
     }
+    /// Files that tune the emulator's mods by hand (grip_shift.txt, dust.txt, ...), read only
+    /// when present (`SHADPS4_VR_TUNING_DIR`). Never created by the launcher.
+    pub fn tuning_dir(&self) -> PathBuf {
+        self.data.join("tuning")
+    }
     /// Launcher-only account preferences: last Online ID, avatar choice. Never the password.
     pub fn account_json(&self) -> PathBuf {
         self.data.join("account.json")

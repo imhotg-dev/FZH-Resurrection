@@ -83,18 +83,6 @@ code,.code{font-family:var(--mono);font-size:11.5px;color:var(--t2)}
   linear-gradient(160deg,#1b1b20,#0e0e11 60%)}
 .art svg{position:absolute;inset:0;width:100%;height:100%}
 .art.pic{background-size:cover;background-position:50% 58%;background-repeat:no-repeat}
-.art.pic .pulse{position:absolute;inset:0;background-size:cover;background-position:50% 58%;background-repeat:no-repeat;opacity:0}
-.art.pic .spark{position:absolute;left:0;right:auto;bottom:auto;width:100%;height:auto;aspect-ratio:1376/768;top:58%;transform:translateY(-58%);fill:none;stroke:#ffffff;stroke-width:4.5;stroke-linecap:round;filter:drop-shadow(0 0 3px #29e0ff) drop-shadow(0 0 10px #29e0ff) drop-shadow(0 0 18px #29e0ff);opacity:0;pointer-events:none}
-.art.pic .spark path{stroke-dasharray:22 78}
-.art.pic.intro .spark{opacity:1} .art.pic .spark g{opacity:0}
-.art.pic.intro .spark .s1{animation:spark-a 11s linear var(--e,0s) both}
-.art.pic.intro .spark .s2{animation:spark-b 11s linear var(--e,0s) both}
-.art.pic.intro .spark path{animation:spark-run 1.4s linear infinite}
-.art.pic.intro .pulse{animation:outline-up 11s ease-out var(--e,0s) both}
-@keyframes spark-run{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
-@keyframes spark-a{0%{opacity:0}4%{opacity:1}33%{opacity:1}40%{opacity:0}100%{opacity:0}}
-@keyframes spark-b{0%,33%{opacity:0}38%{opacity:1}70%{opacity:1}78%{opacity:0}100%{opacity:0}}
-@keyframes outline-up{0%,34%{opacity:0}40%{opacity:1}43%{opacity:.35}46%{opacity:1}82%{opacity:1}100%{opacity:0}}
 .art p{position:absolute;left:14px;bottom:11px;right:14px;margin:0;font-size:11.5px;color:var(--t2);line-height:1.35}
 .art p b{display:block;color:var(--tx);font-weight:600;font-size:12px}
 .wc{display:flex;gap:2px;color:var(--t3)} .wc span{width:30px;height:24px;display:grid;place-items:center;border-radius:6px}
@@ -277,8 +265,8 @@ code,.code{font-family:var(--mono);font-size:11.5px;color:var(--t2)}
 .b-fi small{display:block;color:var(--t3);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .av.sm{width:24px;height:24px;font-size:9.5px;position:relative}
 .av.sm:after{content:"";position:absolute;right:-2px;bottom:-2px;width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 2px #0a0a0b}
-.b-all{display:flex;align-items:center;gap:6px;margin:4px 12px 0;padding:0;border:0;background:none;color:var(--acc);font-size:12px;font-weight:600}
-.b-all:hover{text-decoration:underline}
+.b-all{display:flex;align-items:center;justify-content:space-between;gap:6px;width:calc(100% - 8px);margin:6px 4px 0;padding:7px 8px;border:0;border-radius:7px;background:none;color:var(--t2);font-size:12px;font-weight:600;white-space:nowrap;text-align:left}
+.b-all:hover{background:rgba(255,255,255,.05);color:var(--tx)}
 .b-chips{display:flex;align-items:center;gap:4px;padding:10px 4px 0;margin-top:6px;border-top:1px solid var(--ln)}
 .b-chips .b-chip{min-width:0;margin-right:auto}
 .b-chip .tx{min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -400,3 +388,10 @@ code,.code{font-family:var(--mono);font-size:11.5px;color:var(--t2)}
 .b-dlg .ck{padding:4px 0}
 .b-code{margin:4px 0 10px;padding:12px 14px;border:1px solid var(--ln2);border-radius:8px;background:var(--s2);font-family:var(--mono);font-size:19px;letter-spacing:.08em;text-align:center;color:var(--tx);user-select:all;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.tog i{transition:none}}
+/* Boxes flow into two balanced columns. */
+.b-two,.b-two.even{display:block;columns:2;column-gap:12px}
+.b-two .b-col{display:contents}
+.b-two .b-col>*,.b-two>:not(.b-col){break-inside:avoid;margin:0 0 12px}
+.b-two.even .b-rows{flex:none}
+.b-regions{display:grid;grid-template-columns:1fr 1fr;gap:6px 40px}
+.b-regions h6{padding:8px 0 4px}

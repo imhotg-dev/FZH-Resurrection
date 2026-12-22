@@ -1,4 +1,4 @@
-import { errorMessage, type ExternalLink, type PickKind } from "../backend";
+import { DEFAULT_SETTINGS, errorMessage, type ExternalLink, type PickKind } from "../backend";
 import { setLang, t, th, tr } from "../i18n";
 import {
   attempt,
@@ -261,6 +261,8 @@ async function onClick(e: MouseEvent): Promise<void> {
     return;
   } else if ((b = q("[data-k][data-v]"))) {
     if (isKey(b.dataset.k)) setSetting(b.dataset.k, b.dataset.v);
+  } else if ((b = q("[data-reset]"))) {
+    for (const k of (b.dataset.reset ?? "").split(",")) if (isKey(k)) setSetting(k, DEFAULT_SETTINGS[k]);
   } else if ((b = q("[data-t]"))) {
     const k = b.dataset.t;
     if (isKey(k)) setSetting(k, !S[k]);

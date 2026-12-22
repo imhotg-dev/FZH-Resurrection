@@ -47,14 +47,10 @@ public:
         float grip_pulled_out{0.15f};
         /// With the magazine well known, a magazine is only taken within this distance of it.
         float pull_at_well{0.15f};
-        /// The charging handle / slide, in the gun hand's own axes (+Y up, +Z back towards the
-        /// player): taken within `rack_reach`, racked once pulled back `rack_pull`.
-        Vec3 rack_spot{0.0f, 0.07f, 0.04f};
-        float rack_reach{0.12f};
-        float rack_pull{0.06f};
         /// Measured in the game (the magazine seen in the hand to its place on the gun): in
-        /// within this, held; within `let_go_game_well` when let go.
-        float game_well{0.08f};
+        /// within this, held; within `let_go_game_well` when let go. (21 Dec, bench: with the free
+        /// arm keeping the hand on the gun's surface, the magazine's top came no nearer than 11 cm.)
+        float game_well{0.12f};
         float let_go_game_well{0.20f}; // 17 Dec: a full one let go at 19 cm was lost
         float well{0.10f}; // (12 cm took a pistol's from passing by on the way up; 7 too few)
         float let_go_well{0.16f};
@@ -84,10 +80,6 @@ public:
         bool let_go_in{};
         /// A fresh magazine went in while held: how far from the magazine well, metres.
         float in_at{-1.0f};
-        /// The charging handle / slide was pulled.
-        bool racked{};
-        /// A squeeze while a rack was wanted: how far from the handle, metres.
-        float rack_squeeze_at{-1.0f};
     };
 
     ManualReload() = default;
@@ -169,47 +161,18 @@ public:
             grip_taken = true;
         }
 
-        // The charging handle / slide (17 Dec): wanted after a magazine went into a gun with an
-        // empty chamber. A squeeze by the top of the gun, then the hand pulled back along it.
-        if (stage == Stage::Loaded && needs_rack) {
-            if (fresh && turn) {
-                const Vec3 h = Rotate(*turn, settings.rack_spot);
-                const Vec3 spot = rack_world ? *rack_world
-                                             : Vec3{weapon->x + h.x, weapon->y + h.y,
-                                                    weapon->z + h.z};
-                result.rack_squeeze_at = Distance(*other, spot);
-                if (Distance(*other, spot) <= settings.rack_reach) {
-                    racking = true;
-                    rack_from = Rotate(Conjugate(*turn), Vec3{other->x - weapon->x,
-                                                              other->y - weapon->y,
-                                                              other->z - weapon->z});
-                    grip_taken = true;
-                    result.buzz = Buzz::OtherHand;
-                }
-            }
-            if (racking) {
-                if (!squeezed || !turn) {
-                    racking = false;
-                } else {
-                    const Vec3 now = Rotate(Conjugate(*turn), Vec3{other->x - weapon->x,
-                                                                   other->y - weapon->y,
-                                                                   other->z - weapon->z});
-                    // Back along the gun (+Z of the controller is towards the player).
-                    if (now.z - rack_from.z >= settings.rack_pull) {
-                        racking = false;
-                        result.racked = true;
-                        result.buzz = Buzz::BothHands;
-                    }
-                }
-                result.grip_taken = grip_taken;
-                return result;
-            }
-        } else {
-            racking = false;
-        }
-
         switch (stage) {
         case Stage::Loaded:
+            if (fresh && shell_from_pouch) {
+                // A gun loaded a shell at a time has no magazine to take out first: a shell from
+                // the pouch goes straight in.
+                stage = Stage::Carrying;
+                grabbed_at = *other;
+                left_chest = false;
+                grip_taken = true;
+                result.buzz = Buzz::OtherHand;
+                break;
+            }
             if (fresh && (on_front_grip || (to_weapon > settings.near_weapon && near_gun))) {
                 // Holding the gun's front grip (or just short of it): a squeeze there does
                 // nothing (no magazine, no grenade), unless the hand then pulls away still
@@ -218,7 +181,7 @@ public:
                 grip_pull = pull_by_hand && seconds >= just_in_until && !need_release;
                 grabbed_at = {other->x - weapon->x, other->y - weapon->y, other->z - weapon->z};
                 if (turn) {
-                    well_local = Rotate(Conjugate(*turn), grabbed_at);
+                    well_local = Rotate(Back(*turn), grabbed_at);
                     well_known = true;
                 }
             } else if (fresh && to_weapon <= settings.near_weapon &&
@@ -241,7 +204,7 @@ public:
                 grabbed_at = {other->x - weapon->x, other->y - weapon->y, other->z - weapon->z};
                 if (turn) {
                     // Where the magazine sits, on the weapon itself (it turns with it).
-                    well_local = Rotate(Conjugate(*turn), grabbed_at);
+                    well_local = Rotate(Back(*turn), grabbed_at);
                     well_known = true;
                 }
                 grip_taken = true;
@@ -407,25 +370,10 @@ public:
         pull_by_hand = allowed;
     }
 
-    /// The gun waits to be racked (its chamber is empty).
-    void SetNeedsRack(bool needed) {
-        needs_rack = needed;
-    }
-
-    /// Where this gun's charging handle / slide is (17 Dec: the first guess sat at the wrist,
-    /// on its right; the rifle's handle is up by its ammo counter).
-    void SetRackSpot(const Vec3& spot) {
-        settings.rack_spot = spot;
-    }
-
-    /// Where the gun's own charging handle / slide is, found in the game (none: the guess).
-    void SetRackWorld(const std::optional<Vec3>& spot) {
-        rack_world = spot;
-    }
-
-    /// Where the charging handle / slide is, from the gun hand, in its own axes.
-    Vec3 RackSpot() const {
-        return settings.rack_spot;
+    /// The gun is loaded a shell at a time, has room for more, and the hand is at the pouch: a
+    /// squeeze there takes a shell with the gun still loaded.
+    void SetShellFromPouch(bool at_pouch) {
+        shell_from_pouch = at_pouch;
     }
 
     /// How the weapon hand is turned this update (none when not seen).
@@ -504,9 +452,13 @@ private:
         if (!turn) {
             return moved.y <= -settings.grip_pulled_out;
         }
-        const Vec3 local = Rotate(Conjugate(*turn), moved);
+        const Vec3 local = Rotate(Back(*turn), moved);
         return local.y <= -settings.grip_pulled_out &&
                std::abs(local.y) >= std::sqrt(local.x * local.x + local.z * local.z);
+    }
+
+    static Quat Back(const Quat& q) {
+        return {-q.x, -q.y, -q.z, q.w};
     }
 
     static float Distance(const Vec3& a, const Vec3& b) {
@@ -529,11 +481,8 @@ private:
     float let_go_limit{0.20f};
     std::optional<Quat> turn;
     std::optional<float> game_well;
-    bool needs_rack{};
-    std::optional<Vec3> rack_world;
     bool pull_by_hand{true};
-    bool racking{};
-    Vec3 rack_from{};
+    bool shell_from_pouch{};
     Vec3 well_local{};
     bool well_known{};
     static constexpr unsigned Wells = 16;

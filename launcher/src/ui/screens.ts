@@ -4,6 +4,7 @@ import {
   AV,
   avatar,
   box,
+  boxReset,
   btnRow,
   cacheBox,
   esc,
@@ -26,7 +27,7 @@ import {
   updBanner,
 } from "./components";
 import { I } from "./icons";
-import { BIND_KEYS, GRIP_KEYS, SERVICES, licences, type ScreenId } from "./meta";
+import { BIND_KEYS, GRIP_KEYS, SERVICES, fixedControls, licences, type ScreenId } from "./meta";
 import { APP, DP, F, PR, S, SAVED, UPD, app, srvName } from "./state";
 
 /** The recovery email is hidden until shadNet can use it; the code path stays. */
@@ -81,7 +82,7 @@ export const SCREENS: Record<ScreenId, () => string> = {
   graphics() {
     return (
       head(th("screen.graphics.title"), th("screen.graphics.subtitle")) +
-      `<div class="b-two" style="margin-top:22px"><div class="b-col">${box(th("screen.graphics.smoothness"), ["frameRate", "asyncShaders"])}${box(th("screen.graphics.image"), ["pixelDensity", "sharpness", "brightness", "fovSource", "fieldOfView"])}${memoryBox()}</div><div class="b-col">${box(th("screen.graphics.quality"), ["shadowQuality", "anisotropicFiltering", "antialiasing"])}${box(th("screen.graphics.lighting"), ["shadowResolution", "shadowDistance", "viewDistance", "ambientOcclusion", "reflections", "detailMode", "texturePool", "effects"])}${cacheBox()}${box(th("screen.graphics.diagnostics"), ["fpsCounter", "frameStats"])}</div></div>`
+      `<div class="b-two" style="margin-top:22px"><div class="b-col">${boxReset(th("screen.graphics.smoothness"), ["frameRate", "asyncShaders"])}${boxReset(th("screen.graphics.image"), ["pixelDensity", "sharpness", "cleanPicture", "brightness", "fovSource", "fieldOfView"])}${memoryBox()}</div><div class="b-col">${boxReset(th("screen.graphics.quality"), ["shadowQuality", "anisotropicFiltering", "antialiasing"])}${boxReset(th("screen.graphics.lighting"), ["shadowResolution", "shadowDistance", "viewDistance", "ambientOcclusion", "reflections", "detailMode", "texturePool", "effects"])}${boxReset(th("screen.graphics.atmosphere"), ["dust"])}${cacheBox()}${boxReset(th("screen.graphics.diagnostics"), ["fpsCounter", "frameStats"])}</div></div>`
     );
   },
 
@@ -93,16 +94,22 @@ export const SCREENS: Record<ScreenId, () => string> = {
       head(th("screen.gamepad.title"), th("screen.gamepad.subtitle")) +
       `<div class="b-two" style="margin-top:22px"><div class="b-col"><div class="b-rows"><div class="b-calh"><h6>${th("screen.gamepad.calibration")}</h6>${btn("data-grip", "screen.gamepad.reset", "btn sm")}</div>
    ${GRIP_KEYS.map((k) => row(k)).join("")}</div>${box(th("screen.gamepad.movement"), ["walkDirection"])}</div>
-   <div class="b-col"><div class="b-rows"><div class="b-calh"><h6>${th("screen.gamepad.bindings")}</h6>${btn("data-binds", "screen.gamepad.bindingsReset", "btn sm")}</div>
+   <div class="b-col">${
+     SAVED.modManualReload
+       ? `<div class="b-rows"><h6>${th("screen.gamepad.fixed")}</h6>${row("gunHand")}<p class="b-note b-sub">${th(S.gunHand === "left" ? "screen.gamepad.fixedNoteLeft" : "screen.gamepad.fixedNote")}</p>${fixedControls(S.gunHand === "left")
+           .map(([input, button, note]) => btnRow(esc(input), esc(note), `<b>${esc(button)}</b>`))
+           .join("")}`
+       : `<div class="b-rows"><div class="b-calh"><h6>${th("screen.gamepad.bindings")}</h6>${btn("data-binds", "screen.gamepad.bindingsReset", "btn sm")}</div>
    <p class="b-note b-sub">${th("screen.gamepad.bindingsNote")}</p>${BIND_KEYS.map((k) => row(k)).join("")}${row("dpadShift")}
-   ${warning(new Set(used).size !== used.length, "screen.gamepad.duplicate")}${warning(used.length !== bound.length, "screen.gamepad.unbound")}<p class="b-note b-sub">${th("screen.gamepad.viewReset")}</p></div></div></div>`
+   ${warning(new Set(used).size !== used.length, "screen.gamepad.duplicate")}${warning(used.length !== bound.length, "screen.gamepad.unbound")}`
+   }<p class="b-note b-sub">${th("screen.gamepad.viewReset")}</p></div></div></div>`
     );
   },
 
   mods() {
     return (
       head(th("screen.mods.title"), th("screen.mods.subtitle")) +
-      `<div class="b-two even" style="margin-top:22px"><div class="b-col">${box(th("screen.mods.comfort"), ["modFreeTurn"])}</div><div class="b-col">${box(th("screen.mods.aiming"), ["modTwoHandAim"])}${box(th("screen.mods.weapons"), ["modManualReload", "modGripDoubleLock"])}${box(th("screen.mods.interface"), ["modControllerIcons"])}</div></div>`
+      `<div class="b-two even" style="margin-top:22px"><div class="b-col">${box(th("screen.mods.comfort"), ["modFreeTurn"])}${box(th("screen.mods.interface"), ["modControllerIcons"])}</div><div class="b-col">${box(th("screen.mods.vrControls"), ["modManualReload"])}</div></div>`
     );
   },
 
@@ -171,6 +178,7 @@ export const SCREENS: Record<ScreenId, () => string> = {
     }</div>
     <div class="b-rows b-pad"><h6>${th("screen.about.compatibility")}</h6><p class="b-note">${th("screen.about.compatibilityNote", { app: APP })}</p></div>
     <div class="b-rows"><h6>${th("screen.about.help")}</h6>${btnRow(th("screen.about.discordRow"), th("screen.about.discordNote"), `<button class="btn" data-link="discord">${th("screen.about.discordBtn")}</button>`)}${btnRow(th("screen.about.reportRow"), th("screen.about.reportNote"), btn("data-report", "screen.about.reportBtn"))}${btnRow(th("screen.about.setupRow"), th("screen.about.setupNote"), btn("data-wizard", "screen.about.setupBtn"))}</div></div>
+   <div class="b-rows"><h6>${th("screen.about.contributors")}</h6>${btnRow("imhotg-dev", th("screen.about.contributorImhotg"), `<button class="btn" data-link="imhotg">GitHub</button>`)}</div>
    <div class="b-rows b-pad"><h6>${th("screen.about.openSource")}</h6>${licences()
      .map(([n, l]) => `<div class="b-lic"><b>${esc(n.replace("{commit}", commit))}</b><span>${esc(l)}</span></div>`)
      .join("")}

@@ -270,12 +270,17 @@ Vec3 Runtime::DirectionToTracker(const Vec3& host) const {
 
 void Runtime::PlaceHead() {
     const u64 sequence = head.sequence + 1;
-    // The eyes sit about 10 cm above and 8 cm in front of the neck: pitched down, they drop by
-    // what that offset loses in height. Everything is raised by it (head and hands alike, so
-    // nothing moves against anything else). Only for looking down, never up.
+    // In the full VR mode (SHADPS4_VR_FULL_MODE=1): the eyes sit about 10 cm above and 8 cm in
+    // front of the neck: pitched down, they drop by what that offset loses in height. Everything
+    // is raised by it (head and hands alike, so nothing moves against anything else). Only for
+    // looking down, never up.
+    static const bool lift = [] {
+        const char* value = std::getenv("SHADPS4_VR_FULL_MODE");
+        return value != nullptr && value[0] == '1';
+    }();
     {
         const Vec3 eyes = Rotate(host_head.pose.orientation, {0.0f, 0.10f, -0.08f});
-        head_lift = host_head.tracked ? std::max(0.0f, 0.10f - eyes.y) : 0.0f;
+        head_lift = lift && host_head.tracked ? std::max(0.0f, 0.10f - eyes.y) : 0.0f;
     }
     head = host_head;
     head.pose.position = PositionToTracker(host_head.pose.position);
@@ -984,6 +989,21 @@ void Runtime::UpdateMainHand(const DeviceState& host_state) {
         Normalize(Multiply(Conjugate(seat_yaw), host_state.pose.orientation));
     main_hand.sequence = sequence;
     main_hand.tracked = true;
+}
+
+void Runtime::UpdateFreeGunHand(const DeviceState& host_state) {
+    std::scoped_lock lock{mutex};
+    const u64 sequence = free_gun_hand.sequence + 1;
+    free_gun_hand = host_state;
+    free_gun_hand.pose.position = PositionToTracker(host_state.pose.position);
+    free_gun_hand.pose.orientation =
+        Normalize(Multiply(Conjugate(seat_yaw), host_state.pose.orientation));
+    free_gun_hand.sequence = sequence;
+}
+
+DeviceState Runtime::GetFreeGunHand() {
+    std::scoped_lock lock{mutex};
+    return free_gun_hand.sequence != 0 && free_gun_hand.tracked ? free_gun_hand : DeviceState{};
 }
 
 DeviceState Runtime::GetMainHand() {

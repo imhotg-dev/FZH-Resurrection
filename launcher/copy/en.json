@@ -131,15 +131,15 @@
       "image": "Image",
       "quality": "Quality",
       "lighting": "Lighting and detail",
-      "diagnostics": "Diagnostics"
+      "diagnostics": "Diagnostics",
+      "atmosphere": "Atmosphere"
     },
     "mods": {
       "title": "Mods",
       "subtitle": "Optional changes to the game. All off by default.",
       "comfort": "Comfort",
-      "aiming": "Aiming",
-      "weapons": "Weapons",
-      "interface": "Interface"
+      "interface": "Interface",
+      "vrControls": "VR controls"
     },
     "gamepad": {
       "title": "Controllers",
@@ -152,7 +152,42 @@
       "bindingsReset": "Restore defaults",
       "duplicate": "Two game buttons use the same controller button: pressing it presses both.",
       "unbound": "A game button set to None cannot be pressed in the game.",
-      "viewReset": "Both sticks pressed in together recentre the view."
+      "viewReset": "Both sticks pressed in together recentre the view.",
+      "fixed": "Full VR controls",
+      "fixedNote": "Full VR controls are on (Mods screen), so the button map does not apply. Gun in the right hand. Equipment: squeeze the left grip at the left of your chest for the first slot, at the right for the second; let go to throw or place, let go back in the same place to cancel. A placed C4 is set off with the left trigger while you hold it there. After death or in Eagle Eye the right stick switches cameras, down leaves, and A shows the next objective.",
+      "fixedRows": [
+        ["Right trigger", "R2", "Fire, only with the gun in your hand."],
+        ["Right grip", "Nothing", "Hold it to keep the gun in your hand; let go and the rifle hangs on your chest, the pistol in its holster. Squeeze at the chest for the rifle, at the hip for the pistol."],
+        ["Left grip", "Nothing by itself", "Grabs: front grip, magazines, charging handle, equipment, detonator, things to interact with."],
+        ["Left trigger", "L1", "With the left hand on the front grip of a rifle with an underbarrel weapon, fires it. Also the detonator's trigger. Otherwise nothing."],
+        ["B", "Square", "Magazine release."],
+        ["A", "Cross", "Interact, always available."],
+        ["Y", "Triangle", "Next weapon."],
+        ["X", "R1", "Wrist tablet pages."],
+        ["Left stick and click", "Move, L3", "Click to sprint."],
+        ["Right stick left or right", "Turn", "Unchanged."],
+        ["Right stick click", "R3", "Melee."],
+        ["Right stick down", "Circle", "Crouch: one press for each push."],
+        ["Right stick up", "D-pad", "Weapon attachment on and off."],
+        ["Menu", "Options", "Unchanged."]
+      ],
+      "fixedNoteLeft": "Full VR controls are on (Mods screen), so the button map does not apply. Gun in the left hand. Equipment: squeeze the right grip at the right of your chest for the first slot, at the left for the second; let go to throw or place, let go back in the same place to cancel. A placed C4 is set off with the right trigger while you hold it there. After death or in Eagle Eye the left stick switches cameras, down leaves, and X shows the next objective.",
+      "fixedRowsLeft": [
+        ["Left trigger", "R2", "Fire, only with the gun in your hand."],
+        ["Left grip", "Nothing", "Hold it to keep the gun in your hand; let go and the rifle hangs on your chest, the pistol in its holster. Squeeze at the chest for the rifle, at the hip for the pistol."],
+        ["Right grip", "Nothing by itself", "Grabs: front grip, magazines, charging handle, equipment, detonator, things to interact with."],
+        ["Right trigger", "L1", "With the right hand on the front grip of a rifle with an underbarrel weapon, fires it. Also the detonator's trigger. Otherwise nothing."],
+        ["Y", "Square", "Magazine release."],
+        ["X", "Cross", "Interact, always available."],
+        ["B", "Triangle", "Next weapon."],
+        ["A", "R1", "Wrist tablet pages."],
+        ["Right stick and click", "Move, L3", "Click to sprint."],
+        ["Left stick left or right", "Turn", "Turns the view."],
+        ["Left stick click", "R3", "Melee."],
+        ["Left stick down", "Circle", "Crouch: one press for each push."],
+        ["Left stick up", "D-pad", "Weapon attachment on and off."],
+        ["Menu", "Options", "Unchanged."]
+      ]
     },
     "advanced": {
       "title": "Advanced",
@@ -216,7 +251,9 @@
       "licenceBtn": "Licence",
       "licenceTextsBtn": "Licence texts",
       "hideUpdate": "Remind me later",
-      "launcherVersion": "Launcher {version}"
+      "launcherVersion": "Launcher {version}",
+      "contributors": "Contributors",
+      "contributorImhotg": "Manual reload, grenades from the hand, free left arm, lighting and detail settings."
     },
     "profile": {
       "title": "Profile",
@@ -276,7 +313,6 @@
     "friendsOnline": "Friends online",
     "friendsOnlineCount": "Friends online · {count}",
     "noFriendsOnline": "No friends online.",
-    "more": "+{count} more",
     "allFriends": "All friends ({count})",
     "friendRequests": "{count} requests",
     "tipWarmup": "Warm-up in progress: open {screen}",
@@ -324,6 +360,7 @@
     "bindR3": { "label": "R3", "note": "Melee." },
     "bindOptions": { "label": "OPTIONS", "note": "Pause menu." },
     "dpadShift": { "label": "Directional buttons", "note": "Hold this and push the right stick to toggle weapon attachments; when you are down, to switch spectator cameras. A short press alone still does what that button is mapped to." },
+    "gunHand": { "label": "Gun hand", "note": "The hand that holds the gun. Left mirrors every control and the game plays left-handed. Applies the next time the game starts." },
     "walkDirection": { "label": "Walk direction", "note": "Weapon walks where your weapon points, as in the original game; Head walks where you look. Applies the next time the game starts." },
     "frameRate": { "label": "Frame rate", "note": "Match your headset refresh rate. 90 recommended." },
     "asyncShaders": { "label": "Background shader compilation", "note": "Prevents stutter. Some objects may pop in a few frames late." },
@@ -342,26 +379,27 @@
     "texturePool": { "label": "Texture memory", "note": "MB kept for textures. More keeps distant surfaces sharp; needs a graphics card with the memory to spare." },
     "effects": { "label": "Effects", "note": "The game's own dust, smoke and sparks, fuller than on PS4. High adds a fifth more, Max twice as many (Max can thicken haze and darken some maps); both cost some frame rate." },
     "anisotropicFiltering": { "label": "Anisotropic filtering", "note": "Keeps angled surfaces sharp." },
-    "antialiasing": { "label": "Antialiasing", "note": "Default: none, as on a base PS4. TAA smooths the most but softens the image: raise Sharpness to compensate. MSAA stays sharp, with a subtle effect." },
+    "antialiasing": { "label": "Antialiasing", "note": "TAA smooths the most but softens the image: raise Sharpness to compensate. MSAA stays sharp, with a subtle effect." },
     "fpsCounter": { "label": "FPS counter", "note": "Frames per second, shown in the game window." },
     "modFreeTurn": { "label": "Disable the FACE CAMERA warning", "note": "Removes the FACE CAMERA text and arrows that cover the view when you turn your back. Applies the next time the game starts." },
-    "modTwoHandAim": { "label": "Two-hand aiming", "note": "Bring your other controller near the foregrip to aim with both hands; pull it away to return to one hand. Applies the next time the game starts." },
-    "modControllerIcons": { "label": "Controller button icons", "note": "The game shows your controller buttons, as set in the button map, in place of the PlayStation ones. The tutorial keeps its PlayStation pictures. Applies the next time the game starts." },
-    "modGripDoubleLock": { "label": "Grip lock: double-press", "note": "On: double-press the left grip button at the front of the gun and your hand stays on it after you let go; one press takes it off. Off: your hand holds the gun only while you hold the button. Applies the next time the game starts." },
-    "modManualReload": { "label": "Manual reload", "note": "On: reload by hand. Pull the magazine with your free hand, take a fresh one from your chest and push it in; B drops the magazine. Off: the game reloads itself, as it always has. Applies the next time the game starts." },
+    "modControllerIcons": { "label": "Controller button icons", "note": "The game shows your controller buttons, as set in the button map (or as the fixed layout of Full VR controls has them), in place of the PlayStation ones. The tutorial keeps its PlayStation pictures. Applies the next time the game starts." },
+    "modManualReload": { "label": "Full VR controls", "note": "On: your hands do the work. Your left arm follows your controller, you reload by hand (pull the magazine, take one from your chest, push it in; B drops it), you take equipment from the sides of your chest with the left grip and let go to throw or place it, the view rises a little when you look down so your body does not cover it, and the buttons follow a fixed layout shown on the Controllers screen. Off: the game plays as it always has, with your button map. Applies the next time the game starts." },
     "checkUpdates": { "label": "Check for updates", "note": "On: the launcher looks for a new version when it starts. Off: it never looks." },
     "frameStats": { "label": "Frame diagnostics", "note": "Logs frame timing for troubleshooting." },
     "usePrivateServer": { "label": "Use a private server", "note": "Off: you play on the community server." },
-    "privateServer": { "label": "Server address", "note": "Paste the address exactly as the owner gave it to you." }
+    "privateServer": { "label": "Server address", "note": "Paste the address exactly as the owner gave it to you." },
+    "dust": { "label": "Dust in the air", "note": "Adds floating dust to the maps. Applies the next time the game starts." },
+    "cleanPicture": { "label": "Clean picture", "note": "Turns off film grain, colour fringing, depth of field and motion blur. Applies the next time the game starts." }
   },
 
   "option": {
     "en": "English", "it": "Italiano", "fr": "Français", "de": "Deutsch", "es": "Español",
     "off": "Off", "default": "Default", "none": "None",
     "taa": "TAA", "msaa": "MSAA", "high": "High", "max": "Max",
-    "pixelDensityDefault": "1.0 (default)",
     "notVerified": "not verified",
-    "experimental": "experimental"
+    "experimental": "experimental",
+    "defaultIs": "Default: {value}.",
+    "effectsNormal": "Normal"
   },
 
   "gameLang": {
@@ -419,7 +457,7 @@
     "value": "{used} of {total} GB",
     "ramNote": "Windows gives the game {given} GB. A match with these settings uses about {used} GB.",
     "vram": "Video memory (VRAM)",
-    "vramNote": "An estimate. Grows with pixel density and antialiasing.",
+    "vramNote": "An estimate. Grows with pixel density, antialiasing and texture memory.",
     "unknown": "unknown",
     "verdict": {
       "fits": { "title": "Fits this PC", "note": "Your hardware has room to spare with these settings." },
@@ -454,6 +492,7 @@
   "input": { "a": "Right A", "b": "Right B", "x": "Left X", "y": "Left Y", "lgrip": "Left grip", "rgrip": "Right grip", "ltrigger": "Left trigger", "rtrigger": "Right trigger", "lstick": "Left stick click", "rstick": "Right stick click", "menu": "Left menu" },
   "dpadShift": { "rgrip": "Right grip + right stick", "lgrip": "Left grip + right stick", "menu": "Left menu + right stick", "rstick": "Right stick click + direction" },
   "walkDirection": { "weapon": "Weapon", "head": "Head" },
+  "gunHand": { "right": "Right", "left": "Left" },
   "fovSource": { "headset": "Native PCVR", "psvr": "PlayStationVR" },
   "cache": {
     "title": "Shader cache",
@@ -573,6 +612,7 @@
       "installDeletedKept": { "one": "Installed copy deleted from {target} ({size} freed). One other file there was kept.", "other": "Installed copy deleted from {target} ({size} freed). {count} other files there were kept." },
       "modPakWarmup": "Mod pak rebuilt for a one-player lobby",
       "modPakRebuilt": "Mod pak rebuilt for the new settings",
+      "tuningFiles": "Tuning files in {folder}: {files}",
       "playingOn": "Playing on the {server}",
       "warmupNotStarted": "Warm-up not started: {reason}",
       "warmupCancelling": "Cancelling the warm-up",

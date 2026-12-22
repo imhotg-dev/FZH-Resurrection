@@ -3,8 +3,11 @@
 
 #pragma once
 
+#include <cstdio>
 #include "common/types.h"
 #include "core/libraries/system/userservice.h"
+#include "core/vr/full_vr_controls.h"
+#include "core/vr/gun_sounds.h"
 
 namespace Core::Loader {
 class SymbolsResolver;
@@ -45,30 +48,68 @@ struct OrbisMoveData {
 
 void RegisterLib(Core::Loader::SymbolsResolver* sym);
 
-/// For SHADPS4_VR_FAKE_MOVE: what the pretend Move controller reports, from the headset's
-/// left controller. `accel` in g and `gyro` in radians a second, in the controller's own axes.
+/// A tuning file (grip_shift.txt, nade_rot.txt, ...) in the folder SHADPS4_VR_TUNING_DIR names,
+/// opened with `mode`. nullptr when that variable is unset or empty (no tuning file is read or
+/// written, the built-in values apply) or when the file cannot be opened.
+std::FILE* OpenTuningFile(const char* name, const char* mode = "r");
+
+/// The full VR mode is on (SHADPS4_VR_FULL_MODE=1): free left arm, manual reload, equipment from
+/// the body and the fixed controls (Core::Vr::FullVr). Off, nothing of it is installed.
+bool FullModeWanted();
+/// The character's arm update is hooked (SHADPS4_VR_FULL_MODE or SHADPS4_VR_DUST is "1"): it
+/// needs both controllers' places every frame.
+bool ArmHookWanted();
+/// The gun is in the right hand: SHADPS4_XR_PAD_HAND (the launcher's gun hand) does not start with
+/// "l". The full VR mode mirrors every place, arm and button for a left gun hand.
+bool GunHandRight();
+
+/// The full VR mode's view of the game this frame, read on the game's own thread; nothing (not in
+/// a match) when it has not been read lately.
+Core::Vr::FullVr::Game ModeGame();
+/// A hand holds a grenade or a placeable out (its slot's button held): which slot, and whether
+/// it is the gun hand (the gun hanging) rather than the free hand; it is thrown from that hand.
+void SetEquipmentHeld(bool held, int slot = -1, bool gun_hand = false);
+/// The detonator of the C4 placed from `slot` is in a hand (-1: in none), the gun hand or the
+/// free one: the game has no model for it, so a small lit block stands for it, at the slot's place
+/// on the chest while the C4 waits and in that hand while held.
+void SetDetonatorHeld(int slot, bool gun_hand);
+/// The full VR mode's controls have the free hand on the gun's front grip (FullVr::Mapper): the
+/// free arm draws it there.
+void SetFrontGripTaken(bool taken);
+/// How far each controller's grip is squeezed (0 to 1), the free hand's and the gun hand's: the
+/// drawn hands close as they do and open when let go.
+void SetHandSqueeze(float free_hand, float gun_hand);
+/// How the chest is turned from the head along the ground (radians, positive to the left; see
+/// Core::Vr::FullVr::Facing), and which hand holds the gun: the spare magazines hang at the other
+/// hand's hip.
+void SetBodyTurn(float from_head, bool gun_right);
+
+/// For the full VR mode: what the pretend Move controller reports, from the headset's
+/// free-hand controller. `accel` in g and `gyro` in radians a second, in the controller's own axes.
 void SetHostState(const float accel[3], const float gyro[3], u16 buttons, u16 trigger);
 
 /// Manual reload with the free arm: the magazine was pulled out, so have the game drop its own
 /// magazine from the player's weapon (done on the game's thread at its next arm update).
 void RequestEjectMagazine();
 
-/// The free arm has the left hand on the weapon's front grip.
-bool LeftHandOnFrontGrip();
-/// A grenade is in hand (taken over the shoulder, not yet thrown): the gun is hidden meanwhile.
-void SetGrenadeHeld(bool held);
-bool TakeGrenadeCancel();
-/// The second equipment slot (flash, smoke) is the one taken over the shoulder.
-void SetGrenadeTactical(bool tactical);
-/// The left hand is locked onto the front grip (squeezed on).
-bool FrontGripLocked();
-/// The left hand is nearer the gun's magazine than its front grip.
+/// From the free hand's controller to where the game draws that hand, in the headset's space
+/// (metres): the game places it from its own gun hand, which sits off the gun controller. False
+/// when not known lately.
+bool SeenFreeHandShift(float out[3]);
+
+/// The gun hangs with its arm all the way free of it: the game's own gun is hidden (a copy is
+/// shown where it hangs), so the game can be told it is held ready.
+bool GunArmFree();
+
+/// The free arm has the free hand on the weapon's front grip.
+bool FreeHandOnFrontGrip();
+/// The free hand is nearer the gun's magazine than its front grip.
 bool HandNearerMagazine();
 
-/// A reload just started with the left hand where it is: that is the bottom of the magazine.
+/// A reload just started with the free hand where it is: that is the bottom of the magazine.
 void LearnMagazineHere();
 
-/// What the left hand did with a magazine, for the game's magazine actors.
+/// What the free hand did with a magazine, for the game's magazine actors.
 enum class MagazineEvent : int {
     None = 0,
     Hold = 1,   // pulled out of the gun: into the hand
@@ -83,19 +124,22 @@ void SendMagazineEvent(MagazineEvent event);
 /// A magazine went into a gun with an empty chamber: it fires once racked (Rack event).
 bool NeedsRack();
 
-/// While a rack is wanted: where the gun's own charging handle / slide is, from the head in
-/// the head's own axes (metres). False when not known (then a guessed spot is used).
-bool RackPartSpot(float out[3]);
-/// Where the held gun's magazine is, from the head in the head's axes (metres), if known.
+/// While a rack is wanted: where the gun's own charging handle / slide is, and the way it is
+/// pulled (unit, towards the gun's back), from the gun controller in its own axes (metres).
+/// False when not known.
+bool RackPartSpot(float out[3], float axis[3]);
+/// Where the held gun's magazine is, from the gun controller in its own axes (metres), if known.
 bool MagazineSpot(float out[3]);
-/// How far the left hand is from the gun's magazine (metres, -1 unknown): nearer it than the
+/// How far the free hand is from the gun's magazine (metres, -1 unknown): nearer it than the
 /// front grip, the hand does not take the grip.
 void SetHandToMagazine(float metres);
-/// The rounds in the magazine in the left hand, or -1 with none.
-s32 HandMagazineRounds();
 
 /// Once: the last reach to the pouch found no spare magazine.
 bool TakePouchEmpty();
+
+/// The gun in the hands loads shells (a pump shotgun) and has room for more, with spares left: a
+/// shell is taken from the pouch with the gun still loaded.
+bool ShellsWanted();
 
 /// A magazine from the pouch is in the hand: putting it in needs no reload press.
 bool FreshMagazineInHand();
@@ -103,20 +147,15 @@ bool FreshMagazineInHand();
 /// Which of the player's guns is in the hands (its place in the pawn's Weapons).
 u32 HeldGunIndex();
 
-/// How far the magazine in the left hand is, in the game, from where it goes on the gun, in
+/// How far the magazine in the free hand is, in the game, from where it goes on the gun, in
 /// game units (cm); negative when none is in the hand or it cannot be told.
 float MagazineToWellCm();
 
 /// The left controller's grip button is held (a firm hold on the front grip).
 void SetLeftGripHeld(bool held);
 
-/// 1: the hand just locked onto the front grip, 2: just let go of it, 0: neither (once each).
-int TakeGripBuzz();
-
-/// The left hand is on or right by the gun (a squeeze there is never a grenade).
-bool LeftHandNearGun();
-
-/// The free arm is placing the character's left hand (so two-hand aiming should wait for the
-/// hand to be on the front grip).
-bool FreeArmActive();
+/// The hands did this to the held gun: the game plays its own sound for it, the one that gun's
+/// reload animations post (on the game's thread, at its next arm update), or the synthesised
+/// cue where the game has none for that gun.
+void PlayGunSound(Core::Vr::GunSound sound);
 } // namespace Libraries::Move

@@ -1,7 +1,7 @@
 import { BackendError, errorMessage, type Invite, type Msg, type PickKind, type Registration, type Session } from "../backend";
 import { t, th, tr } from "../i18n";
 import { avatarPng } from "./avatar";
-import { gb, natBox, recognised, relaysBox, replayIntro } from "./components";
+import { gb, natBox, recognised, relaysBox } from "./components";
 import { fileName, type ScreenId } from "./meta";
 import { ask, cancelAction, closeModal, confirmIt, refresh, render, root, toast } from "./overlay";
 import { DP, F, NAT, PR, REC, RELAYS, S, SAVED, SP, UPD, app, applyFiles, applySession, backend, dirty, dirtyP, installing, log, logMsg, needsInstall } from "./state";
@@ -33,7 +33,6 @@ export async function launch(): Promise<void> {
   app.invites = [];
   log(logMsg("log.event.launching"));
   toast(t("toast.launchingGame"));
-  replayIntro();
   render();
   try {
     const warning = await backend.launchGame();

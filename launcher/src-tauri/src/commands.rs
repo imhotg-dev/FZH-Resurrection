@@ -40,6 +40,8 @@ const RELAYS_URL: &str = "https://github.com/lilium360/FZH-Resurrection#help-wan
 const VOLUNTEERS_URL: &str = "https://github.com/lilium360/FZH-Resurrection/discussions/7";
 /// The invitation to the community's Discord server.
 const DISCORD_URL: &str = "https://discord.gg/uuPp7hKHTm";
+/// The GitHub profile of a contributor (About screen, Contributors).
+const IMHOTG_URL: &str = "https://github.com/imhotg-dev";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,13 +185,14 @@ pub fn install_update(app: AppHandle) -> Res<()> {
 #[tauri::command]
 pub fn open_link(app: AppHandle, state: State<'_, AppState>, target: String) -> Res<()> {
     match target.as_str() {
-        "source" | "licence" | "issues" | "relays" | "volunteers" | "discord" => {
+        "source" | "licence" | "issues" | "relays" | "volunteers" | "discord" | "imhotg" => {
             let url = match target.as_str() {
                 "source" => SOURCE_URL,
                 "licence" => LICENCE_URL,
                 "relays" => RELAYS_URL,
                 "volunteers" => VOLUNTEERS_URL,
                 "discord" => DISCORD_URL,
+                "imhotg" => IMHOTG_URL,
                 _ => ISSUES_URL,
             };
             app.opener().open_url(url, None::<&str>).map_err(|e| BackendError::internal(format!("Cannot open the link: {e}")))
@@ -669,6 +672,38 @@ fn write_launch_record(state: &AppState, plan: &LaunchPlan) {
     let _ = std::fs::write(dir.join("last-launch.txt"), text);
 }
 
+/// The emulator's environment for a launch: the settings', and the tuning folder.
+fn launch_environment(settings: &Settings, mode: LaunchMode, warmup_script: &Path, tuning: &Path) -> Vec<(&'static str, String)> {
+    let mut env = match mode {
+        LaunchMode::Warmup => settings.warmup_environment(&warmup_script.display().to_string()),
+        LaunchMode::Prepare => settings.prepare_environment(),
+        LaunchMode::Play => settings.environment(),
+    };
+    env.push(("SHADPS4_VR_TUNING_DIR", tuning.display().to_string()));
+    env
+}
+
+/// A log line naming the files in the tuning folder, so that one left there is not forgotten;
+/// none when the folder is missing or empty.
+fn tuning_note(dir: &Path) -> Option<Msg> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    names.sort();
+    let files = names.join(", ");
+    Some(
+        Msg::new("log.event.tuningFiles", format!("Launcher: tuning files in {}: {files}", dir.display()))
+            .with("folder", dir.display().to_string())
+            .with("files", files),
+    )
+}
+
 /// Everything before starting the emulator: preparation if needed, the pak for these inputs, the
 /// instance configuration, the account, the log rotation. A warm-up round uses the one-player
 /// lobby pak, the gamepad, no microphone, no headset and the input script.
@@ -722,11 +757,12 @@ pub(crate) fn prepare_launch(app: &AppHandle, mode: LaunchMode) -> Res<LaunchPla
     for name in ["shad_log.tail.txt", "shad_log.tail.old.txt"] {
         let _ = std::fs::remove_file(log_file.with_file_name(name));
     }
-    let env = match mode {
-        LaunchMode::Warmup => settings.warmup_environment(&layout.warmup_script.display().to_string()),
-        LaunchMode::Prepare => settings.prepare_environment(),
-        LaunchMode::Play => settings.environment(),
-    };
+    let env = launch_environment(&settings, mode, &layout.warmup_script, &layout.tuning_dir());
+    if mode != LaunchMode::Prepare {
+        if let Some(line) = tuning_note(&layout.tuning_dir()) {
+            log(app, line);
+        }
+    }
     let mut plan = LaunchPlan::new(&layout.emulator, &layout.eboot(), &layout.run_dir(), env);
     plan.args.extend(run_settings.extra_args().into_iter().map(Into::into));
     if mode == LaunchMode::Prepare {
@@ -1090,4 +1126,36 @@ not_yet! {
 #[tauri::command]
 pub fn get_hosting() -> Res<Value> {
     Ok(json!({ "running": false, "services": { "network": false, "progression": false, "relay": false } }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_launch_names_the_tuning_folder() {
+        let tuning = Path::new("C:\\data\\tuning");
+        for mode in [LaunchMode::Play, LaunchMode::Warmup, LaunchMode::Prepare] {
+            let env = launch_environment(&Settings::default(), mode, Path::new("w.txt"), tuning);
+            let set: Vec<_> = env.iter().filter(|(k, _)| *k == "SHADPS4_VR_TUNING_DIR").collect();
+            assert_eq!(set, [&("SHADPS4_VR_TUNING_DIR", "C:\\data\\tuning".to_string())], "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn tuning_files_are_named_in_the_log() {
+        let dir = std::env::temp_dir().join(format!("fzh-tuning-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(tuning_note(&dir).is_none());
+        assert!(!dir.exists());
+        std::fs::create_dir_all(dir.join("old")).unwrap();
+        assert!(tuning_note(&dir).is_none());
+        std::fs::write(dir.join("grip_shift.txt"), "0 1 0").unwrap();
+        std::fs::write(dir.join("dust.txt"), "3").unwrap();
+        let line = tuning_note(&dir).unwrap();
+        assert_eq!(line.key, "log.event.tuningFiles");
+        assert_eq!(line.params["files"], "dust.txt, grip_shift.txt");
+        assert!(line.message.ends_with(": dust.txt, grip_shift.txt"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -16,6 +16,7 @@ import {
   TEXTURE_POOLS,
   EFFECTS,
   WALK_DIRECTIONS,
+  GUN_HANDS,
   type PickKind,
   type Settings,
 } from "../backend";
@@ -31,7 +32,7 @@ export interface SettingMeta {
   u?: string;
   /** A slider with a field to type the value in: [field units per setting unit, unit shown, decimals]. */
   n?: readonly [number, string, number];
-  x?: "notVerified";
+  x?: "notVerified" | "experimental";
   st?: boolean;
 }
 
@@ -59,6 +60,7 @@ export const M: Partial<Record<SettingKey, SettingMeta>> = {
   bindOptions: { t: "sel", o: CONTROLLER_INPUTS },
   dpadShift: { t: "sel", o: DPAD_SHIFTS },
   walkDirection: { t: "seg", o: WALK_DIRECTIONS },
+  gunHand: { t: "seg", o: GUN_HANDS },
   frameRate: { t: "seg", o: FRAME_RATES },
   asyncShaders: { t: "tog" },
   pixelDensity: { t: "sel", o: PIXEL_DENSITIES },
@@ -80,10 +82,10 @@ export const M: Partial<Record<SettingKey, SettingMeta>> = {
   fpsCounter: { t: "tog" },
   frameStats: { t: "tog" },
   modFreeTurn: { t: "tog" },
-  modTwoHandAim: { t: "tog" },
   modControllerIcons: { t: "tog" },
-  modManualReload: { t: "tog" },
-  modGripDoubleLock: { t: "tog" },
+  modManualReload: { t: "tog", x: "experimental" },
+  dust: { t: "tog" },
+  cleanPicture: { t: "tog" },
   checkUpdates: { t: "tog" },
   usePrivateServer: { t: "tog" },
   privateServer: { t: "txt" },
@@ -116,6 +118,11 @@ export const BINDS: Pick<Settings, (typeof BIND_KEYS)[number] | "dpadShift"> = {
   bindOptions: "menu",
   dpadShift: "rgrip",
 };
+
+/** The full VR mode's fixed controls: controller, what the game gets, a note (shown read-only). */
+/** For a left gun hand, the same mirrored. */
+export const fixedControls = (left: boolean): [string, string, string][] =>
+  list(left ? "screen.gamepad.fixedRowsLeft" : "screen.gamepad.fixedRows") as [string, string, string][];
 
 /** Keys and the `key.*` text of what they do. */
 export const KEYS: [string[], string][] = [

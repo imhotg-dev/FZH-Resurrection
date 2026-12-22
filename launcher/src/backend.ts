@@ -12,23 +12,23 @@ export type GameLanguage = (typeof GAME_LANGUAGES)[number];
 export const FRAME_RATES = ["60", "90", "120"] as const;
 export type FrameRate = (typeof FRAME_RATES)[number];
 
-export const PIXEL_DENSITIES = ["default", "0.5", "0.7", "0.85", "1.2", "1.4", "1.6", "1.8", "2.0"] as const;
+export const PIXEL_DENSITIES = ["0.5", "0.7", "0.85", "1.0", "1.2", "1.4", "1.6", "1.8", "2.0"] as const;
 export type PixelDensity = (typeof PIXEL_DENSITIES)[number];
 
-export const SHADOW_QUALITIES = ["default", "0", "1", "2", "3", "4", "5"] as const;
+export const SHADOW_QUALITIES = ["0", "1", "2", "3", "4", "5"] as const;
 export type ShadowQuality = (typeof SHADOW_QUALITIES)[number];
 
-export const SHADOW_RESOLUTIONS = ["default", "512", "1024", "2048", "4096"] as const;
-export const AMBIENT_OCCLUSION_LEVELS = ["default", "0", "1", "2", "3"] as const;
-export const REFLECTION_QUALITIES = ["default", "0", "1", "2", "3", "4"] as const;
-export const DETAIL_MODES = ["default", "0", "1", "2"] as const;
-export const TEXTURE_POOLS = ["default", "1000", "1500", "2000", "3000"] as const;
+export const SHADOW_RESOLUTIONS = ["512", "1024", "2048", "4096"] as const;
+export const AMBIENT_OCCLUSION_LEVELS = ["0", "1", "2", "3"] as const;
+export const REFLECTION_QUALITIES = ["0", "1", "2", "3", "4"] as const;
+export const DETAIL_MODES = ["0", "1", "2"] as const;
+export const TEXTURE_POOLS = ["1000", "1200", "1500", "2000", "3000"] as const;
 export const EFFECTS = ["default", "high", "max"] as const;
 
-export const ANISOTROPIC_FILTERS = ["default", "4", "8", "16"] as const;
+export const ANISOTROPIC_FILTERS = ["4", "8", "16"] as const;
 export type AnisotropicFiltering = (typeof ANISOTROPIC_FILTERS)[number];
 
-export const ANTIALIASING_MODES = ["default", "none", "taa", "msaa"] as const;
+export const ANTIALIASING_MODES = ["none", "taa", "msaa"] as const;
 export type Antialiasing = (typeof ANTIALIASING_MODES)[number];
 
 /** The inputs of the headset's controllers a gamepad button can be bound to, or none. */
@@ -42,6 +42,8 @@ export type DpadShift = (typeof DPAD_SHIFTS)[number];
 /** Where the left stick walks: where the weapon points (as in the game) or where the head faces. */
 export const WALK_DIRECTIONS = ["weapon", "head"] as const;
 export type WalkDirection = (typeof WALK_DIRECTIONS)[number];
+export const GUN_HANDS = ["right", "left"] as const;
+export type GunHand = (typeof GUN_HANDS)[number];
 
 /** Whose field of view the game draws: the headset's own or a PlayStation VR's. */
 export const FOV_SOURCES = ["headset", "psvr"] as const;
@@ -105,13 +107,16 @@ export interface Settings {
   frameStats: boolean;
   /** Mod: no "face the camera" warning when the player turns round (optional game patch). */
   modFreeTurn: boolean;
-  /** Mod: the other controller near the foregrip aims the Aim controller along both hands (SHADPS4_VR_TWO_HAND=1). */
-  modTwoHandAim: boolean;
   /** Mod: the game shows the headset controllers' buttons, as they are bound, where it shows PlayStation ones. */
   modControllerIcons: boolean;
-  /** Mod: reloading by hand; off, the game reloads itself (SHADPS4_VR_MANUAL_RELOAD=1). */
+  /** Mod: the full VR mode (free arm, reloading by hand, equipment from the body, head lift, fixed controls), stored under its old name (SHADPS4_VR_FULL_MODE=1). */
   modManualReload: boolean;
-  modGripDoubleLock: boolean;
+  /** The full VR mode's gun hand (SHADPS4_XR_PAD_HAND): with "left" the game plays left-handed and the controls are mirrored. */
+  gunHand: GunHand;
+  /** Floating dust round the player (SHADPS4_VR_DUST=1). */
+  dust: boolean;
+  /** No film grain, colour fringing, depth of field or motion blur (pak entries). */
+  cleanPicture: boolean;
   /** Look for the original project's launcher updates; off in this build by default. */
   checkUpdates: boolean;
   usePrivateServer: boolean;
@@ -144,29 +149,30 @@ export const DEFAULT_SETTINGS: Settings = {
   walkDirection: "weapon",
   frameRate: "90",
   asyncShaders: true,
-  pixelDensity: "default",
+  pixelDensity: "1.0",
   sharpness: 0,
   brightness: 100,
   fovSource: "headset",
   fieldOfView: 100,
-  shadowQuality: "default",
-  anisotropicFiltering: "default",
-  antialiasing: "default",
-  shadowResolution: "default",
+  shadowQuality: "3",
+  anisotropicFiltering: "4",
+  antialiasing: "none",
+  shadowResolution: "2048",
   shadowDistance: 1,
   viewDistance: 1,
-  ambientOcclusion: "default",
-  reflections: "default",
-  detailMode: "default",
-  texturePool: "default",
+  ambientOcclusion: "0",
+  reflections: "0",
+  detailMode: "2",
+  texturePool: "1200",
   effects: "default",
   fpsCounter: false,
   frameStats: false,
   modFreeTurn: false,
-  modTwoHandAim: false,
   modControllerIcons: false,
   modManualReload: false,
-  modGripDoubleLock: false,
+  gunHand: "right",
+  dust: false,
+  cleanPicture: true,
   checkUpdates: true,
   usePrivateServer: false,
   privateServer: "",
@@ -450,7 +456,7 @@ export interface LogLine {
 }
 
 /** The source repository, its licence, the bundled licence texts, the page where a problem report is filed, how to host a relay. */
-export type ExternalLink = "source" | "licence" | "licences" | "issues" | "relays" | "volunteers" | "discord";
+export type ExternalLink = "source" | "licence" | "licences" | "issues" | "relays" | "volunteers" | "discord" | "imhotg";
 
 export type BackendErrorCode =
   | "invalid_input"

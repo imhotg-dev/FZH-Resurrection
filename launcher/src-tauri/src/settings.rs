@@ -57,29 +57,68 @@ const CONTROLLER_INPUTS: &[&str] =
     &["a", "b", "x", "y", "lgrip", "rgrip", "ltrigger", "rtrigger", "lstick", "rstick", "menu", "none"];
 /// The input held while the right stick gives the directional buttons.
 const DPAD_SHIFTS: &[&str] = &["rgrip", "lgrip", "menu", "rstick"];
+/// The controller icons of the full VR mode's fixed controls in a match (the emulator's `FullVr`):
+/// cross on A, interacting on the free (left) hand's grip, square on B, triangle on Y, R1 on X, the
+/// equipment's L1 and L2 on the left grip, circle on the right stick pushed down, the death cam's
+/// directions on the right stick, its d-pad down (the next objective's camera) on A, and the
+/// tutorial's directions (the weapon's attachment up) on the right stick pushed alone. The menus' icons are added by
+/// `icons_spec`: there the bindings play.
+const FULL_VR_ICONS: &str =
+    "cross=a,interact=lgrip,circle=rstickdown,square=b,triangle=y,l1=lgrip,r1=x,l2=lgrip,r2=rtrigger,l3=lstick,r3=rstick,options=menu,dpaddown=a,dpad=rstick;rstick";
+/// The same with the gun in the left hand: every input is its twin on the other controller (X for A,
+/// Y for B, the left grip and trigger for the right ones) and the sticks swap, the right one walking
+/// and the left one turning; the menu button stays where it is.
+const FULL_VR_ICONS_LEFT: &str =
+    "cross=x,interact=rgrip,circle=lstickdown,square=y,triangle=b,l1=rgrip,r1=a,l2=rgrip,r2=ltrigger,l3=rstick,r3=lstick,options=menu,dpaddown=x,dpad=lstick;lstick";
+/// The hand that holds the gun in the full VR mode.
+const GUN_HANDS: &[&str] = &["right", "left"];
 /// Where the left stick walks: where the weapon points, as the game has it, or where the head faces.
 const WALK_DIRECTIONS: &[&str] = &["weapon", "head"];
 /// Whose field of view the game draws: the host headset's own or a PlayStation VR's.
 const FOV_SOURCES: &[&str] = &["headset", "psvr"];
 const FRAME_RATES: &[&str] = &["60", "90", "120"];
-const PIXEL_DENSITIES: &[&str] = &["default", "0.5", "0.7", "0.85", "1.2", "1.4", "1.6", "1.8", "2.0"];
-const SHADOW_QUALITIES: &[&str] = &["default", "0", "1", "2", "3", "4", "5"];
+const PIXEL_DENSITIES: &[&str] = &["0.5", "0.7", "0.85", "1.0", "1.2", "1.4", "1.6", "1.8", "2.0"];
+const SHADOW_QUALITIES: &[&str] = &["0", "1", "2", "3", "4", "5"];
 /// `r.Shadow.MaxResolution` and `r.Shadow.MaxCSMResolution`: the sharpness of shadow edges.
-const SHADOW_RESOLUTIONS: &[&str] = &["default", "512", "1024", "2048", "4096"];
+const SHADOW_RESOLUTIONS: &[&str] = &["512", "1024", "2048", "4096"];
 /// `r.AmbientOcclusionLevels`: the soft darkening in corners and under objects (0 = off).
-const AMBIENT_OCCLUSION_LEVELS: &[&str] = &["default", "0", "1", "2", "3"];
+const AMBIENT_OCCLUSION_LEVELS: &[&str] = &["0", "1", "2", "3"];
 /// `r.SSR.Quality`: reflections on floors, glass and water (0 = off).
-const REFLECTION_QUALITIES: &[&str] = &["default", "0", "1", "2", "3", "4"];
+const REFLECTION_QUALITIES: &[&str] = &["0", "1", "2", "3", "4"];
 /// `r.DetailMode`: small props and effects marked as detail (0 low, 1 medium, 2 high).
-const DETAIL_MODES: &[&str] = &["default", "0", "1", "2"];
+const DETAIL_MODES: &[&str] = &["0", "1", "2"];
 /// `r.Streaming.PoolSize` in MB: room for sharp textures.
-const TEXTURE_POOLS: &[&str] = &["default", "1000", "1500", "2000", "3000"];
+const TEXTURE_POOLS: &[&str] = &["1000", "1200", "1500", "2000", "3000"];
 /// The game's own particles (dust motes, smoke, sparks), turned up past the PS4's: more of them
 /// spawned (`r.EmitterSpawnRateScale`) and their finer levels of detail kept (`r.ParticleLODBias`).
 const EFFECTS: &[&str] = &["default", "high", "max"];
-const ANISOTROPIC_FILTERS: &[&str] = &["default", "4", "8", "16"];
+const ANISOTROPIC_FILTERS: &[&str] = &["4", "8", "16"];
 // (No FXAA: measured on 2026-11-21, it leaves the edges as they are without it.)
-const ANTIALIASING_MODES: &[&str] = &["default", "none", "taa", "msaa"];
+const ANTIALIASING_MODES: &[&str] = &["none", "taa", "msaa"];
+
+/// The game's own value of the settings that once offered "default": a setting at it writes
+/// nothing to the pak (antialiasing aside: "none" is written, as it always was), and "default"
+/// stored by an older launcher loads as it.
+const GAME_PIXEL_DENSITY: &str = "1.0";
+const GAME_SHADOW_QUALITY: &str = "3";
+const GAME_SHADOW_RESOLUTION: &str = "2048";
+const GAME_AMBIENT_OCCLUSION: &str = "0";
+const GAME_REFLECTIONS: &str = "0";
+const GAME_DETAIL_MODE: &str = "2";
+const GAME_TEXTURE_POOL: &str = "1200";
+const GAME_ANISOTROPY: &str = "4";
+const GAME_ANTIALIASING: &str = "none";
+const GAME_VALUES: &[(&str, &str)] = &[
+    ("pixelDensity", GAME_PIXEL_DENSITY),
+    ("shadowQuality", GAME_SHADOW_QUALITY),
+    ("shadowResolution", GAME_SHADOW_RESOLUTION),
+    ("ambientOcclusion", GAME_AMBIENT_OCCLUSION),
+    ("reflections", GAME_REFLECTIONS),
+    ("detailMode", GAME_DETAIL_MODE),
+    ("texturePool", GAME_TEXTURE_POOL),
+    ("anisotropicFiltering", GAME_ANISOTROPY),
+    ("antialiasing", GAME_ANTIALIASING),
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -145,19 +184,22 @@ pub struct Settings {
     pub frame_stats: bool,
     /// Mod: the optional game patch that removes the "face the camera" warning.
     pub mod_free_turn: bool,
-    /// Mod: the other controller near the foregrip aims the Aim controller with both hands
-    /// (`SHADPS4_VR_TWO_HAND=1`, Aim controller only).
-    pub mod_two_hand_aim: bool,
     /// Mod: the game shows the headset controllers' buttons, as they are bound, where it shows
     /// PlayStation ones (`icons.rs`).
     pub mod_controller_icons: bool,
-    /// Mod: reloading by hand (`SHADPS4_VR_MANUAL_RELOAD=1`): pull the magazine, take one from
-    /// the chest and push it in; the game's own reload on an empty trigger pull is off. Off: the
-    /// game reloads as it always has.
+    /// Mod: the full VR mode (`SHADPS4_VR_FULL_MODE=1`, stored under its old name): the free left
+    /// arm, reloading by hand, equipment taken from the body, the view raised when looking down and the fixed controls of
+    /// the emulator's `FullVr` in place of the button map. Off: the game plays as it always has.
     pub mod_manual_reload: bool,
-    /// Mod: a double-press of the left grip button at the front grip locks the hand on; one
-    /// press lets go (`SHADPS4_VR_GRIP_DOUBLE_LOCK=1`). Off: it holds only while the button is.
-    pub mod_grip_double_lock: bool,
+    /// The full VR mode's gun hand, "right" or "left" (`SHADPS4_XR_PAD_HAND`): with "left" the game
+    /// plays left-handed and every control and place is mirrored. Without the mode the gun is in the
+    /// right hand.
+    pub gun_hand: String,
+    /// Floating dust round the player (`SHADPS4_VR_DUST=1`).
+    pub dust: bool,
+    /// No film grain, colour fringing, depth of field or motion blur, and full character models
+    /// at every distance (pak entries, see `engine_entries`).
+    pub clean_picture: bool,
     /// Look for the original project's launcher updates (off: they would replace this build).
     pub check_updates: bool,
     pub use_private_server: bool,
@@ -193,29 +235,30 @@ impl Default for Settings {
             walk_direction: "weapon".into(),
             frame_rate: "90".into(),
             async_shaders: true,
-            pixel_density: "default".into(),
+            pixel_density: GAME_PIXEL_DENSITY.into(),
             sharpness: 0.0,
             brightness: 100.0,
             fov_source: "headset".into(),
             field_of_view: 100.0,
-            shadow_quality: "default".into(),
-            anisotropic_filtering: "default".into(),
-            antialiasing: "default".into(),
-            shadow_resolution: "default".into(),
+            shadow_quality: GAME_SHADOW_QUALITY.into(),
+            anisotropic_filtering: GAME_ANISOTROPY.into(),
+            antialiasing: GAME_ANTIALIASING.into(),
+            shadow_resolution: GAME_SHADOW_RESOLUTION.into(),
             shadow_distance: 1.0,
             view_distance: 1.0,
-            ambient_occlusion: "default".into(),
-            reflections: "default".into(),
-            detail_mode: "default".into(),
-            texture_pool: "default".into(),
+            ambient_occlusion: GAME_AMBIENT_OCCLUSION.into(),
+            reflections: GAME_REFLECTIONS.into(),
+            detail_mode: GAME_DETAIL_MODE.into(),
+            texture_pool: GAME_TEXTURE_POOL.into(),
             effects: "default".into(),
             fps_counter: false,
             frame_stats: false,
             mod_free_turn: false,
-            mod_two_hand_aim: false,
             mod_controller_icons: false,
             mod_manual_reload: false,
-            mod_grip_double_lock: false,
+            gun_hand: "right".into(),
+            dust: false,
+            clean_picture: true,
             check_updates: true,
             use_private_server: false,
             private_server: String::new(),
@@ -320,10 +363,11 @@ impl Settings {
             fps_counter: self.fps_counter,
             frame_stats: self.frame_stats,
             mod_free_turn: self.mod_free_turn,
-            mod_two_hand_aim: self.mod_two_hand_aim,
             mod_controller_icons: self.mod_controller_icons,
             mod_manual_reload: self.mod_manual_reload,
-            mod_grip_double_lock: self.mod_grip_double_lock,
+            gun_hand: choice("meta.gunHand.label", "Gun hand", &self.gun_hand, GUN_HANDS)?,
+            dust: self.dust,
+            clean_picture: self.clean_picture,
             check_updates: self.check_updates,
             use_private_server: self.use_private_server,
             private_server,
@@ -334,6 +378,13 @@ impl Settings {
     pub fn from_stored(v: &Value) -> Settings {
         let defaults = Settings::default();
         let Some(stored) = v.as_object() else { return defaults };
+        let mut stored = stored.clone();
+        for (key, game) in GAME_VALUES {
+            if stored.get(*key).and_then(Value::as_str) == Some("default") {
+                stored.insert((*key).into(), Value::from(*game));
+            }
+        }
+        let stored = &stored;
         let default_map = match serde_json::to_value(&defaults) {
             Ok(Value::Object(m)) => m,
             _ => return defaults,
@@ -437,6 +488,11 @@ impl Settings {
         .join(",")
     }
 
+    /// The gun is in the left hand: only with the full VR mode, on the headset's controllers.
+    pub fn left_handed(&self) -> bool {
+        !self.scripted_pad && self.mod_manual_reload && self.gun_hand == "left"
+    }
+
     /// Emulator arguments after `-g <eboot>`: `--show-fps` for the FPS counter.
     pub fn extra_args(&self) -> Vec<&'static str> {
         if self.fps_counter { vec!["--show-fps"] } else { Vec::new() }
@@ -452,7 +508,7 @@ impl Settings {
             ("SHADPS4_XR_WAIT", "0".into()),
             ("SHADPS4_XR_PAUSE", "0".into()),
             ("SHADPS4_XR_GAMEPAD_LAYOUT", "1".into()),
-            ("SHADPS4_XR_PAD_HAND", "right".into()),
+            ("SHADPS4_XR_PAD_HAND", if self.left_handed() { "left" } else { "right" }.into()),
             ("SHADPS4_VR_PACE", "1".into()),
             ("SHADPS4_NATIVE_CLIP_DISTANCE", "1".into()),
             ("SHADPS4_TITLE_RESOLUTION", "title".into()),
@@ -480,18 +536,14 @@ impl Settings {
                 "0,0,0".into()
             },
         ));
-        env.push(("SHADPS4_VR_TWO_HAND", if aim && self.mod_two_hand_aim { "1" } else { "" }.into()));
-        env.push(("SHADPS4_VR_MANUAL_RELOAD", if aim && self.mod_manual_reload { "1" } else { "" }.into()));
-        env.push(("SHADPS4_VR_GRIP_DOUBLE_LOCK", if aim && self.mod_grip_double_lock { "1" } else { "" }.into()));
-        // 18 Dec: the free left arm is always on with the controllers, as in the version
-        // tested in the headset: the hand off the gun, grenades from the left hand, reloads by hand.
-        env.push(("SHADPS4_VR_FAKE_MOVE", if aim { "1" } else { "" }.into()));
+        env.push(("SHADPS4_VR_FULL_MODE", if aim && self.mod_manual_reload { "1" } else { "" }.into()));
+        env.push(("SHADPS4_VR_DUST", if self.dust { "1" } else { "" }.into()));
         env.push(("SHADPS4_XR_BINDINGS", self.bindings()));
         env.push(("SHADPS4_XR_DPAD_SHIFT", self.dpad_shift.clone()));
         // 18 Dec: the game may not take r.MaxAnisotropy, so the emulator forces it as well.
         env.push((
             "SHADPS4_FORCE_ANISO",
-            if self.anisotropic_filtering == "default" { String::new() } else { self.anisotropic_filtering.clone() },
+            if self.anisotropic_filtering == GAME_ANISOTROPY { String::new() } else { self.anisotropic_filtering.clone() },
         ));
         env.push(("SHADPS4_VR_MOVE_DIRECTION", if self.walk_direction == "head" { "head" } else { "" }.into()));
         env.push(("SHADPS4_ASYNC_PIPELINES", if self.async_shaders { "1" } else { "0" }.into()));
@@ -527,10 +579,10 @@ impl Settings {
     /// Engine settings that go through the game's ini files.
     pub fn engine_entries(&self) -> Vec<String> {
         let mut v = Vec::new();
-        if self.pixel_density != "default" {
+        if self.pixel_density != GAME_PIXEL_DENSITY {
             v.push(format!("vr.PixelDensity={}", self.pixel_density));
         }
-        if self.shadow_quality != "default" {
+        if self.shadow_quality != GAME_SHADOW_QUALITY {
             v.push(format!("r.ShadowQuality={}", self.shadow_quality));
         }
         if self.frame_rate != "60" {
@@ -545,7 +597,7 @@ impl Settings {
             );
             v.push("r.NumBufferedOcclusionQueries=2".into());
         }
-        if self.anisotropic_filtering != "default" {
+        if self.anisotropic_filtering != GAME_ANISOTROPY {
             v.push(format!("r.MaxAnisotropy={}", self.anisotropic_filtering));
         }
         if let Some(i) = ["none", "fxaa", "taa", "msaa"].iter().position(|m| *m == self.antialiasing) {
@@ -560,7 +612,7 @@ impl Settings {
                 v.push("r.CapsuleShadows=0".into());
             }
         }
-        if self.shadow_resolution != "default" {
+        if self.shadow_resolution != GAME_SHADOW_RESOLUTION {
             v.push(format!("r.Shadow.MaxResolution={}", self.shadow_resolution));
             v.push(format!("r.Shadow.MaxCSMResolution={}", self.shadow_resolution));
         }
@@ -570,16 +622,16 @@ impl Settings {
         if self.view_distance != 1.0 {
             v.push(format!("r.ViewDistanceScale={}", fmt_g(self.view_distance)));
         }
-        if self.ambient_occlusion != "default" {
+        if self.ambient_occlusion != GAME_AMBIENT_OCCLUSION {
             v.push(format!("r.AmbientOcclusionLevels={}", self.ambient_occlusion));
         }
-        if self.reflections != "default" {
+        if self.reflections != GAME_REFLECTIONS {
             v.push(format!("r.SSR.Quality={}", self.reflections));
         }
-        if self.detail_mode != "default" {
+        if self.detail_mode != GAME_DETAIL_MODE {
             v.push(format!("r.DetailMode={}", self.detail_mode));
         }
-        if self.texture_pool != "default" {
+        if self.texture_pool != GAME_TEXTURE_POOL {
             v.push(format!("r.Streaming.PoolSize={}", self.texture_pool));
         }
         match self.effects.as_str() {
@@ -591,11 +643,10 @@ impl Settings {
             "max" => {
                 v.push("r.EmitterSpawnRateScale=2".into());
                 v.push("r.ParticleLODBias=-2".into());
-                v.push("r.ParticleLightQuality=2".into());
             }
             _ => {}
         }
-        if self.sharpness > 0.0 {
+        if self.clean_picture {
             // The tonemapper's grain (noise against banding) is sharpened into a fuzz over
             // plain surfaces, the sky most (19 Dec, G: "a little fuzz over it"): no grain then.
             v.push("r.Tonemapper.GrainQuantization=0".into());
@@ -618,9 +669,16 @@ impl Settings {
         v
     }
 
-    /// What the controller icons show: the bindings and the input held for the directional buttons.
+    /// What the controller icons show: the bindings and the input held for the directional buttons,
+    /// or the full VR mode's fixed controls, with the bound cross and circle in the menus.
     pub fn icons_spec(&self) -> String {
-        format!("{};{}", self.bindings(), self.dpad_shift)
+        if self.mod_manual_reload {
+            let icons = if self.gun_hand == "left" { FULL_VR_ICONS_LEFT } else { FULL_VR_ICONS };
+            let (bindings, shift) = icons.split_once(';').unwrap_or((icons, ""));
+            format!("{bindings},menucross={},menucircle={};{shift}", self.bind_cross, self.bind_circle)
+        } else {
+            format!("{};{}", self.bindings(), self.dpad_shift)
+        }
     }
 
     /// The pak inputs; the pak is rebuilt when this changes. The lobby keeps the game's own rules.
@@ -891,15 +949,11 @@ mod tests {
     }
 
     #[test]
-    fn two_hand_aim_only_with_the_aim_controller() {
-        assert_eq!(env_map(&Settings::default())["SHADPS4_VR_TWO_HAND"], "");
-        let on = Settings { mod_two_hand_aim: true, ..Settings::default() };
-        assert_eq!(env_map(&on)["SHADPS4_VR_TWO_HAND"], "1");
-        assert_eq!(env_map(&Settings { scripted_pad: true, ..on.clone() })["SHADPS4_VR_TWO_HAND"], "");
-        let warm: std::collections::HashMap<_, _> = on.warmup_environment("w.txt").into_iter().collect();
-        assert_eq!(warm["SHADPS4_VR_TWO_HAND"], "");
-        assert!(Settings::from_stored(&json!({"modTwoHandAim": true})).mod_two_hand_aim);
-        assert!(!Settings::from_stored(&json!({"modTwoHandAim": "yes"})).mod_two_hand_aim);
+    fn stored_two_hand_aim_is_ignored() {
+        // Two-hand aiming is gone: a settings.json from an older launcher still loads, whole.
+        let stored = Settings::from_stored(&json!({"modTwoHandAim": true, "modManualReload": true}));
+        assert_eq!(stored, Settings { mod_manual_reload: true, ..Settings::default() });
+        assert!(!env_map(&stored).contains_key("SHADPS4_VR_TWO_HAND"));
     }
 
     #[test]
@@ -910,6 +964,7 @@ mod tests {
             frame_rate: "90".into(),
             anisotropic_filtering: "16".into(),
             antialiasing: "taa".into(),
+            clean_picture: false,
             use_private_server: true,
             private_server: LOCAL_SERVER.into(),
             ..Settings::default()
@@ -928,51 +983,227 @@ mod tests {
                 "--fixes=4",
             ]
         );
-        let s = Settings { frame_rate: "120".into(), antialiasing: "none".into(), ..Settings::default() };
+        let s = Settings { frame_rate: "120".into(), clean_picture: false, ..Settings::default() };
         let e = s.engine_entries();
         assert!(e[0].ends_with("Render120Scanout120"));
         assert_eq!(&e[e.len() - 2..], &["r.DefaultFeature.AntiAliasing=0", "r.PostProcessAAQuality=0"]);
-        let msaa = Settings { antialiasing: "msaa".into(), frame_rate: "60".into(), ..Settings::default() };
+        let msaa = Settings { antialiasing: "msaa".into(), frame_rate: "60".into(), clean_picture: false, ..Settings::default() };
         assert_eq!(msaa.engine_entries(), vec!["r.DefaultFeature.AntiAliasing=3", "r.CapsuleShadows=0"]);
         assert!(Settings { antialiasing: "fxaa".into(), ..Settings::default() }.normalized().is_err());
         assert!(Settings { shadow_quality: "6".into(), ..Settings::default() }.normalized().is_err());
         assert!(Settings { view_distance: 4.0, ..Settings::default() }.normalized().is_err());
         let rich = Settings {
             frame_rate: "60".into(),
-            shadow_resolution: "2048".into(),
+            antialiasing: "msaa".into(),
+            shadow_resolution: "4096".into(),
             shadow_distance: 1.5,
             view_distance: 2.0,
             ambient_occlusion: "3".into(),
-            reflections: "0".into(),
-            detail_mode: "2".into(),
+            reflections: "2".into(),
+            detail_mode: "1".into(),
             texture_pool: "2000".into(),
             effects: "high".into(),
+            clean_picture: false,
             ..Settings::default()
         };
         assert_eq!(
             rich.normalized().unwrap().engine_entries(),
             vec![
-                "r.Shadow.MaxResolution=2048",
-                "r.Shadow.MaxCSMResolution=2048",
+                "r.DefaultFeature.AntiAliasing=3",
+                "r.CapsuleShadows=0",
+                "r.Shadow.MaxResolution=4096",
+                "r.Shadow.MaxCSMResolution=4096",
                 "r.Shadow.DistanceScale=1.5",
                 "r.ViewDistanceScale=2",
                 "r.AmbientOcclusionLevels=3",
-                "r.SSR.Quality=0",
-                "r.DetailMode=2",
+                "r.SSR.Quality=2",
+                "r.DetailMode=1",
                 "r.Streaming.PoolSize=2000",
                 "r.EmitterSpawnRateScale=1.2",
                 "r.ParticleLODBias=-1",
             ]
         );
         assert!(Settings { effects: "ultra".into(), ..Settings::default() }.normalized().is_err());
-        let manual = Settings { mod_manual_reload: true, ..Settings::default() };
-        assert!(manual.environment().contains(&("SHADPS4_VR_MANUAL_RELOAD", "1".to_string())));
-        assert!(Settings::default().environment().contains(&("SHADPS4_VR_MANUAL_RELOAD", String::new())));
-        let lock = Settings { mod_grip_double_lock: true, ..Settings::default() };
-        assert!(lock.environment().contains(&("SHADPS4_VR_GRIP_DOUBLE_LOCK", "1".to_string())));
-        assert!(Settings::default().environment().contains(&("SHADPS4_VR_GRIP_DOUBLE_LOCK", String::new())));
-        assert!(manual.environment().contains(&("SHADPS4_VR_FAKE_MOVE", "1".to_string())));
-        assert!(Settings { frame_rate: "60".into(), ..Settings::default() }.engine_entries().is_empty());
+        assert_eq!(
+            Settings { effects: "max".into(), antialiasing: "msaa".into(), frame_rate: "60".into(), clean_picture: false, ..Settings::default() }
+                .engine_entries(),
+            vec!["r.DefaultFeature.AntiAliasing=3", "r.CapsuleShadows=0", "r.EmitterSpawnRateScale=2", "r.ParticleLODBias=-2"]
+        );
+        let mode = Settings { mod_manual_reload: true, ..Settings::default() };
+        assert!(mode.environment().contains(&("SHADPS4_VR_FULL_MODE", "1".to_string())));
+        assert!(Settings::default().environment().contains(&("SHADPS4_VR_FULL_MODE", String::new())));
+    }
+
+    /// The pak entries of the settings at the game's own values, as "default" wrote them.
+    const AT_GAME_VALUES: [&str; 2] = ["r.DefaultFeature.AntiAliasing=0", "r.PostProcessAAQuality=0"];
+
+    #[test]
+    fn game_values_write_nothing() {
+        let own = Settings { frame_rate: "60".into(), clean_picture: false, ..Settings::default() };
+        assert_eq!(own.engine_entries(), AT_GAME_VALUES);
+        assert_eq!(env_map(&own)["SHADPS4_FORCE_ANISO"], "");
+        // One step off the game's value is written, each on its own.
+        for (off, entry) in [
+            (Settings { pixel_density: "1.2".into(), ..own.clone() }, "vr.PixelDensity=1.2"),
+            (Settings { shadow_quality: "4".into(), ..own.clone() }, "r.ShadowQuality=4"),
+            (Settings { shadow_resolution: "1024".into(), ..own.clone() }, "r.Shadow.MaxResolution=1024"),
+            (Settings { ambient_occlusion: "1".into(), ..own.clone() }, "r.AmbientOcclusionLevels=1"),
+            (Settings { reflections: "1".into(), ..own.clone() }, "r.SSR.Quality=1"),
+            (Settings { detail_mode: "1".into(), ..own.clone() }, "r.DetailMode=1"),
+            (Settings { texture_pool: "1500".into(), ..own.clone() }, "r.Streaming.PoolSize=1500"),
+            (Settings { anisotropic_filtering: "8".into(), ..own.clone() }, "r.MaxAnisotropy=8"),
+        ] {
+            assert!(off.normalized().unwrap().engine_entries().contains(&entry.to_string()), "{entry}");
+        }
+        assert_eq!(env_map(&Settings { anisotropic_filtering: "16".into(), ..own })["SHADPS4_FORCE_ANISO"], "16");
+    }
+
+    #[test]
+    fn stored_default_loads_as_the_game_value() {
+        let older = Settings::from_stored(&json!({
+            "pixelDensity": "default",
+            "shadowQuality": "default",
+            "shadowResolution": "default",
+            "ambientOcclusion": "default",
+            "reflections": "default",
+            "detailMode": "default",
+            "texturePool": "default",
+            "anisotropicFiltering": "default",
+            "antialiasing": "default",
+            "effects": "default",
+            "frameRate": "60",
+            "cleanPicture": false
+        }));
+        assert_eq!(older, Settings { frame_rate: "60".into(), clean_picture: false, ..Settings::default() });
+        assert_eq!(
+            (older.pixel_density.as_str(), older.shadow_quality.as_str(), older.texture_pool.as_str(), older.antialiasing.as_str()),
+            ("1.0", "3", "1200", "none")
+        );
+        assert_eq!(older.engine_entries(), AT_GAME_VALUES);
+        // A value chosen beside them stays, and "default" is no longer accepted from the UI.
+        let mixed = Settings::from_stored(&json!({"pixelDensity": "default", "shadowQuality": "0", "anisotropicFiltering": "16"}));
+        assert_eq!((mixed.pixel_density.as_str(), mixed.shadow_quality.as_str(), mixed.anisotropic_filtering.as_str()), ("1.0", "0", "16"));
+        assert!(Settings { pixel_density: "default".into(), ..Settings::default() }.normalized().is_err());
+        assert!(Settings { antialiasing: "default".into(), ..Settings::default() }.normalized().is_err());
+    }
+
+    #[test]
+    fn clean_picture_follows_its_switch() {
+        const CLEAN: [&str; 6] = [
+            "r.Tonemapper.GrainQuantization=0",
+            "r.Tonemapper.Quality=3",
+            "r.SceneColorFringeQuality=0",
+            "r.DepthOfFieldQuality=0",
+            "r.MotionBlurQuality=0",
+            "r.SkeletalMeshLODBias=-10",
+        ];
+        let on = Settings { frame_rate: "60".into(), ..Settings::default() };
+        assert!(on.clean_picture && on.sharpness == 0.0);
+        assert_eq!(&on.engine_entries()[2..], CLEAN);
+        let off = Settings { clean_picture: false, sharpness: 0.5, ..on };
+        assert_eq!(off.engine_entries(), AT_GAME_VALUES);
+        assert!(Settings::from_stored(&json!({"sharpness": 0.5})).clean_picture);
+    }
+
+    #[test]
+    fn mod_switches_reach_the_emulator_one_each() {
+        let names = ["SHADPS4_VR_FULL_MODE", "SHADPS4_VR_DUST"];
+        let flags = |s: &Settings| {
+            let e = env_map(s);
+            names.map(|n| e[n].clone())
+        };
+        assert_eq!(flags(&Settings::default()), ["", ""]);
+        let gone = ["SHADPS4_VR_FAKE_MOVE", "SHADPS4_VR_HEAD_LIFT", "SHADPS4_VR_FREE_ARM", "SHADPS4_VR_HAND_GRENADES", "SHADPS4_VR_MANUAL_RELOAD", "SHADPS4_VR_GRIP_DOUBLE_LOCK"];
+        let mode = Settings { mod_manual_reload: true, ..Settings::default() };
+        assert!(gone.iter().all(|n| !env_map(&mode).contains_key(n)));
+        assert_eq!(flags(&mode), ["1", ""]);
+        assert_eq!(flags(&Settings { dust: true, ..Settings::default() }), ["", "1"]);
+        // No headset controllers in a warm-up round: no full VR mode in it.
+        let all = Settings { mod_manual_reload: true, dust: true, ..Settings::default() };
+        let warm: std::collections::HashMap<_, _> = all.warmup_environment("w.txt").into_iter().collect();
+        assert_eq!(names.map(|n| warm[n].as_str()), ["", "1"]);
+    }
+
+    #[test]
+    fn stored_hand_switches_are_ignored() {
+        // The free arm, hand grenades, grip lock and head lift are part of the one mode now: a
+        // settings.json that still has them loads, whole, with them left out.
+        let stored = Settings::from_stored(&json!({"modFreeArm": true, "modHandGrenades": true, "modGripDoubleLock": true, "modHeadLift": true, "dust": true}));
+        assert_eq!(stored, Settings { dust: true, ..Settings::default() });
+        assert!(!stored.mod_manual_reload);
+        let mode = Settings::from_stored(&json!({"modManualReload": true, "modFreeArm": false}));
+        assert_eq!(mode, Settings { mod_manual_reload: true, ..Settings::default() });
+    }
+
+    #[test]
+    fn the_full_vr_mode_icons_ignore_the_bindings_but_in_the_menus() {
+        let mode = Settings { mod_manual_reload: true, mod_controller_icons: true, ..Settings::default() };
+        let rebound = Settings { bind_square: "a".into(), bind_r1: "y".into(), dpad_shift: "menu".into(), ..mode.clone() };
+        assert_eq!(mode.pak_inputs(), rebound.pak_inputs());
+        assert!(mode.icons_spec().contains("r1=x") && mode.icons_spec().ends_with(";rstick"));
+        assert!(mode.icons_spec().contains(",menucross=a,menucircle=x;"));
+        assert_ne!(mode.icons_spec(), Settings::default().icons_spec());
+        // The menus' cross and circle are the bound ones, as the emulator plays them there.
+        let menus = Settings { bind_cross: "b".into(), bind_circle: "y".into(), ..mode.clone() };
+        assert!(menus.icons_spec().contains("cross=a,") && menus.icons_spec().contains(",menucross=b,menucircle=y;"));
+    }
+
+    #[test]
+    fn the_gun_hand_reaches_the_emulator_only_with_the_mode() {
+        let hand = |s: &Settings| env_map(s)["SHADPS4_XR_PAD_HAND"].clone();
+        assert_eq!(Settings::default().gun_hand, "right");
+        assert_eq!(hand(&Settings::default()), "right");
+        let left = Settings { mod_manual_reload: true, gun_hand: "left".into(), ..Settings::default() };
+        assert_eq!(hand(&left), "left");
+        // Without the mode the gun is in the right hand, as the game's Aim is played.
+        assert_eq!(hand(&Settings { mod_manual_reload: false, ..left.clone() }), "right");
+        // A warm-up round has no headset controllers.
+        let warm: std::collections::HashMap<_, _> = left.warmup_environment("w.txt").into_iter().collect();
+        assert_eq!(warm["SHADPS4_XR_PAD_HAND"], "right");
+        assert!(Settings { gun_hand: "both".into(), ..Settings::default() }.normalized().is_err());
+        assert_eq!(Settings::from_stored(&json!({"gunHand": "left"})).gun_hand, "left");
+        assert_eq!(Settings::from_stored(&json!({"gunHand": "up"})).gun_hand, "right");
+    }
+
+    #[test]
+    fn a_left_gun_hand_mirrors_the_full_vr_icons() {
+        let right = Settings { mod_manual_reload: true, mod_controller_icons: true, ..Settings::default() };
+        let left = Settings { gun_hand: "left".into(), ..right.clone() };
+        let spec = |s: &Settings| -> std::collections::HashMap<String, String> {
+            let (bindings, shift) = s.icons_spec().split_once(';').map(|(b, s)| (b.to_string(), s.to_string())).unwrap();
+            let mut m: std::collections::HashMap<String, String> =
+                bindings.split(',').filter_map(|b| b.split_once('=')).map(|(k, v)| (k.into(), v.into())).collect();
+            m.insert("shift".into(), shift);
+            m
+        };
+        let (r, l) = (spec(&right), spec(&left));
+        // Each input is its twin on the other controller; the menu button and the menus stay.
+        let twin = |i: &str| -> String {
+            match i {
+                "a" => "x".into(),
+                "b" => "y".into(),
+                "x" => "a".into(),
+                "y" => "b".into(),
+                "menu" => "menu".into(),
+                other if other.starts_with('l') => format!("r{}", &other[1..]),
+                other if other.starts_with('r') => format!("l{}", &other[1..]),
+                other => other.into(),
+            }
+        };
+        assert_eq!(r.len(), l.len());
+        for (button, input) in &r {
+            if button.starts_with("menu") {
+                assert_eq!(&l[button], input, "{button}");
+            } else {
+                assert_eq!(l[button], twin(input), "{button}");
+            }
+        }
+        // Fire on the left trigger, interact on the right grip, crouch on the left stick down.
+        assert_eq!((l["r2"].as_str(), l["interact"].as_str(), l["circle"].as_str()), ("ltrigger", "rgrip", "lstickdown"));
+        assert_ne!(left.pak_inputs(), right.pak_inputs());
+        // Without the mode the hand changes nothing.
+        let plain = Settings { mod_controller_icons: true, ..Settings::default() };
+        assert_eq!(plain.icons_spec(), Settings { gun_hand: "left".into(), ..plain.clone() }.icons_spec());
     }
 
     #[test]
@@ -1018,7 +1249,7 @@ mod tests {
             "unknown": true
         }));
         assert_eq!(s.frame_rate, "120");
-        assert_eq!(s.pixel_density, "default");
+        assert_eq!(s.pixel_density, "1.0");
         assert_eq!(s.sharpness, 0.0);
         assert_eq!(s.brightness, 100.0);
         assert_eq!(Settings::from_stored(&json!({"brightness": 60})).brightness, 60.0);

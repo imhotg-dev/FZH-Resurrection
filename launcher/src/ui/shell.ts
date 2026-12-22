@@ -37,7 +37,7 @@ export function shell(): string {
             )
             .join("")
         : `<p class="b-note">${th("shell.noFriendsOnline")}</p>`
-  }${PR.in ? `<button class="b-all" data-go="friends">${on.length > 3 ? `${th("shell.more", { count: on.length - 3 })} · ` : ""}${th("shell.allFriends", { count: total })}${requests ? ` · ${th("shell.friendRequests", { count: requests })}` : ""} ${I("arrow", 13)}</button>` : ""}</div>`;
+  }${PR.in ? `<button class="b-all" data-go="friends"><span>${th("shell.allFriends", { count: total })}</span>${I("arrow", 13)}</button>` : ""}</div>`;
   const shaders = !app.run && shadersBusy();
   const tip = app.run
     ? ""

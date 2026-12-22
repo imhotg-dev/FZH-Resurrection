@@ -7,158 +7,116 @@
 #include <cmath>
 #include <optional>
 
-#include "core/vr/vr_runtime.h"
+#include "core/vr/full_vr_controls.h"
 
-namespace Core::Vr {
+namespace Core::Vr::FullVr {
 
-/// A rifle held in two hands points along the line from the hand on its grip to the hand on its
-/// foregrip. The title knows one tracked weapon, so this turns the pose of the controller that
-/// holds it: when the other hand comes near the foregrip (a point ahead along the controller's
-/// aim) the weapon turns, by the smallest rotation, from where that controller points to the
-/// line between the hands, which keeps the roll of the holding hand. Only the orientation
-/// changes: where the weapon is stays where the holding hand puts it.
+/// A long gun held in both hands (the free hand on its front grip) points where the two hands
+/// point it: it turns about the gun hand so that the line from the gun hand to the free hand keeps
+/// the place on the gun it had when the free hand took hold. Taking hold changes nothing at once;
+/// moving the free hand then steers the gun, and the gun hand keeps its roll. Too close together
+/// for a steady line, or let go, the gun goes back to the gun hand alone, gliding, never jumping.
 class TwoHandAim {
 public:
-    struct Settings {
-        /// Metres ahead of the holding hand, along its aim, where the other hand takes hold.
-        float foregrip{0.30f};
-        /// The other hand takes hold within this distance of the foregrip...
-        float grab{0.20f};
-        /// ...and lets go beyond this one.
-        float release{0.35f};
-        /// Seconds for the weapon to turn fully to the line, or back.
-        float fade{0.10f};
-        /// The other hand has to stay at least this far ahead of the holding one, along its
-        /// aim, for the line between them to say where the weapon points.
-        float min_reach{0.10f};
-        /// A hand out of sight for no longer than this keeps the hold (controllers close
-        /// together hide each other from the headset now and then).
-        float grace{0.20f};
-        /// After a gap this long between two updates nothing of before is kept.
-        float stale{0.50f};
+    static constexpr double BlendIn = 0.10;
+    static constexpr double BlendOut = 0.15;
+    /// The hands closer than this give no steady line.
+    static constexpr float MinSpan = 0.15f;
+    /// Time constant of the line's smoothing against tremor (a frame or two).
+    static constexpr double Smooth = 0.02;
+
+    struct Result {
+        /// The turn to put on the gun as the gun hand alone would point it, about the gun hand.
+        Quat turn{0.0f, 0.0f, 0.0f, 1.0f};
+        /// 0 the gun hand alone, 1 the two hands.
+        float blend{};
+        /// The free hand steers the gun now (held, far enough out).
+        bool steering{};
     };
 
-    TwoHandAim() = default;
-    explicit TwoHandAim(const Settings& settings_) : settings{settings_} {}
-
-    /// `seconds`: a clock that only goes forward. `held`: how the controller that holds the
-    /// weapon is turned (its aim is -Z). `rear`, `front`: where the holding hand and the other
-    /// hand hold, if seen. Returns how the weapon is to be turned instead of `held`.
-    Quat Update(double seconds, const Quat& held, const std::optional<Vec3>& rear,
-                const std::optional<Vec3>& front) {
-        float dt = 0.0f;
-        if (last_time) {
-            dt = static_cast<float>(std::max(seconds - *last_time, 0.0));
-            if (dt > settings.stale) {
-                Reset();
-                dt = 0.0f;
+    /// `gun`: how the gun hand points the gun (its -Z the muzzle) and where that hand is; `free`:
+    /// the free hand, if seen; `holding`: it holds the front grip of a gun that is steered so.
+    Result Update(double now, const Pose& gun, const std::optional<Vec3>& free, bool holding) {
+        const double dt = known ? std::clamp(now - last, 0.0, 0.1) : 0.0;
+        known = true;
+        last = now;
+        const Quat g = Normalize(gun.orientation);
+        Vec3 span{};
+        float length = 0.0f;
+        if (free) {
+            span = Minus(*free, gun.position);
+            length = std::sqrt(Dot(span, span));
+        }
+        const bool steering = holding && free && length >= MinSpan;
+        if (!holding) {
+            engaged = false;
+        }
+        if (steering) {
+            const Vec3 way = Times(span, 1.0f / length);
+            if (!engaged) {
+                engaged = true;
+                rest = Rotate(Inverse(g), way);
+                line = way;
+            } else {
+                const float k = static_cast<float>(1.0 - std::exp(-dt / Smooth));
+                line = Unit(Plus(Times(line, 1.0f - k), Times(way, k)));
             }
+            const Quat turn = Between(Rotate(g, rest), line);
+            local = Normalize(Product(Inverse(g), Product(turn, g)));
         }
-        last_time = seconds;
-
-        const Quat q = Normalize(held);
-        const Vec3 barrel = Rotate(q, Vec3{0.0f, 0.0f, -1.0f});
-        if (rear && front) {
-            unseen_for = 0.0f;
-            const Vec3 span = Sub(*front, *rear);
-            const Vec3 foregrip = Add(*rear, Scale(barrel, settings.foregrip));
-            const float away = Length(Sub(*front, foregrip));
-            const bool ahead = Dot(span, barrel) >= settings.min_reach;
-            holding = ahead && (force_hold || away <= (holding ? settings.release : settings.grab));
-            if (holding) {
-                // Kept in the controller's own directions, so that a fade after losing sight of
-                // the other hand turns with the holding hand.
-                local_line = Rotate(Conjugate(q), Normalize(span));
-            }
-        } else if (holding) {
-            unseen_for += dt;
-            holding = unseen_for <= settings.grace;
+        const float step = static_cast<float>(dt / (steering ? BlendIn : BlendOut));
+        blend = std::clamp(steering ? blend + step : blend - step, 0.0f, 1.0f);
+        Result out;
+        out.steering = steering;
+        out.blend = blend * blend * (3.0f - 2.0f * blend);
+        if (out.blend > 0.0f) {
+            const Quat part = Partial(local, out.blend);
+            out.turn = Normalize(Product(g, Product(part, Inverse(g))));
         }
-
-        const float step = settings.fade > 0.0f ? dt / settings.fade : 1.0f;
-        ramp = std::clamp(holding ? ramp + step : ramp - step, 0.0f, 1.0f);
-        if (ramp <= 0.0f) {
-            return held;
-        }
-        const Vec3 line = Rotate(q, local_line);
-        const Vec3 axis = Cross(barrel, line);
-        const float sine = Length(axis);
-        if (sine < 1e-6f) {
-            return held;
-        }
-        const float angle = std::atan2(sine, Dot(barrel, line)) * Blend();
-        const float s = std::sin(angle * 0.5f) / sine;
-        const Quat turn{axis.x * s, axis.y * s, axis.z * s, std::cos(angle * 0.5f)};
-        return Normalize(Multiply(turn, q));
-    }
-
-    /// The other hand is on the weapon's front grip by other means (the free arm has it
-    /// there): it holds wherever the foregrip point is guessed to be.
-    void SetForceHold(bool on) {
-        force_hold = on;
-    }
-
-    /// Whether the other hand holds the weapon now.
-    bool Holding() const {
-        return holding;
-    }
-
-    /// How far the weapon is turned to the line: 0 not at all, 1 fully.
-    float Blend() const {
-        return ramp * ramp * (3.0f - 2.0f * ramp);
+        return out;
     }
 
     void Reset() {
-        holding = false;
-        ramp = 0.0f;
-        unseen_for = 0.0f;
-        last_time.reset();
-        local_line = {0.0f, 0.0f, -1.0f};
+        *this = TwoHandAim{};
+    }
+
+    /// A pose turned by `turn` about `pivot`.
+    static Pose TurnAbout(const Pose& pose, const Quat& turn, const Vec3& pivot) {
+        return {Plus(pivot, Rotate(turn, Minus(pose.position, pivot))),
+                Normalize(Product(turn, pose.orientation))};
     }
 
 private:
-    static Vec3 Add(const Vec3& a, const Vec3& b) {
-        return {a.x + b.x, a.y + b.y, a.z + b.z};
+    static Vec3 Unit(const Vec3& v) {
+        const float l = std::sqrt(Dot(v, v));
+        return l > 1e-6f ? Times(v, 1.0f / l) : Vec3{0.0f, 0.0f, -1.0f};
     }
-    static Vec3 Sub(const Vec3& a, const Vec3& b) {
-        return {a.x - b.x, a.y - b.y, a.z - b.z};
+    /// The smallest turn that takes unit `a` to unit `b`.
+    static Quat Between(const Vec3& a, const Vec3& b) {
+        const Vec3 c = CrossProduct(a, b);
+        const float w = 1.0f + Dot(a, b);
+        if (w < 1e-5f) {
+            return {0.0f, 0.0f, 0.0f, 1.0f};
+        }
+        return Normalize(Quat{c.x, c.y, c.z, w});
     }
-    static Vec3 Scale(const Vec3& v, float s) {
-        return {v.x * s, v.y * s, v.z * s};
-    }
-    static float Dot(const Vec3& a, const Vec3& b) {
-        return a.x * b.x + a.y * b.y + a.z * b.z;
-    }
-    static Vec3 Cross(const Vec3& a, const Vec3& b) {
-        return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
-    }
-    static float Length(const Vec3& v) {
-        return std::sqrt(Dot(v, v));
-    }
-    static Vec3 Normalize(const Vec3& v) {
-        const float length = Length(v);
-        return length > 1e-9f ? Scale(v, 1.0f / length) : Vec3{0.0f, 0.0f, -1.0f};
-    }
-    static Quat Normalize(const Quat& q) {
-        return Core::Vr::Normalize(q);
-    }
-    static Quat Conjugate(const Quat& q) {
-        return {-q.x, -q.y, -q.z, q.w};
-    }
-    static Quat Multiply(const Quat& a, const Quat& b) {
-        return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-                a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-                a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-                a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+    /// That much of a turn (0 none, 1 all of it).
+    static Quat Partial(const Quat& q, float t) {
+        Quat r = q;
+        if (r.w < 0.0f) {
+            r = {-r.x, -r.y, -r.z, -r.w};
+        }
+        const float s = 1.0f - t;
+        return Normalize(Quat{r.x * t, r.y * t, r.z * t, s + r.w * t});
     }
 
-    Settings settings;
-    bool holding{};
-    bool force_hold{};
-    float ramp{};
-    float unseen_for{};
-    std::optional<double> last_time;
-    Vec3 local_line{0.0f, 0.0f, -1.0f};
+    bool known{};
+    double last{};
+    bool engaged{};
+    Vec3 rest{0.0f, 0.0f, -1.0f};
+    Vec3 line{0.0f, 0.0f, -1.0f};
+    Quat local{0.0f, 0.0f, 0.0f, 1.0f};
+    float blend{};
 };
 
-} // namespace Core::Vr
+} // namespace Core::Vr::FullVr
