@@ -250,17 +250,13 @@ pub async fn save_settings(app: AppHandle, settings: Settings) -> Res<Settings> 
     let normalized = settings.normalized()?;
     blocking(&app, move |a| {
         let state = a.state::<AppState>();
-        let path = state.layout.settings_json();
-        let (from, to) = (store::load_settings(&path).server(), normalized.server());
-        let write = || store::save_settings(&path, &normalized);
-        if vault::server_key(&from) == vault::server_key(&to) {
-            write()?;
-        } else {
-            state.account.change_server(&env(a), &from, &to, write)?;
+        let from = store::load_settings(&state.layout.settings_json()).server();
+        let saved = state.account.save_settings(&env(a), normalized)?;
+        if vault::server_key(&from) != vault::server_key(&saved.server()) {
             state.shared.want_check();
         }
         state.account.wake();
-        Ok(normalized)
+        Ok(saved)
     })
     .await
 }
@@ -672,14 +668,16 @@ fn write_launch_record(state: &AppState, plan: &LaunchPlan) {
     let _ = std::fs::write(dir.join("last-launch.txt"), text);
 }
 
-/// The emulator's environment for a launch: the settings', and the tuning folder.
-fn launch_environment(settings: &Settings, mode: LaunchMode, warmup_script: &Path, tuning: &Path) -> Vec<(&'static str, String)> {
+/// The emulator's environment for a launch: the settings', the tuning folder and the file that says
+/// whether the player appears offline.
+fn launch_environment(settings: &Settings, mode: LaunchMode, warmup_script: &Path, tuning: &Path, appear_offline: &Path) -> Vec<(&'static str, String)> {
     let mut env = match mode {
         LaunchMode::Warmup => settings.warmup_environment(&warmup_script.display().to_string()),
         LaunchMode::Prepare => settings.prepare_environment(),
         LaunchMode::Play => settings.environment(),
     };
     env.push(("SHADPS4_VR_TUNING_DIR", tuning.display().to_string()));
+    env.push(("SHADPS4_APPEAR_OFFLINE_FILE", appear_offline.display().to_string()));
     env
 }
 
@@ -749,6 +747,7 @@ pub(crate) fn prepare_launch(app: &AppHandle, mode: LaunchMode) -> Res<LaunchPla
         let users_json = layout.users_json();
         let creds = account::credentials(&env(app)).ok_or_else(not_signed_in)?;
         instance::write_json(&users_json, &users::set_account(instance::read_json(&users_json), &creds))?;
+        state.account.write_appear_offline(&env(app))?;
     }
     let log_file = layout.log_file();
     if log_file.is_file() {
@@ -757,7 +756,7 @@ pub(crate) fn prepare_launch(app: &AppHandle, mode: LaunchMode) -> Res<LaunchPla
     for name in ["shad_log.tail.txt", "shad_log.tail.old.txt"] {
         let _ = std::fs::remove_file(log_file.with_file_name(name));
     }
-    let env = launch_environment(&settings, mode, &layout.warmup_script, &layout.tuning_dir());
+    let env = launch_environment(&settings, mode, &layout.warmup_script, &layout.tuning_dir(), &layout.appear_offline_file());
     if mode != LaunchMode::Prepare {
         if let Some(line) = tuning_note(&layout.tuning_dir()) {
             log(app, line);
@@ -1063,6 +1062,11 @@ pub fn get_friends(app: AppHandle, state: State<'_, AppState>) -> Res<FriendsSta
 }
 
 #[tauri::command]
+pub async fn set_appear_offline(app: AppHandle, on: bool) -> Res<()> {
+    blocking(&app, move |a| a.state::<AppState>().account.set_appear_offline(&env(a), on)).await
+}
+
+#[tauri::command]
 pub async fn send_friend_request(app: AppHandle, online_id: String) -> Res<FriendsState> {
     blocking(&app, move |a| a.state::<AppState>().account.send_friend_request(&env(a), &online_id)).await
 }
@@ -1133,12 +1137,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_launch_names_the_tuning_folder() {
+    fn every_launch_names_the_tuning_folder_and_the_appear_offline_file() {
         let tuning = Path::new("C:\\data\\tuning");
+        let appear = Path::new("C:\\data\\run\\appear-offline.txt");
         for mode in [LaunchMode::Play, LaunchMode::Warmup, LaunchMode::Prepare] {
-            let env = launch_environment(&Settings::default(), mode, Path::new("w.txt"), tuning);
+            let env = launch_environment(&Settings::default(), mode, Path::new("w.txt"), tuning, appear);
             let set: Vec<_> = env.iter().filter(|(k, _)| *k == "SHADPS4_VR_TUNING_DIR").collect();
             assert_eq!(set, [&("SHADPS4_VR_TUNING_DIR", "C:\\data\\tuning".to_string())], "{mode:?}");
+            assert!(env.contains(&("SHADPS4_APPEAR_OFFLINE_FILE", appear.display().to_string())), "{mode:?}");
         }
     }
 

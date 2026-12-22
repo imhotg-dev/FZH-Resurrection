@@ -369,7 +369,7 @@ export function createMockBackend(hooks: MockHooks): Backend {
       if (next.usePrivateServer && !/^[A-Za-z0-9._-]+((:\d{1,5}){5})?(\/[A-Za-z0-9._-]+(:\d{1,5})?)?$/.test(next.privateServer.trim())) {
         throw err("invalid_input", "backend.invalid_server_address", "The server address can only hold letters, digits, dots, hyphens and underscores");
       }
-      const saved = { ...next, privateServer: next.privateServer.trim() };
+      const saved = { ...next, appearOffline: settings.appearOffline, privateServer: next.privateServer.trim() };
       const [from, to] = [serverOf(settings), serverOf(saved)];
       if (from !== to && running) throw err("game_running", "backend.account_game_running", "Close the game first: it uses the account while it runs.");
       settings = saved;
@@ -627,6 +627,10 @@ export function createMockBackend(hooks: MockHooks): Backend {
 
     async getFriends() {
       return clone(friends);
+    },
+    async setAppearOffline(on) {
+      requireSession();
+      settings = { ...settings, appearOffline: on };
     },
     async sendFriendRequest(onlineId) {
       requireSession();

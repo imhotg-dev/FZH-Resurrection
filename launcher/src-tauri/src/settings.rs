@@ -202,6 +202,8 @@ pub struct Settings {
     pub clean_picture: bool,
     /// Look for the original project's launcher updates (off: they would replace this build).
     pub check_updates: bool,
+    /// Friends see the player as offline. Changed by `Account::set_appear_offline` alone.
+    pub appear_offline: bool,
     pub use_private_server: bool,
     pub private_server: String,
 }
@@ -260,6 +262,7 @@ impl Default for Settings {
             dust: false,
             clean_picture: true,
             check_updates: true,
+            appear_offline: false,
             use_private_server: false,
             private_server: String::new(),
         }
@@ -369,6 +372,7 @@ impl Settings {
             dust: self.dust,
             clean_picture: self.clean_picture,
             check_updates: self.check_updates,
+            appear_offline: self.appear_offline,
             use_private_server: self.use_private_server,
             private_server,
         })

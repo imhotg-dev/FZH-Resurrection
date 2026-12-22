@@ -424,6 +424,29 @@ export async function chooseServer(usePrivateServer: boolean, address: string = 
   return true;
 }
 
+let switchingPresence = false;
+
+/** Shown at once and undone when it fails: the launcher signs in again meanwhile, which can take a few seconds. */
+export async function toggleAppearOffline(): Promise<void> {
+  if (switchingPresence) return;
+  switchingPresence = true;
+  const on = !SAVED.appearOffline;
+  const show = (v: boolean) => {
+    S.appearOffline = SAVED.appearOffline = v;
+    render();
+  };
+  show(on);
+  try {
+    await backend.setAppearOffline(on);
+    toast(t(on ? "toast.invisibleOn" : "toast.invisibleOff"));
+  } catch (e) {
+    show(!on);
+    toast(errorMessage(e), true);
+  } finally {
+    switchingPresence = false;
+  }
+}
+
 export async function save(): Promise<void> {
   if (PR.in && !DP.id.trim()) {
     toast(t("toast.onlineIdEmpty"), true);

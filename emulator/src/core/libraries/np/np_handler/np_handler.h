@@ -99,6 +99,8 @@ public:
     bool IsAppearOffline() const {
         return m_appear_offline.load();
     }
+    /// The launcher decides the preference (SHADPS4_APPEAR_OFFLINE_FILE), not the friends window.
+    bool IsAppearOfflineManaged() const;
 
     /// Full NP ID for this user, built once from shadnet_npid after login.
     OrbisNpId GetNpId(s32 user_id) const;
@@ -497,6 +499,9 @@ private:
 
     // 12-byte NP Communication ID
     std::string GetNpCommId(s32 service_label) const;
+
+    // Takes over the preference in SHADPS4_APPEAR_OFFLINE_FILE when it changed.
+    void FollowAppearOfflineFile();
 
     // Appear-Offline preference, applied to every client at login and on change.
     std::atomic<bool> m_appear_offline{false};

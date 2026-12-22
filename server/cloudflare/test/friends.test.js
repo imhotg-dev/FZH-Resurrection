@@ -326,7 +326,7 @@ describe("presence", () => {
         ca.close();
     });
 
-    it("stays silent for Appear-Offline, and toggling it only pushes onlineStatus", async () => {
+    it("stays silent for Appear-Offline, and toggling it looks like a sign-in or a sign-out", async () => {
         const [a, b] = [await newAccount(), await newAccount()];
         await makeFriends(a, b);
         const ca = await signIn(a);
@@ -335,12 +335,14 @@ describe("presence", () => {
 
         const setOffline = (v) => call(cb, Command.SetAppearOffline, shadnet.SetAppearOfflineRequest, { appearOffline: v });
         expect((await setOffline(false)).error).toBe(ErrorType.NoError);
+        expect((await expectNotification(ca, Notification.FriendStatus, shadnet.NotifyFriendStatus)).body).toMatchObject({ npid: b.npid, online: true });
         expect((await expectWebApiPush(ca)).push).toMatchObject({ dataType: ONLINE, fromNpid: b.npid, toNpid: a.npid });
         await expectQuiet(ca);
         expect((await setOffline(false)).error).toBe(ErrorType.NoError);
         await expectQuiet(ca);
 
         expect((await setOffline(true)).error).toBe(ErrorType.NoError);
+        expect((await expectNotification(ca, Notification.FriendStatus, shadnet.NotifyFriendStatus)).body).toMatchObject({ npid: b.npid, online: false });
         expect((await expectWebApiPush(ca)).push.dataType).toBe(ONLINE);
         await expectQuiet(ca);
 

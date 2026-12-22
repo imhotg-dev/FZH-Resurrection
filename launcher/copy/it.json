@@ -303,7 +303,10 @@
       "dismissInvite": "Chiudi",
       "removeFriendTip": "Rimuovi amico",
       "requestSent": "Richiesta inviata",
-      "removeName": "Rimuovi {name}"
+      "removeName": "Rimuovi {name}",
+      "presence": "Presenza",
+      "invisible": "Invisibile agli amici",
+      "invisibleNote": "Gli amici ti vedono offline. Possono comunque invitarti, e tu continui a vederli e a poterli invitare. Resti nel conteggio dei giocatori online."
     }
   },
 
@@ -326,6 +329,7 @@
     "tipShadersDownloading": "Download dell'elenco condiviso degli shader: GIOCA torna disponibile quando gli shader sono pronti",
     "mainMenu": "Menu principale",
     "inGame": "In partita",
+    "invisible": "Invisibile",
     "signInFromProfile": "Accedi dal Profilo",
     "srvHosting": "Server privato su questo PC · Attivo",
     "srvPrivate": "Server privato · {address}",
@@ -830,6 +834,8 @@
     "friendAdded": "{name} aggiunto",
     "friendDeclined": "{name} rifiutato",
     "friendRemoved": "{name} rimosso",
+    "invisibleOn": "Ora gli amici ti vedono offline",
+    "invisibleOff": "Gli amici ti vedono di nuovo online",
     "friendAlready": "{name} è già tuo amico",
     "friendSelf": "Questo è il tuo stesso ID",
     "chooseImageFile": "Scegli un'immagine",

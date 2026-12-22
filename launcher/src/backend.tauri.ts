@@ -68,6 +68,7 @@ export function createTauriBackend(): Backend {
     setRecoveryEmail: (email) => call("set_recovery_email", { email }),
 
     getFriends: () => call("get_friends"),
+    setAppearOffline: (on) => call("set_appear_offline", { on }),
     sendFriendRequest: (onlineId) => call("send_friend_request", { onlineId }),
     acceptFriendRequest: (onlineId) => call("accept_friend_request", { onlineId }),
     declineFriendRequest: (onlineId) => call("decline_friend_request", { onlineId }),
