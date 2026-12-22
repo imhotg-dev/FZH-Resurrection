@@ -25,7 +25,6 @@ fn put_str(out: &mut Vec<u8>, field: u32, s: &str) {
     out.extend_from_slice(s.as_bytes());
 }
 
-#[cfg(test)]
 fn put_bool(out: &mut Vec<u8>, field: u32, b: bool) {
     if b {
         varint(out, u64::from(field) << 3);
@@ -94,10 +93,12 @@ fn number(f: Field<'_>) -> Result<u64, ProtoError> {
     }
 }
 
-pub fn login_request(npid: &str, password: &str) -> Vec<u8> {
+/// `LoginRequest {npid = 1, password = 2, appear_offline = 6}`.
+pub fn login_request(npid: &str, password: &str, appear_offline: bool) -> Vec<u8> {
     let mut out = Vec::new();
     put_str(&mut out, 1, npid);
     put_str(&mut out, 2, password);
+    put_bool(&mut out, 6, appear_offline);
     out
 }
 

@@ -23,6 +23,7 @@ import {
   signOut,
   signedIn,
   stopGame,
+  toggleAppearOffline,
 } from "./actions";
 import { picturePng } from "./avatar";
 import { esc, fmt, fromTyped, gb, typed } from "./components";
@@ -419,6 +420,9 @@ async function onClick(e: MouseEvent): Promise<void> {
       app.friends = fr;
       toast(t("toast.friendRemoved", { name: n }));
     });
+    return;
+  } else if ((b = q("[data-invisible]"))) {
+    await toggleAppearOffline();
     return;
   } else if ((b = q("[data-invx]"))) {
     const n = b.dataset.invx;

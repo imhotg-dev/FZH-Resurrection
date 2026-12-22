@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { Command } from "../src/protocol.js";
-import { closeAll, expectQuiet, expectWebApiPush, ok, sql } from "./helpers.js";
+import { Command, Notification } from "../src/protocol.js";
+import { closeAll, expectNotification, expectQuiet, expectWebApiPush, ok, sql } from "./helpers.js";
 import { makeFriends, newComId, okCom, player, shadnet } from "./storage-helpers.js";
 
 const GAME_TITLE_INFO = "np:service:presence:gameTitleInfo";
@@ -61,6 +61,7 @@ describe("game usage", () => {
         await expectQuiet(b);
 
         await ok(a, Command.SetAppearOffline, shadnet.SetAppearOfflineRequest, { appearOffline: false });
+        await expectNotification(b, Notification.FriendStatus, shadnet.NotifyFriendStatus);
         expect((await expectWebApiPush(b)).push.dataType).toBe(ONLINE);
         expect((await expectWebApiPush(b)).push).toMatchObject({ dataType: GAME_TITLE_INFO, fromNpid: a.npid });
         await expectQuiet(b);
@@ -70,6 +71,7 @@ describe("game usage", () => {
         await play(titleless, game);
         expect((await expectWebApiPush(b)).push.fromNpid).toBe(titleless.npid);
         await ok(titleless, Command.SetAppearOffline, shadnet.SetAppearOfflineRequest, { appearOffline: true });
+        await expectNotification(b, Notification.FriendStatus, shadnet.NotifyFriendStatus);
         expect((await expectWebApiPush(b)).push.dataType).toBe(ONLINE);
         await expectQuiet(b);
         closeAll(a, b, titleless);

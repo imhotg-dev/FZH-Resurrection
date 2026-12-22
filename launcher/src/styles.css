@@ -278,6 +278,7 @@ code,.code{font-family:var(--mono);font-size:11.5px;color:var(--t2)}
 .b-chip:hover{border-color:rgba(var(--acc-a),.45)}
 .b-chip .av,.b-chip .ic{width:20px;height:20px;font-size:8.5px;border-radius:50%;display:grid;place-items:center;flex:none}
 .b-chip .ic{color:var(--t2)} .b-chip .ic.ok{color:var(--ok)}
+.b-chip.hid{padding-right:5px} .b-chip.hid .av{filter:grayscale(1);opacity:.55} .b-chip.hid .chip{height:16px;padding:0 6px;font-size:10px}
 .b-log{flex:1 1 auto;min-height:140px;margin-top:14px;border-radius:10px;background:var(--s1);border:1px solid var(--ln);display:flex;flex-direction:column}
 .b-log .hd{display:flex;align-items:center;gap:10px;height:32px;padding:0 12px;border-bottom:1px solid var(--ln);font-size:12px;color:var(--t2)}
 .b-log .hd b{color:var(--tx);font-weight:600} .b-log .hd .sp{flex:1}

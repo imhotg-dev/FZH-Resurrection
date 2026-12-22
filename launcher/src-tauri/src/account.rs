@@ -15,6 +15,7 @@ use crate::backend_api::{self, Play};
 use crate::error::{self, BackendError, Msg, Res};
 use crate::instance::{self, Server};
 use crate::layout::Layout;
+use crate::settings::Settings;
 use crate::shadnet::connection::{self, Connection, Event};
 use crate::shadnet::friends::FriendsState;
 use crate::shadnet::proto::Notification;
@@ -36,6 +37,9 @@ const MONITOR_INTERVAL: Duration = Duration::from_secs(15);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const PLAYERS_INTERVAL: Duration = Duration::from_secs(60);
 const AVATARS: u64 = 5;
+/// A server may still hold the session just closed when the next login arrives.
+const RELOGIN_TRIES: u32 = 4;
+const RELOGIN_PAUSE: Duration = Duration::from_millis(500);
 
 /// What the account service needs from the application: the Tauri app, or a test harness.
 pub trait Env: Send + Sync + 'static {
@@ -125,6 +129,8 @@ struct Inner {
 #[derive(Default)]
 pub struct Account {
     connect: Mutex<()>,
+    /// Held while `settings.json` is rewritten.
+    settings: Mutex<()>,
     inner: Mutex<Inner>,
     wake: (Mutex<bool>, Condvar),
 }
@@ -182,6 +188,14 @@ fn session(env: &EnvRef, c: &Credentials) -> Session {
     let image = std::fs::read(env.layout().avatar_png()).ok().filter(|b| avatar::check_png(b).is_ok()).map(|b| avatar::data_url(&b));
     let choice = if p.image && image.is_some() { Value::from("image") } else { Value::from(p.avatar.min(AVATARS - 1)) };
     Session { online_id: c.npid.clone(), email, avatar: choice, image }
+}
+
+/// Written in place, not replaced: the game may have the file open.
+fn write_appear_offline(env: &EnvRef, on: bool) -> Res<()> {
+    let path = env.layout().appear_offline_file();
+    std::fs::create_dir_all(env.layout().run_dir())
+        .and_then(|()| std::fs::write(&path, if on { "1" } else { "0" }))
+        .map_err(|e| BackendError::io_path(path.display(), e))
 }
 
 fn emit_friends(env: &EnvRef, f: &FriendsState) {
@@ -304,7 +318,8 @@ impl Account {
         let conn = Connection::open(&at.host, at.game, at.web, shadnet::CONNECT_TIMEOUT, move |e| Account::on_event(&handle, gen, e))
             .map_err(|e| shadnet::net_error(host, &e))?;
         let result = (|| {
-            let reply = shadnet::login(&conn, host, &c.npid, &c.password)?;
+            let appear_offline = store::load_settings(&env.layout().settings_json()).appear_offline;
+            let reply = shadnet::login(&conn, host, &c.npid, &c.password, appear_offline)?;
             {
                 let mut i = self.inner.lock().unwrap();
                 if i.suspended {
@@ -685,6 +700,67 @@ impl Account {
         self.friend_op(env, packet::REMOVE_FRIEND, npid, FriendsState::after_remove)
     }
 
+    /// Saves the settings of the UI. Whether the player appears offline stays as stored:
+    /// `set_appear_offline` alone changes it.
+    pub fn save_settings(&self, env: &EnvRef, settings: Settings) -> Res<Settings> {
+        let _g = self.settings.lock().unwrap();
+        let path = env.layout().settings_json();
+        let before = store::load_settings(&path);
+        let settings = Settings { appear_offline: before.appear_offline, ..settings };
+        let write = || store::save_settings(&path, &settings);
+        let (from, to) = (before.server(), settings.server());
+        if vault::server_key(&from) == vault::server_key(&to) {
+            write()?;
+        } else {
+            self.change_server(env, &from, &to, write)?;
+        }
+        Ok(settings)
+    }
+
+    /// The file the game follows, as the settings have it.
+    pub fn write_appear_offline(&self, env: &EnvRef) -> Res<()> {
+        let _g = self.settings.lock().unwrap();
+        write_appear_offline(env, store::load_settings(&env.layout().settings_json()).appear_offline)
+    }
+
+    /// Friends see the player as offline, or online again. A running game follows the file; the
+    /// launcher's own session signs in again with the choice, which every shadNet server shows to
+    /// friends as a sign-out or a sign-in (the original one leaves them at the old status when the
+    /// choice changes within a session, so there the choice cannot change while the game runs).
+    pub fn set_appear_offline(&self, env: &EnvRef, on: bool) -> Res<()> {
+        if stored(env).is_none() {
+            return Err(not_signed_in());
+        }
+        let host = host(env);
+        if !Server::of(&host).web {
+            self.refuse_while_playing()?;
+        }
+        {
+            let _g = self.settings.lock().unwrap();
+            let path = env.layout().settings_json();
+            let before = store::load_settings(&path);
+            write_appear_offline(env, on)?;
+            if let Err(e) = store::save_settings(&path, &Settings { appear_offline: on, ..before.clone() }) {
+                let _ = write_appear_offline(env, before.appear_offline);
+                return Err(e);
+            }
+        }
+        let _g = self.connect.lock().unwrap();
+        if self.live_conn(&host).is_some() {
+            if let Some(c) = credentials(env) {
+                for attempt in 1..=RELOGIN_TRIES {
+                    match self.connect_locked(env, &host, &c) {
+                        Err(e) if shadnet::in_use_elsewhere(&e) && attempt < RELOGIN_TRIES => std::thread::sleep(RELOGIN_PAUSE),
+                        _ => break,
+                    }
+                }
+            }
+        }
+        // Signs in when the session is gone.
+        self.wake();
+        Ok(())
+    }
+
     pub fn is_signed_in(&self, env: &EnvRef) -> bool {
         stored(env).is_some()
     }
@@ -826,7 +902,6 @@ impl Account {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::Settings;
     use std::collections::{BTreeMap, HashMap};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1224,6 +1299,125 @@ mod tests {
             s.write_all(&reply).unwrap();
         });
         format!("127.0.0.1:{port}:40002:40003:40004:40005")
+    }
+
+    /// A shadNet server on this PC that signs in everybody, but refuses the logins of the numbers in
+    /// `refused` as in use; whether each `Login` asked to appear offline arrives at the receiver.
+    fn welcoming_server(refused: &'static [usize]) -> (String, std::sync::mpsc::Receiver<bool>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut logins = 0;
+            for s in listener.incoming() {
+                let mut s = s.unwrap();
+                let mut info = vec![packet::SERVER_INFO, 0, 0, 19, 0, 0, 0];
+                info.extend([0u8; 8]);
+                info.extend(packet::PROTOCOL_VERSION.to_le_bytes());
+                s.write_all(&info).unwrap();
+                let mut h = [0u8; packet::HEADER_SIZE];
+                while s.read_exact(&mut h).is_ok() {
+                    let header = packet::Header::parse(&h);
+                    let mut payload = vec![0u8; header.payload_len().unwrap()];
+                    s.read_exact(&mut payload).unwrap();
+                    let mut answer = vec![0];
+                    if header.command == packet::LOGIN {
+                        let request = packet::read_blob(&payload).unwrap();
+                        let hidden = request == shadnet::proto::login_request("Synthetic_1", "pw", true);
+                        assert!(hidden || request == shadnet::proto::login_request("Synthetic_1", "pw", false));
+                        if refused.contains(&logins) {
+                            answer = vec![6];
+                        } else {
+                            answer.extend(packet::blob(&[]));
+                            if tx.send(hidden).is_err() {
+                                return;
+                            }
+                        }
+                        logins += 1;
+                    }
+                    let mut reply = packet::request(header.command, header.id, &answer);
+                    reply[0] = packet::REPLY;
+                    if s.write_all(&reply).is_err() || header.command == packet::TERMINATE {
+                        break;
+                    }
+                }
+            }
+        });
+        (format!("127.0.0.1:{port}:40002:40003:40004:40005"), rx)
+    }
+
+    impl Pc {
+        fn appears_offline(&self) -> (bool, String) {
+            let settings = store::load_settings(&self.test.layout.settings_json());
+            (settings.appear_offline, std::fs::read_to_string(self.test.layout.appear_offline_file()).unwrap_or_default())
+        }
+    }
+
+    #[test]
+    fn appearing_offline_signs_in_again_and_lasts() {
+        let pc = Pc::new("appear-offline");
+        let account = &pc.test.account;
+        assert_eq!(account.set_appear_offline(&pc.env, true).unwrap_err().code, "not_signed_in");
+        assert_eq!(pc.appears_offline(), (false, String::new()));
+        // The third login comes before the server let go of the second session.
+        let (server, logins) = welcoming_server(&[2]);
+        pc.go(A, &server);
+        pc.signed_in(&server, "Synthetic_1", "pw");
+        account.ensure(&pc.env).unwrap();
+        account.set_appear_offline(&pc.env, true).unwrap();
+        assert!(account.is_connected(&pc.env));
+        assert_eq!(pc.appears_offline(), (true, "1".into()));
+        account.set_appear_offline(&pc.env, false).unwrap();
+        assert!(account.is_connected(&pc.env) && !account.get_account(&pc.env).in_use_elsewhere);
+        assert_eq!(pc.appears_offline(), (false, "0".into()));
+        account.set_appear_offline(&pc.env, true).unwrap();
+        account.take_conn().unwrap().close();
+        account.ensure(&pc.env).unwrap();
+        assert_eq!(logins.try_iter().collect::<Vec<_>>(), [false, true, false, true, true]);
+    }
+
+    #[test]
+    fn a_running_game_is_told_without_a_sign_in() {
+        let pc = Pc::new("appear-offline-playing");
+        pc.go(A, "ws://play.example");
+        pc.signed_in("ws://play.example", "Synthetic_1", "pw");
+        let account = &pc.test.account;
+        account.write_appear_offline(&pc.env).unwrap();
+        assert_eq!(pc.appears_offline(), (false, "0".into()));
+        account.suspend(&pc.env);
+        account.set_appear_offline(&pc.env, true).unwrap();
+        assert_eq!(pc.appears_offline(), (true, "1".into()));
+    }
+
+    #[test]
+    fn on_an_original_server_the_choice_waits_for_the_game_to_end() {
+        let pc = Pc::new("appear-offline-original");
+        let (server, logins) = welcoming_server(&[]);
+        pc.go(A, &server);
+        pc.signed_in(&server, "Synthetic_1", "pw");
+        let account = &pc.test.account;
+        account.suspend(&pc.env);
+        assert_eq!(account.set_appear_offline(&pc.env, true).unwrap_err().key, "backend.account_game_running");
+        assert_eq!(pc.appears_offline(), (false, String::new()));
+        account.resume();
+        account.set_appear_offline(&pc.env, true).unwrap();
+        account.ensure(&pc.env).unwrap();
+        assert_eq!(logins.try_iter().collect::<Vec<_>>(), [true]);
+    }
+
+    #[test]
+    fn saving_the_settings_leaves_the_appear_offline_choice_alone() {
+        let pc = Pc::new("appear-offline-settings");
+        pc.go(A, B);
+        pc.signed_in(B, "Synthetic_1", "pw");
+        pc.test.account.set_appear_offline(&pc.env, true).unwrap();
+        let ui = Settings { appear_offline: false, dust: true, use_private_server: true, private_server: B.into(), ..Settings::default() };
+        let saved = pc.test.account.save_settings(&pc.env, ui).unwrap();
+        assert!(saved.appear_offline && saved.dust);
+        let saved = pc.test.account.save_settings(&pc.env, Settings::default()).unwrap();
+        assert!(saved.appear_offline, "also with a change of server");
+        assert!(pc.appears_offline().0);
     }
 
     #[test]

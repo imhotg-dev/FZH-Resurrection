@@ -1,7 +1,7 @@
 import { notifyUser } from "./notify.js";
 import { encodeProto, shadnet, u64 } from "./proto.js";
 import { Notification } from "./protocol.js";
-import { socketsOfUser } from "./session.js";
+import { getSession, socketsOfUser } from "./session.js";
 import { WebApiDataType, webApiPushPayload } from "./webapi.js";
 
 // shadNet's NotifyFriendStatus timestamp: milliseconds since the epoch times 1,000,000.
@@ -12,12 +12,13 @@ export function onlineFriends(hub, userId) {
     return hub.db.getRelationships(userId).friends.filter((f) => socketsOfUser(hub.ctx, f.userId).length > 0);
 }
 
-// FriendStatus plus the WebApi onlineStatus push to every online friend, unless the user appears
-// offline (RegisterOnline and CleanupOnDisconnect).
-function announce(hub, session, online) {
-    if (session.appearOffline) {
-        return;
-    }
+// Whether other players are shown `userId` as online: signed in and not appearing offline.
+export function shownOnline(hub, userId) {
+    return socketsOfUser(hub.ctx, userId).some((ws) => !getSession(ws).appearOffline);
+}
+
+// FriendStatus plus the WebApi onlineStatus push to every online friend.
+export function announce(hub, session, online) {
     const friends = onlineFriends(hub, session.userId);
     if (friends.length === 0) {
         return;
@@ -45,9 +46,9 @@ function announce(hub, session, online) {
 }
 
 export function onSessionOnline(hub, session) {
-    announce(hub, session, true);
+    if (!session.appearOffline) announce(hub, session, true);
 }
 
 export function onSessionOffline(hub, session) {
-    announce(hub, session, false);
+    if (!session.appearOffline) announce(hub, session, false);
 }

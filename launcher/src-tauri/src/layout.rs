@@ -98,6 +98,11 @@ impl Layout {
     pub fn run_dir(&self) -> PathBuf {
         self.data.join("run")
     }
+    /// "1" while the player appears offline to friends, else "0": the running game follows it
+    /// (`SHADPS4_APPEAR_OFFLINE_FILE`).
+    pub fn appear_offline_file(&self) -> PathBuf {
+        self.run_dir().join("appear-offline.txt")
+    }
     pub fn user_dir(&self) -> PathBuf {
         self.run_dir().join("user")
     }

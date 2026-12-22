@@ -2,10 +2,10 @@ import { isValidNpid } from "./account.js";
 import { FriendFlag } from "../database.js";
 import { reply } from "../dispatcher.js";
 import { notifySelf, notifyUser } from "../notify.js";
-import { onlineFriends } from "../presence.js";
+import { announce, shownOnline } from "../presence.js";
 import { decodeProto, encodeProto, shadnet, u64 } from "../proto.js";
 import { ErrorType, Notification } from "../protocol.js";
-import { setSession, socketsOfUser } from "../session.js";
+import { setSession } from "../session.js";
 import { pushGameTitleInfo, sameGameFriends } from "../usage.js";
 import { qtStringify } from "../http/qjson.js";
 import { WebApiDataType, friendExtd, webApiPushPayload } from "../webapi.js";
@@ -50,9 +50,9 @@ export function addFriend({ hub, ws, session, reader }) {
     hub.db.setRelStatus(session.userId, other.userId, (rel ? rel.caller : 0) | F, newOther);
 
     if (newOther & F) {
-        const online = socketsOfUser(hub.ctx, other.userId).length > 0;
+        const online = shownOnline(hub, other.userId);
         notifySelf(ws, Notification.FriendNew, encodeProto(shadnet.NotifyFriendNew, { npid: other.npid, online }));
-        notifyUser(hub, other.userId, Notification.FriendNew, encodeProto(shadnet.NotifyFriendNew, { npid: session.npid, online: true }));
+        notifyUser(hub, other.userId, Notification.FriendNew, encodeProto(shadnet.NotifyFriendNew, { npid: session.npid, online: !session.appearOffline }));
         pushWebApi(hub, WebApiDataType.Friend, session.npid, session.userId, friendExtd(other.npid, other.userId, "add"));
         pushWebApi(hub, WebApiDataType.Friend, other.npid, other.userId, friendExtd(session.npid, session.userId, "add"));
     } else {
@@ -99,28 +99,15 @@ export function removeBlock({ hub, session, reader }) {
     return reply(ErrorType.NoError);
 }
 
-// shadNet tells friends about the change with the WebApi onlineStatus push only: no
-// FriendStatus notification is sent for it.
+// To friends the change looks like a sign-out or a sign-in. shadNet sends them the WebApi
+// onlineStatus push only, which leaves the launcher and the friends window at the old status.
 export function setAppearOffline({ hub, ws, session, reader }) {
     const req = decodeProto(shadnet.SetAppearOfflineRequest, reader);
     if (!req) return reply(ErrorType.Malformed);
     if (session.appearOffline === req.appearOffline) return reply(ErrorType.NoError);
     session.appearOffline = req.appearOffline;
     setSession(ws, session);
-    for (const f of onlineFriends(hub, session.userId)) {
-        notifyUser(
-            hub,
-            f.userId,
-            Notification.WebApiPushEvent,
-            webApiPushPayload({
-                dataType: WebApiDataType.OnlineStatus,
-                fromNpid: session.npid,
-                toNpid: f.npid,
-                fromAccountId: session.userId,
-                toAccountId: f.userId,
-            }),
-        );
-    }
+    announce(hub, session, !req.appearOffline);
     // Friends in the same game also get the in-game pushes: title, then status and data, which
     // carry their value only when the user comes back online and asked for it.
     const p = hub.presence.get(session.userId);

@@ -14,6 +14,7 @@ import {
     lookupId,
     makePresenceEntry,
     resolveUserKey,
+    visibleClientOf,
 } from "./common.js";
 
 // webapi_routes_profile.cpp
@@ -53,17 +54,16 @@ function buildProfile(hub, userId, onlineId, fields, isDefault, callerUserId) {
     if (has("isOfficiallyVerified")) p.isOfficiallyVerified = false;
     if (wantRelation) p.relation = relation;
     if (wantPresence && (relation === "me" || relation === "friend")) {
-        const target = clientOf(hub, userId);
         const self = callerUserId === userId;
+        const target = self ? clientOf(hub, userId) : visibleClientOf(hub, userId);
         let sameGame = false;
         if (target && !self) {
             const callerComId = clientOf(hub, callerUserId)?.comId ?? "";
             sameGame = callerComId !== "" && callerComId === target.comId;
         }
-        const online = Boolean(target) && (self || sameGame || !target.appearOffline);
         p.presence = {
             primaryInfo: makePresenceEntry(
-                online,
+                Boolean(target),
                 target?.platform ?? "",
                 self || sameGame ? (target?.gameStatus ?? "") : "",
                 "",

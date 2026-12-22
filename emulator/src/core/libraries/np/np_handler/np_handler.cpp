@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fmt/format.h>
 #include "common/elf_info.h"
@@ -25,6 +27,15 @@
 #include "shadnet/server_probe.h"
 
 namespace Libraries::Np {
+
+namespace {
+// SHADPS4_APPEAR_OFFLINE_FILE names a file that holds "1" while the player appears offline and "0"
+// otherwise. The launcher writes it, also during the game. nullptr when the variable is not set.
+const char* AppearOfflineFile() {
+    static const char* const path = std::getenv("SHADPS4_APPEAR_OFFLINE_FILE");
+    return path != nullptr && path[0] != '\0' ? path : nullptr;
+}
+} // namespace
 
 NpHandler::NpHandler()
     : m_matching2_contexts(
@@ -196,6 +207,7 @@ void NpHandler::Initialize() {
     ImGui::Friends::Register();
     ImGui::InvitationPrompt::Register();
 
+    FollowAppearOfflineFile();
     const auto logged_in = UserManagement.GetLoggedInUsers(); // get all login users
     int connected_count = 0;
     for (int i = 0; i < Libraries::UserService::ORBIS_USER_SERVICE_MAX_LOGIN_USERS; ++i) {
@@ -372,6 +384,29 @@ void NpHandler::SetAppearOffline(bool enable) {
     }
 }
 
+bool NpHandler::IsAppearOfflineManaged() const {
+    return AppearOfflineFile() != nullptr;
+}
+
+void NpHandler::FollowAppearOfflineFile() {
+    const char* path = AppearOfflineFile();
+    if (path == nullptr) {
+        return;
+    }
+    std::FILE* file = std::fopen(path, "r");
+    if (file == nullptr) {
+        return;
+    }
+    const int value = std::fgetc(file);
+    std::fclose(file);
+    // Anything else is a file being written: the next round reads it again.
+    if ((value != '0' && value != '1') || (value == '1') == m_appear_offline.load()) {
+        return;
+    }
+    LOG_INFO(NpHandler, "Appear offline: {}", value == '1' ? "on" : "off");
+    SetAppearOffline(value == '1');
+}
+
 void NpHandler::FailPendingRequests(s32 user_id, s32 error_code) {
     size_t failed = 0;
     {
@@ -476,6 +511,8 @@ void NpHandler::WorkerThread() {
 
     while (m_worker_running) {
         std::this_thread::sleep_for(INTERVAL);
+
+        FollowAppearOfflineFile();
 
         // Collect ids of dropped clients
         std::vector<s32> dropped;

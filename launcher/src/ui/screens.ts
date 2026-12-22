@@ -246,6 +246,7 @@ export const SCREENS: Record<ScreenId, () => string> = {
     return (
       head(th("screen.friends.title"), th("screen.friends.subtitle")) +
       `<div class="b-two" style="margin-top:22px"><div class="b-col">
+     <div class="b-rows"><h6>${th("screen.friends.presence")}</h6><div class="row"><div class="rl"><b>${th("screen.friends.invisible")}</b><span class="n">${th("screen.friends.invisibleNote")}</span></div><div class="rc"><button class="tog ${SAVED.appearOffline ? "on" : ""}" data-invisible role="switch" aria-checked="${SAVED.appearOffline}" aria-label="${th("screen.friends.invisible")}"><i></i></button></div></div></div>
      ${inv ? `<div class="b-rows b-pad"><h6>${th("screen.friends.invitesHeading")}</h6>${inv}</div>` : ""}
      <div class="b-rows b-pad"><h6>${th("screen.friends.addFriend")}</h6><div class="b-add"><span class="fld w"><input data-p="newf" value="${esc(PR.newf)}" placeholder="${th("screen.friends.onlineIdPlaceholder")}" spellcheck="false"></span>${btn("data-addf", "screen.friends.sendRequest", "btn fill")}</div>
        ${rq ? `<h6 class="b-sub">${th("screen.friends.requestsHeading", { count: req.length })}</h6>${rq}` : ""}</div></div>

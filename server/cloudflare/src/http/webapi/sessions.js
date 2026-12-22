@@ -87,6 +87,16 @@ export function resolveTarget(hub, userKey, auth) {
 
 const friendIdsOf = (hub, userId) => new Set(hub.db.getRelationships(userId).friends.map((f) => f.userId));
 
+// Whether the caller must not learn from `s` that `memberId` is in it: that player appears offline,
+// the caller was not invited to `s` and the two share no session.
+function hiddenMember(hub, s, memberId, callerId) {
+    if (memberId === callerId || !clientOf(hub, memberId)?.appearOffline) return false;
+    if (hub.sessions.hasActiveInvitation(s.sessionId, callerId)) return false;
+    return !hub.sessions.all().some((o) => [memberId, callerId].every((id) => o.members.some((m) => m.userId === id)));
+}
+
+const shownMembers = (hub, s, callerId) => s.members.filter((m) => !hiddenMember(hub, s, m.userId, callerId));
+
 // Private sessions are open to members, invitees and friends of a member.
 export function canSee(hub, s, callerId, callerFriends) {
     return (
@@ -143,7 +153,7 @@ function collectUserSessions(hub, targetId, callerId, indexFilter, includePrivat
     const rows = [];
     for (const s of hub.sessions.all()) {
         const tm = s.members.findLast((m) => m.userId === targetId);
-        if (!tm) continue;
+        if (!tm || hiddenMember(hub, s, targetId, callerId)) continue;
         const callerIsMember = s.members.some((m) => m.userId === callerId);
         if (!includePrivate && s.sessionPrivacy === "private" && !callerIsMember && !hub.sessions.hasActiveInvitation(s.sessionId, callerId)) {
             continue;
@@ -373,7 +383,7 @@ function getSessionInfo(hub, ctx, auth, query, [sessionId]) {
         body.sessionCreator = { onlineId: hub.db.getUsername(s.ownerUserId) ?? s.ownerNpid, accountId: String(s.ownerUserId) };
         body.availablePlatforms = [...s.availablePlatforms];
     }
-    if (fields.includes("members")) body.members = s.members.map((m) => memberJson(hub, m));
+    if (fields.includes("members")) body.members = shownMembers(hub, s, auth.userId).map((m) => memberJson(hub, m));
     if (fields.includes("sessionLockFlag")) body.sessionLockFlag = s.sessionLockFlag;
     if (fields.includes("sendNotificationFlag")) body.sendNotificationFlag = s.sendNotificationFlag;
     return jsonOk(body);
@@ -383,7 +393,7 @@ function sessionMembers(hub, ctx, auth, query, [sessionId]) {
     const s = hub.sessions.get(sessionId);
     if (!s) return sessionNotFound();
     if (!canSee(hub, s, auth.userId, friendIdsOf(hub, auth.userId))) return notPermitted();
-    return jsonOk({ members: s.members.map((m) => memberJson(hub, m)) });
+    return jsonOk({ members: shownMembers(hub, s, auth.userId).map((m) => memberJson(hub, m)) });
 }
 
 function deleteSession(hub, ctx, auth, query, [sessionId]) {
@@ -437,7 +447,7 @@ function friendsSessions(hub, ctx, auth, query) {
         if (has("sessionLockFlag")) o.sessionLockFlag = r.lockFlag;
         if (has("friends")) {
             const s = hub.sessions.get(order[i]);
-            o.friends = (s?.members ?? [])
+            o.friends = (s ? shownMembers(hub, s, auth.userId) : [])
                 .filter((m) => friendNpid.has(m.userId))
                 .map((m) => ({ onlineId: friendNpid.get(m.userId), accountId: String(m.userId), platform: m.platform }));
         }

@@ -2,7 +2,7 @@ import { AUTH_CODE_LIFETIME } from "../authcodes.js";
 import { DbError } from "../database.js";
 import { reply } from "../dispatcher.js";
 import { constantTimeEqual, generateSalt, generateToken, hashPassword } from "../password.js";
-import { onSessionOffline, onSessionOnline } from "../presence.js";
+import { onSessionOffline, onSessionOnline, shownOnline } from "../presence.js";
 import { decodeProto, encodeProto, shadnet, u64 } from "../proto.js";
 import { ErrorType } from "../protocol.js";
 import { freshMatching, getSession, setSession, signedInSession, signOut, socketsOfUser } from "../session.js";
@@ -133,7 +133,7 @@ export function login({ hub, ws, session, reader }) {
     const rels = hub.db.getRelationships(account.userId);
     const friends = rels.friends.map(({ userId, npid }) => ({
         npid,
-        online: socketsOfUser(hub.ctx, userId).some((s) => !getSession(s).appearOffline),
+        online: shownOnline(hub, userId),
     }));
     const body = encodeProto(shadnet.LoginReply, {
         avatarUrl: account.avatarUrl,

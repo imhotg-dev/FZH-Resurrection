@@ -204,6 +204,7 @@ pub fn run() {
             commands::upload_avatar,
             commands::set_recovery_email,
             commands::get_friends,
+            commands::set_appear_offline,
             commands::send_friend_request,
             commands::accept_friend_request,
             commands::decline_friend_request,

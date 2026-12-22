@@ -303,7 +303,10 @@
       "dismissInvite": "Dismiss",
       "removeFriendTip": "Remove friend",
       "requestSent": "Request sent",
-      "removeName": "Remove {name}"
+      "removeName": "Remove {name}",
+      "presence": "Presence",
+      "invisible": "Appear offline to friends",
+      "invisibleNote": "Your friends see you as offline. They can still invite you, and you still see them and can invite them. You still count among the players online."
     }
   },
 
@@ -326,6 +329,7 @@
     "tipShadersDownloading": "Getting the shared shader list: PLAY is available when the shaders are ready",
     "mainMenu": "Main menu",
     "inGame": "In game",
+    "invisible": "Invisible",
     "signInFromProfile": "Sign in from Profile",
     "srvHosting": "Private server on this PC · Hosting",
     "srvPrivate": "Private server · {address}",
@@ -830,6 +834,8 @@
     "friendAdded": "{name} added",
     "friendDeclined": "Declined {name}",
     "friendRemoved": "{name} removed",
+    "invisibleOn": "Your friends now see you as offline",
+    "invisibleOff": "Your friends can see you online again",
     "friendAlready": "{name} is already your friend",
     "friendSelf": "That is your own ID",
     "chooseImageFile": "Choose an image",

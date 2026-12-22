@@ -59,12 +59,15 @@ void DrawFriendsTab() {
     const s32 user_id = users[g_user_index];
     const Libraries::Np::NpHandler::FriendListSnapshot fl = np.GetFriendList(user_id);
 
+    const bool managed = np.IsAppearOfflineManaged();
     bool appear_offline = np.IsAppearOffline();
+    ImGui::BeginDisabled(managed);
     if (ImGui::Checkbox("Appear offline", &appear_offline)) {
         np.SetAppearOffline(appear_offline);
     }
+    ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::TextDisabled("(friends see you as offline)");
+    ImGui::TextDisabled(managed ? "(set in the launcher)" : "(friends see you as offline)");
 
     ImGui::SeparatorText("Add friend");
     ImGui::InputTextWithHint("##addnpid", "Online ID", g_add_buf, sizeof(g_add_buf));

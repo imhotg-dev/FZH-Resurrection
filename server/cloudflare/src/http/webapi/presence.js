@@ -17,6 +17,7 @@ import {
     lookupId,
     makePresence,
     presenceRecipients,
+    visibleClientOf,
 } from "./common.js";
 
 // webapi_routes_presence.cpp
@@ -130,18 +131,17 @@ function presenceRead(hub, ctx, auth, query, [userKey]) {
     const allowed = self || (targetId !== 0 && hub.db.getRelationships(auth.userId).friends.some((f) => f.userId === targetId));
     if (!allowed) return jsonError(403, UP_NON_FRIEND_NOT_ALLOWED, "Non-friend not allowed");
 
-    const target = clientOf(hub, targetId);
+    const target = self ? clientOf(hub, targetId) : visibleClientOf(hub, targetId);
     const onlineId = hub.db.getUsername(targetId) ?? (self ? auth.npid : userKey);
     let inSameGame = false;
     if (target) {
         const callerComId = clientOf(hub, auth.userId)?.comId ?? "";
         inSameGame = callerComId !== "" && callerComId === target.comId;
     }
-    const online = Boolean(target) && (inSameGame || !target.appearOffline);
     const gameStatus = target ? localizedStatus(target.gameStatus, target.localized, query.value("npLanguages")) : "";
     const presence = makePresence(
         type,
-        online,
+        Boolean(target),
         target?.platform ?? "",
         inSameGame ? gameStatus : "",
         inSameGame ? target.gameData : "",

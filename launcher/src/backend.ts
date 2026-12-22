@@ -119,6 +119,8 @@ export interface Settings {
   cleanPicture: boolean;
   /** Look for the original project's launcher updates; off in this build by default. */
   checkUpdates: boolean;
+  /** Friends see the player as offline. Only setAppearOffline changes it; saveSettings keeps the stored value. */
+  appearOffline: boolean;
   usePrivateServer: boolean;
   privateServer: string;
 }
@@ -174,6 +176,7 @@ export const DEFAULT_SETTINGS: Settings = {
   dust: false,
   cleanPicture: true,
   checkUpdates: true,
+  appearOffline: false,
   usePrivateServer: false,
   privateServer: "",
 };
@@ -573,6 +576,8 @@ export interface Backend {
   setRecoveryEmail(email: string): Promise<Session>;
 
   getFriends(): Promise<FriendsState>;
+  /** Shows the player offline to friends, or online again: at once, also in a running game, and until it is changed back. */
+  setAppearOffline(on: boolean): Promise<void>;
   sendFriendRequest(onlineId: string): Promise<FriendsState>;
   acceptFriendRequest(onlineId: string): Promise<FriendsState>;
   declineFriendRequest(onlineId: string): Promise<FriendsState>;

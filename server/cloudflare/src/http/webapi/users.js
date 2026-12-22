@@ -16,6 +16,7 @@ import {
     makePresence,
     parsePaging,
     resolveUserKey,
+    visibleClientOf,
 } from "./common.js";
 
 // webapi_routes_users.cpp
@@ -86,22 +87,21 @@ function friendList(hub, auth, query, fields, isDefault, offset, limit, presence
     let callerComId = "";
     if (wantPresence) {
         for (const f of friends) {
-            const c = clientOf(hub, f.userId);
+            const c = visibleClientOf(hub, f.userId);
             if (c) snaps.set(f.userId, c);
         }
         callerComId = clientOf(hub, auth.userId)?.comId ?? "";
     }
     const sameGameOf = (snap) => Boolean(snap) && callerComId !== "" && snap.comId === callerComId;
-    const effectiveOnline = (snap) => Boolean(snap) && (sameGameOf(snap) || !snap.appearOffline);
 
     if (wantPresence && (filter === "online" || filter === "incontext")) {
-        friends = friends.filter((f) => (filter === "online" ? effectiveOnline : sameGameOf)(snaps.get(f.userId)));
+        friends = friends.filter((f) => (filter === "online" ? Boolean : sameGameOf)(snaps.get(f.userId)));
     }
     if (sortKey !== "") {
         const desc = direction === "desc";
         const byStatus = sortKey.startsWith("onlineStatus");
         const thenId = sortKey === "onlineStatus+onlineId";
-        const rank = (id) => (effectiveOnline(snaps.get(id)) ? 0 : 1);
+        const rank = (id) => (snaps.has(id) ? 0 : 1);
         friends = stableSort(friends, (a, b) => {
             if (byStatus) {
                 const d = rank(a.userId) - rank(b.userId);
@@ -131,7 +131,7 @@ function friendList(hub, auth, query, fields, isDefault, offset, limit, presence
         if (wantPresence) {
             const snap = snaps.get(userId);
             const sameGame = sameGameOf(snap);
-            if (effectiveOnline(snap)) {
+            if (snap) {
                 const gameStatus = localizedStatus(snap.gameStatus, snap.localized, npLanguages);
                 entry.presence = makePresence(
                     presenceType,

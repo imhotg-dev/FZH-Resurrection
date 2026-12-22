@@ -82,6 +82,13 @@ export function clientOf(hub, userId) {
     };
 }
 
+// The same as other players may see it: null for one that appears offline, also to friends in the
+// same game (shadNet shows it to those).
+export function visibleClientOf(hub, userId) {
+    const client = clientOf(hub, userId);
+    return client?.appearOffline ? null : client;
+}
+
 export const comIdOf = (hub, userId) => clientOf(hub, userId)?.comId ?? "";
 
 // CallerTitleId: the session's title id, else the one of the last login that named one.
