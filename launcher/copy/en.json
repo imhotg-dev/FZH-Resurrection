@@ -118,6 +118,7 @@
       "audio": "Audio",
       "language": "Language",
       "setupAssistant": "Setup assistant",
+      "updates": "Updates",
       "setupRow": "Run the setup again",
       "setupNote": "Walk through game files and account step by step.",
       "setupBtn": "Start",
@@ -129,6 +130,7 @@
       "smoothness": "Smoothness",
       "image": "Image",
       "quality": "Quality",
+      "lighting": "Lighting and detail",
       "diagnostics": "Diagnostics"
     },
     "mods": {
@@ -136,6 +138,7 @@
       "subtitle": "Optional changes to the game. All off by default.",
       "comfort": "Comfort",
       "aiming": "Aiming",
+      "weapons": "Weapons",
       "interface": "Interface"
     },
     "gamepad": {
@@ -329,13 +332,24 @@
     "brightness": { "label": "Brightness", "note": "Adjusts the overall brightness; lower it if your headset shows grey blacks. Applies the next time the game starts." },
     "fovSource": { "label": "Field of view of", "note": "Native PCVR draws your headset's own field of view. PlayStationVR draws the field of view of the original headset, as on PS4." },
     "fieldOfView": { "label": "Field of view", "note": "Narrower means sharper, with a black border." },
-    "shadowQuality": { "label": "Dynamic shadows", "note": "Off removes the shadows of moving objects. The maps use precomputed lighting, so the difference is small." },
+    "shadowQuality": { "label": "Dynamic shadows", "note": "Quality of the shadows of moving objects, 0 (off) to 5 (highest). The maps use precomputed lighting for the rest." },
+    "shadowResolution": { "label": "Shadow resolution", "note": "Sharper shadow edges at higher values. 2048 is a good step up; 4096 costs the most." },
+    "shadowDistance": { "label": "Shadow distance", "note": "How far away shadows are drawn. 1.0 is the game's own." },
+    "viewDistance": { "label": "View distance", "note": "How far away objects and detail are drawn. 1.0 is the game's own." },
+    "ambientOcclusion": { "label": "Ambient occlusion", "note": "Soft shading in corners and under objects, for depth. 0 is off." },
+    "reflections": { "label": "Reflections", "note": "Screen-space reflections on floors, glass and water. 0 is off; 3-4 cost the most." },
+    "detailMode": { "label": "Detail", "note": "Small props and effects marked as detail: 0 low, 1 medium, 2 high." },
+    "texturePool": { "label": "Texture memory", "note": "MB kept for textures. More keeps distant surfaces sharp; needs a graphics card with the memory to spare." },
+    "effects": { "label": "Effects", "note": "The game's own dust, smoke and sparks, fuller than on PS4. High adds a fifth more, Max twice as many (Max can thicken haze and darken some maps); both cost some frame rate." },
     "anisotropicFiltering": { "label": "Anisotropic filtering", "note": "Keeps angled surfaces sharp." },
     "antialiasing": { "label": "Antialiasing", "note": "Default: none, as on a base PS4. TAA smooths the most but softens the image: raise Sharpness to compensate. MSAA stays sharp, with a subtle effect." },
     "fpsCounter": { "label": "FPS counter", "note": "Frames per second, shown in the game window." },
     "modFreeTurn": { "label": "Disable the FACE CAMERA warning", "note": "Removes the FACE CAMERA text and arrows that cover the view when you turn your back. Applies the next time the game starts." },
     "modTwoHandAim": { "label": "Two-hand aiming", "note": "Bring your other controller near the foregrip to aim with both hands; pull it away to return to one hand. Applies the next time the game starts." },
     "modControllerIcons": { "label": "Controller button icons", "note": "The game shows your controller buttons, as set in the button map, in place of the PlayStation ones. The tutorial keeps its PlayStation pictures. Applies the next time the game starts." },
+    "modGripDoubleLock": { "label": "Grip lock: double-press", "note": "On: double-press the left grip button at the front of the gun and your hand stays on it after you let go; one press takes it off. Off: your hand holds the gun only while you hold the button. Applies the next time the game starts." },
+    "modManualReload": { "label": "Manual reload", "note": "On: reload by hand. Pull the magazine with your free hand, take a fresh one from your chest and push it in; B drops the magazine. Off: the game reloads itself, as it always has. Applies the next time the game starts." },
+    "checkUpdates": { "label": "Check for updates", "note": "On: the launcher looks for a new version when it starts. Off: it never looks." },
     "frameStats": { "label": "Frame diagnostics", "note": "Logs frame timing for troubleshooting." },
     "usePrivateServer": { "label": "Use a private server", "note": "Off: you play on the community server." },
     "privateServer": { "label": "Server address", "note": "Paste the address exactly as the owner gave it to you." }
@@ -344,7 +358,7 @@
   "option": {
     "en": "English", "it": "Italiano", "fr": "Français", "de": "Deutsch", "es": "Español",
     "off": "Off", "default": "Default", "none": "None",
-    "taa": "TAA", "msaa": "MSAA",
+    "taa": "TAA", "msaa": "MSAA", "high": "High", "max": "Max",
     "pixelDensityDefault": "1.0 (default)",
     "notVerified": "not verified",
     "experimental": "experimental"

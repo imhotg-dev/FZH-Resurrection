@@ -47,8 +47,10 @@ pub fn changes(inputs: &[String]) -> (Vec<Change>, Vec<Change>) {
         change("/Script/OnlineSubsystemUtils.IpNetDriver", "ConnectionTimeout", "300.0"),
         change("/Script/OnlineSubsystemUtils.IpNetDriver", "InitialConnectTimeout", "300.0"),
     ];
-    let args: Vec<&String> =
-        inputs.iter().filter(|a| !a.starts_with("--server=") && !a.starts_with(ICONS) && !a.starts_with(FIXES)).collect();
+    let args: Vec<&String> = inputs
+        .iter()
+        .filter(|a| !a.starts_with("--server=") && !a.starts_with(ICONS) && !a.starts_with(FIXES))
+        .collect();
     let lobby: Vec<&String> = args.iter().copied().filter(|a| !a.contains('=')).collect();
     if let Some(players) = lobby.first() {
         default_engine.push(change("SystemSettings", "FCDebug.Session.PVEPlayers", players));

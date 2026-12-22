@@ -73,7 +73,7 @@ export const SCREENS: Record<ScreenId, () => string> = {
   settings() {
     return (
       head(th("screen.settings.title"), th("screen.settings.subtitle")) +
-      `<div class="b-two" style="margin-top:22px"><div class="b-col">${box(th("screen.settings.audio"), ["microphone", "audioOutput"])}${box(th("screen.settings.language"), ["launcherLanguage", "gameLanguage"])}
+      `<div class="b-two" style="margin-top:22px"><div class="b-col">${box(th("screen.settings.audio"), ["microphone", "audioOutput"])}${box(th("screen.settings.language"), ["launcherLanguage", "gameLanguage"])}${box(th("screen.settings.updates"), ["checkUpdates"])}
    <div class="b-rows"><h6>${th("screen.settings.setupAssistant")}</h6>${btnRow(th("screen.settings.setupRow"), th("screen.settings.setupNote"), btn("data-wizard", "screen.settings.setupBtn"))}</div></div>${keysBox()}</div>`
     );
   },
@@ -81,7 +81,7 @@ export const SCREENS: Record<ScreenId, () => string> = {
   graphics() {
     return (
       head(th("screen.graphics.title"), th("screen.graphics.subtitle")) +
-      `<div class="b-two" style="margin-top:22px"><div class="b-col">${box(th("screen.graphics.smoothness"), ["frameRate", "asyncShaders"])}${box(th("screen.graphics.image"), ["pixelDensity", "sharpness", "brightness", "fovSource", "fieldOfView"])}${memoryBox()}</div><div class="b-col">${box(th("screen.graphics.quality"), ["shadowQuality", "anisotropicFiltering", "antialiasing"])}${cacheBox()}${box(th("screen.graphics.diagnostics"), ["fpsCounter", "frameStats"])}</div></div>`
+      `<div class="b-two" style="margin-top:22px"><div class="b-col">${box(th("screen.graphics.smoothness"), ["frameRate", "asyncShaders"])}${box(th("screen.graphics.image"), ["pixelDensity", "sharpness", "brightness", "fovSource", "fieldOfView"])}${memoryBox()}</div><div class="b-col">${box(th("screen.graphics.quality"), ["shadowQuality", "anisotropicFiltering", "antialiasing"])}${box(th("screen.graphics.lighting"), ["shadowResolution", "shadowDistance", "viewDistance", "ambientOcclusion", "reflections", "detailMode", "texturePool", "effects"])}${cacheBox()}${box(th("screen.graphics.diagnostics"), ["fpsCounter", "frameStats"])}</div></div>`
     );
   },
 
@@ -102,7 +102,7 @@ export const SCREENS: Record<ScreenId, () => string> = {
   mods() {
     return (
       head(th("screen.mods.title"), th("screen.mods.subtitle")) +
-      `<div class="b-two even" style="margin-top:22px"><div class="b-col">${box(th("screen.mods.comfort"), ["modFreeTurn"])}</div><div class="b-col">${box(th("screen.mods.aiming"), ["modTwoHandAim"])}${box(th("screen.mods.interface"), ["modControllerIcons"])}</div></div>`
+      `<div class="b-two even" style="margin-top:22px"><div class="b-col">${box(th("screen.mods.comfort"), ["modFreeTurn"])}</div><div class="b-col">${box(th("screen.mods.aiming"), ["modTwoHandAim"])}${box(th("screen.mods.weapons"), ["modManualReload", "modGripDoubleLock"])}${box(th("screen.mods.interface"), ["modControllerIcons"])}</div></div>`
     );
   },
 

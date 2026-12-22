@@ -63,6 +63,12 @@ bool CanBlitToSwapchain(const vk::PhysicalDevice physical_device, vk::Format for
 // game draws it. It shifts the gamma the game sets (post_process.frag encodes with the exponent
 // 1 / (3.4 - gamma)) by one for every 40 points below 100: with the game's usual 1.0, 60 gives
 // gamma 2.0. Whatever the game sets later keeps the shift.
+// Brightness points added on the map being played (map_brightness.txt, set in move.cpp).
+} // namespace Vulkan
+namespace Core::Vr {
+extern std::atomic<float> g_map_brightness_points;
+}
+namespace Vulkan {
 static HostPasses::PostProcessingPass::Settings WithPlayerBrightness(
     HostPasses::PostProcessingPass::Settings settings) {
     static const float shift = [] {
@@ -77,8 +83,9 @@ static HostPasses::PostProcessingPass::Settings WithPlayerBrightness(
         }
         return (100.0f - std::clamp(percent, 50.0f, 120.0f)) / 40.0f;
     }();
-    if (shift != 0.0f) {
-        settings.gamma = std::clamp(settings.gamma + shift, 0.1f, 3.0f);
+    const float total = shift - Core::Vr::g_map_brightness_points.load() / 40.0f;
+    if (total != 0.0f) {
+        settings.gamma = std::clamp(settings.gamma + total, 0.1f, 3.0f);
     }
     return settings;
 }
