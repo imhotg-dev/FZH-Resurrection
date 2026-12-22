@@ -4163,7 +4163,10 @@ static std::optional<WorldPlace> Upright(const Core::Vr::Quat& level, const Core
 static constexpr const char16_t* DetonatorMesh =
     u"/Game/Main/Art/Environment/Props/Global/CellPhone_01/Meshes/CellPhone_01.CellPhone_01";
 static constexpr Core::Vr::Vec3 PhoneMiddle{-0.01f, -0.32f, 9.71f};
-static constexpr PalmHold DetonatorInHand{0.0f, 0.0f, 0.0f, {-3.5f, 1.0f, 6.5f}, 0.72f, PhoneMiddle};
+// (Live, 22 Dec: "it has to turn a little". Along the hand's bone it went through the fingers; turned
+// 28 degrees about the palm's way out it lies flat in the cupped hand, along the fingers.)
+static constexpr PalmHold DetonatorInHand{-10.0f, 0.0f, -28.0f, {-3.5f, 0.5f, 6.5f}, 0.72f,
+                                          PhoneMiddle};
 static constexpr PalmHold DetonatorOnChest{0.0f, 90.0f, 0.0f, {3.0f, 0.0f, 0.0f}, 0.72f,
                                            PhoneMiddle};
 // (A white block where the phone did not load: the engine's 1 m cube, centred.)
