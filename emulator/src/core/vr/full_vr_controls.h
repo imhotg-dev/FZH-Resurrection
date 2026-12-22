@@ -422,6 +422,12 @@ struct BodyPlaces {
     /// The spare magazines at the free hand's hip.
     static constexpr Vec3 Magazines{-0.21f, -0.56f, 0.06f};
     static constexpr float MagazinesRadius = 0.12f;
+    /// A gun loaded a shell at a time takes one from there with the gun still loaded: a squeeze
+    /// of the free hand within this of the place (as wide as its reach into a slot).
+    static constexpr float ShellsReach = 0.18f;
+    /// ... or anywhere at the hips: this far below the eyes, this near the body.
+    static constexpr float HipsBelow = 0.45f;
+    static constexpr float HipsAcross = 0.50f;
     /// Equipment slot 0 high on the chest on the free hand's side, slot 1 on the gun hand's: taken
     /// within SlotRadius, and a hand already in one stays in it to SlotRadius + SlotKeep.
     static constexpr Vec3 Slots[2]{{-0.17f, -0.08f, 0.16f}, {0.17f, -0.08f, 0.16f}};

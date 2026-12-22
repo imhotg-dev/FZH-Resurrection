@@ -271,6 +271,12 @@ static u64 g_unracked_gun = 0;
 static u32 g_unracked_index = 0; // its place in the pawn's Weapons
 static std::atomic<bool> g_needs_rack{false};
 static std::atomic<bool> g_pouch_empty{false}; // the last reach to the pouch found none
+// The gun in the hands loads shells (a pump shotgun: its reload's sound is a shell going in), and
+// whether it has room for more with spares left (see ShellInHand).
+static std::atomic<bool> g_tube_gun{false};
+static std::atomic<bool> g_shells_wanted{false};
+// Where the shell drawn in the hand has its middle, in the game (cm), while one is shown.
+static std::optional<Core::Vr::Vec3> g_shell_middle;
 
 static s32 GunRounds(u64 gun); // the rounds in its magazine (0 with none)
 static s32 MagRounds(u64 mag); // the rounds in a magazine itself (17 Dec: the gun's count read 0 as it came out, and a full pistol asked for a rack)
@@ -1095,6 +1101,10 @@ bool TakePouchEmpty() {
     return g_pouch_empty.exchange(false);
 }
 
+bool ShellsWanted() {
+    return g_shells_wanted.load() && RackNowMs() - g_rack_stamp_ms.load() < 500;
+}
+
 // The magazine in the left hand, with the game's own functions:
 //   AActor::K2_AttachToComponent 0x1a10560 (this, parent, FName socket, loc, rot, scale rules,
 //     weld), FName from text 0x5d7ea0 (out, TCHAR text (2-byte), 1 = add), the character's
@@ -1732,7 +1742,9 @@ static const RackPart* FindRackPart(u64 gun_mesh) {
 }
 
 // Each frame while a rack is wanted: where the moving part is and which way it is pulled (towards
-// the gun's back), from the gun controller in its own axes.
+// the gun's back), from the gun controller in its own axes; used this near it (bench 22 Dec: a
+// SPAS's pump is 51 cm ahead, and was guessed above the grip with 35 cm).
+static constexpr float RackPartReach = 0.60f;
 static void PlaceRackPart() {
     std::optional<HandSpot> spot;
     if (g_unracked_mag != 0 && g_unracked_gun != 0) {
@@ -1768,9 +1780,9 @@ static void PlaceRackPart() {
                              "controller, pulled along ({:.2f} {:.2f} {:.2f}){}",
                              at->x, at->y, at->z, -muzzle.x / std::max(len, 1e-4f),
                              -muzzle.y / std::max(len, 1e-4f), -muzzle.z / std::max(len, 1e-4f),
-                             off > 0.35f || len < 1e-4f ? ": not used" : "");
+                             off > RackPartReach || len < 1e-4f ? ": not used" : "");
                 }
-                if (off <= 0.35f && len >= 1e-4f) {
+                if (off <= RackPartReach && len >= 1e-4f) {
                     spot = HandSpot{*at, {-muzzle.x / len, -muzzle.y / len, -muzzle.z / len}};
                 }
             }
@@ -2026,6 +2038,9 @@ static void PlaceChestMags(u64 body) {
     if (InTitleCode(pool_fn)) {
         const s32 pool = reinterpret_cast<CallInt>(pool_fn)(gun);
         spares = std::clamp((pool + g_mag_capacity - 1) / g_mag_capacity, 0, 3);
+    }
+    if (g_tube_gun.load()) {
+        spares = 0; // its magazines have no model: shells stand for them (ShellInHand)
     }
 
     ChestMags* set = nullptr;
@@ -2973,7 +2988,6 @@ static std::string ObjectName(u64 object);
 static bool PauseMenuOpen(u64 controller);
 static void LogWalking(u64 pawn);
 static void ShellInHand(u64 world, u64 pawn, u64 body);
-static std::atomic<bool> g_tube_gun{false};
 
 static void TendModeState() {
     using WeakGet = u64(PS4_SYSV_ABI*)(u64);
@@ -4091,10 +4105,69 @@ static std::optional<WorldPlace> BoneInTheWorld(u64 body, const char16_t* bone) 
     }
     return WorldPlace{rot, {xf[4], xf[5], xf[6]}, {1.0f, 1.0f, 1.0f}};
 }
-// The bone a hand holds things by (the weapon bone in its palm), for the free hand or the gun hand.
-static const char16_t* HandPropBone(bool gun_hand) {
-    return GunHandRight() == gun_hand ? u"r_weapon_ue" : u"l_weapon_ue";
+// The bone of the free hand or the gun hand (the weapon bones l_ and r_weapon_ue stay where the
+// game's animations put them, not with the hand the arm hook moves: bench 22 Dec, l_weapon_ue by the
+// head with the hand 30 cm ahead).
+static const char16_t* HandBone(bool gun_hand) {
+    return GunHandRight() == gun_hand ? u"r_hand_ue" : u"l_hand_ue";
 }
+
+// How a small prop is held: turned (pitch, yaw, roll, degrees) and moved (cm) in the left hand's
+// bone l_hand_ue (+Z from the wrist to the fingers, -X out of the palm, -Y to the thumb), at a size; the middle of
+// its mesh's bounds (cm, its own axes) goes there. In the right hand's r_hand_ue, that bone's mirror
+// image with its own X turned round, the turns about Y and Z and the shift along X change sign,
+// and the prop is turned half a turn about Z so that the same face is out of the palm.
+struct PalmHold {
+    float pitch, yaw, roll;
+    Core::Vr::Vec3 shift;
+    float scale;
+    Core::Vr::Vec3 middle;
+};
+static std::optional<WorldPlace> InThePalm(u64 body, bool gun_hand, const PalmHold& hold) {
+    const auto bone = BoneInTheWorld(body, HandBone(gun_hand));
+    if (!bone) {
+        return std::nullopt;
+    }
+    const bool right = GunHandRight() == gun_hand;
+    const Core::Vr::Quat turn = Core::Vr::Normalize(Core::Vr::Multiply(
+        bone->rot, right ? FromRotator(-hold.pitch, 180.0f - hold.yaw, hold.roll)
+                         : FromRotator(hold.pitch, hold.yaw, hold.roll)));
+    const Core::Vr::Vec3 shift{right ? -hold.shift.x : hold.shift.x, hold.shift.y, hold.shift.z};
+    const Core::Vr::Vec3 at = Core::Vr::FullVr::Plus(bone->pos, Core::Vr::Rotate(bone->rot, shift));
+    return WorldPlace{turn,
+                      Core::Vr::FullVr::Minus(
+                          at, Core::Vr::Rotate(turn, Core::Vr::FullVr::Times(hold.middle,
+                                                                             hold.scale))),
+                      {hold.scale, hold.scale, hold.scale}};
+}
+// The same on the body: turned from `level` (the chest's heading in the game), moved in its axes
+// (forward, to the right, up; cm) from `spot` (tracker space).
+static std::optional<WorldPlace> Upright(const Core::Vr::Quat& level, const Core::Vr::Vec3& spot,
+                                         const PalmHold& hold) {
+    const auto place = ToWorld(spot);
+    if (!place) {
+        return std::nullopt;
+    }
+    const Core::Vr::Quat turn = Core::Vr::Normalize(
+        Core::Vr::Multiply(level, FromRotator(hold.pitch, hold.yaw, hold.roll)));
+    const Core::Vr::Vec3 at = Core::Vr::FullVr::Plus(*place, Core::Vr::Rotate(level, hold.shift));
+    return WorldPlace{turn,
+                      Core::Vr::FullVr::Minus(
+                          at, Core::Vr::Rotate(turn, Core::Vr::FullVr::Times(hold.middle,
+                                                                             hold.scale))),
+                      {hold.scale, hold.scale, hold.scale}};
+}
+
+// The detonator: the game has none, a mobile phone of its props stands for it (CellPhone_01, an
+// open flip phone 19.6 cm long, its bounds' middle at (0 -0.3 9.7) cm), shown 14 cm long.
+static constexpr const char16_t* DetonatorMesh =
+    u"/Game/Main/Art/Environment/Props/Global/CellPhone_01/Meshes/CellPhone_01.CellPhone_01";
+static constexpr Core::Vr::Vec3 PhoneMiddle{-0.01f, -0.32f, 9.71f};
+static constexpr PalmHold DetonatorInHand{0.0f, 0.0f, 0.0f, {-3.5f, 1.0f, 6.5f}, 0.72f, PhoneMiddle};
+static constexpr PalmHold DetonatorOnChest{0.0f, 90.0f, 0.0f, {3.0f, 0.0f, 0.0f}, 0.72f,
+                                           PhoneMiddle};
+// (A white block where the phone did not load: the engine's 1 m cube, centred.)
+static constexpr PalmHold DetonatorBlock{0.0f, 0.0f, 0.0f, {3.0f, 0.0f, 0.0f}, 0.04f, {}};
 
 struct SlotPiece {
     u64 item_class{};
@@ -4170,10 +4243,7 @@ static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
             if (waits && s.detonator.at == 0 && !s.detonator_failed) {
                 // (The game has no detonator model: a mobile phone of its props stands for it.)
                 const u64 phone = reinterpret_cast<Pieces::LoadFn>(0x8007ef0a0ULL)(
-                    0, 0,
-                    u"/Game/Main/Art/Environment/Props/Global/CellPhone_01/Meshes/"
-                    u"CellPhone_01.CellPhone_01",
-                    nullptr, 0, 0, true);
+                    0, 0, DetonatorMesh, nullptr, 0, 0, true);
                 s.detonator_model = phone >= 0x1000000000ULL;
                 s.detonator = Pieces::Make(world, pawn, false, phone, "detonator");
                 s.detonator_failed = s.detonator.at == 0;
@@ -4184,33 +4254,41 @@ static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
                                              : "(a white block: the phone did not load) is shown");
             }
             if (waits && s.detonator.at != 0) {
-                Core::Vr::Vec3 spot = place_body.At({Places::Slots[slot].x, Places::Slots[slot].y,
-                                                     Places::Slots[slot].z + 0.03f});
-                if (g_detonator_slot.load() == slot) {
+                // In a hand it lies in the palm and turns with the hand; else it stands against
+                // the chest at the slot's place, its keypad outward.
+                const bool in_hand = g_detonator_slot.load() == slot;
+                const PalmHold hold =
+                    s.detonator_model ? (in_hand ? DetonatorInHand : DetonatorOnChest)
+                                      : DetonatorBlock;
+                std::optional<WorldPlace> w;
+                Core::Vr::Vec3 spot = place_body.At(Places::Slots[slot]);
+                if (in_hand) {
+                    w = InThePalm(body, g_detonator_gun_hand.load(), hold);
                     auto& runtime = Core::Vr::Runtime::Instance();
-                    const Core::Vr::DeviceState free_gun = runtime.GetFreeGunHand();
-                    if (g_detonator_gun_hand.load()) {
-                        if (free_gun.tracked) {
-                            spot = free_gun.pose.position;
-                        }
-                    } else if (const Core::Vr::DeviceState hand = runtime.GetOffHand();
-                               hand.tracked) {
+                    if (const auto gun_hand = runtime.GetFreeGunHand();
+                        g_detonator_gun_hand.load() && gun_hand.tracked) {
+                        spot = gun_hand.pose.position;
+                    } else if (const auto hand = runtime.GetOffHand();
+                               !g_detonator_gun_hand.load() && hand.tracked) {
                         spot = hand.pose.position;
-                        if (float shift[3]; SeenFreeHandShift(shift)) {
-                            spot = Core::Vr::FullVr::Plus(spot, {shift[0], shift[1], shift[2]});
-                        }
                     }
                 }
-                const Core::Vr::Vec3 size = s.detonator_model ? Core::Vr::Vec3{1.0f, 1.0f, 1.0f}
-                                                              : Core::Vr::Vec3{0.03f, 0.05f, 0.02f};
-                // In a hand it lies in the palm and turns with the hand.
-                const auto palm = g_detonator_slot.load() == slot
-                                      ? BoneInTheWorld(body, HandPropBone(g_detonator_gun_hand.load()))
-                                      : std::nullopt;
-                if (palm) {
-                    Pieces::Place(s.detonator, palm->rot, palm->pos, size);
-                } else if (const auto at = ToWorld(spot)) {
-                    Pieces::Place(s.detonator, level, *at, size);
+                if (!w) {
+                    w = Upright(level, spot, hold);
+                }
+                if (w) {
+                    Pieces::Place(s.detonator, w->rot, w->pos, w->size);
+                }
+                static bool told_hand = false;
+                if (in_hand != told_hand && w) {
+                    told_hand = in_hand;
+                    LOG_INFO(Lib_Move, "Equipment on the body: the detonator is {} ({:.0f} {:.0f} "
+                                       "{:.0f} in the game)",
+                             in_hand ? fmt::format("in the {} hand", g_detonator_gun_hand.load()
+                                                                         ? "gun"
+                                                                         : "free")
+                                     : std::string{"on the chest"},
+                             w->pos.x, w->pos.y, w->pos.z);
                 }
             }
             if (s.detonator.at != 0 && waits != s.detonator_shown) {
@@ -4702,56 +4780,142 @@ static bool PauseMenuOpen(u64 controller) {
 }
 
 // A gun that loads shells (the pump shotguns: its reload's sound is a shell going in) gives the
-// hand a "magazine" with no model of its own: the hand was empty to the eye and the player did
-// not know what they held or where it went (live, 21 Dec: 12 of 15 let go 30 to 70 cm from the
-// gun). A 12 gauge shell of the game's props is shown where that magazine is; the game fills the
-// gun from the one shell.
+// hand a "magazine" with no model of its own, and the spare ones at the hip have none either: the
+// player saw nothing on the body or in the hand (live, 22 Dec: "I do not see the shells on me and
+// cannot take them from anywhere"). Shells are shown instead: the game's own 12 gauge shell (the
+// case a KSG12 ejects), a row of them at the free hand's hip while there are spares, one in the free
+// hand while it carries one. The game fills the gun from the one shell.
+static constexpr const char16_t* ShellMesh =
+    u"/Game/Main/Art/Weapons/ShotGun/KSG12_01/Case_01/Meshes/"
+    u"SM_ShotGun_KSG12_01_Case_01.SM_ShotGun_KSG12_01_Case_01";
+static constexpr Core::Vr::Vec3 ShellMiddle{0.0f, 0.01f, 0.0f};
+static constexpr PalmHold ShellInPalm{0.0f, 0.0f, 90.0f, {-3.0f, 0.5f, 6.5f}, 1.4f, ShellMiddle};
+// The first shell of the row at the hip, upright; the others follow it toward the back, 2 apart
+// per spare magazine the game has (up to 6).
+static constexpr PalmHold ShellsAtHip{0.0f, 0.0f, 90.0f, {9.0f, 0.0f, 3.0f}, 2.2f, ShellMiddle};
+static constexpr float ShellGap = 5.5f;
+static constexpr int HipShells = 6;
+
 static void ShellInHand(u64 world, u64 pawn, u64 body) {
+    using CallInt = s32(PS4_SYSV_ABI*)(u64);
     static u64 done_world = 0;
     static u32 done_gen = 0;
     static Kept shell{};
-    static bool failed = false, shown = false;
+    static std::array<Kept, HipShells> row{};
+    static std::array<bool, HipShells> row_shown{};
+    static u64 mesh = 0;
+    static bool loaded = false, failed = false, shown = false;
+    static int told_row = -1;
     if (world != done_world || done_gen != g_world_gen) {
         done_world = world;
         done_gen = g_world_gen;
         shell = {};
-        failed = shown = false;
+        row = {};
+        row_shown = {};
+        mesh = 0;
+        loaded = failed = shown = false;
+        told_row = -1;
     }
+    g_shell_middle.reset();
     const u64 gun = g_held_gun_ptr;
     bool tube = false;
-    if (gun >= 0x1000000000ULL && Readable(gun, 0x3d0) &&
+    s32 rounds = 0, pool = 0;
+    if (gun >= 0x1000000000ULL && Readable(gun, 0x500) &&
         InTitleData(*reinterpret_cast<const u64*>(gun))) {
         const auto& in = GunSounds::Of(gun)->sounds[static_cast<u32>(Core::Vr::GunSound::MagazineIn)];
         tube = in && in->event.find("Shell") != std::string::npos;
+        const u64 vt = *reinterpret_cast<const u64*>(gun);
+        const u64 rounds_fn = *reinterpret_cast<const u64*>(vt + 0xac0);
+        const u64 pool_fn = *reinterpret_cast<const u64*>(vt + 0xa78);
+        if (tube && InTitleCode(rounds_fn) && InTitleCode(pool_fn)) {
+            rounds = reinterpret_cast<CallInt>(rounds_fn)(gun);
+            pool = reinterpret_cast<CallInt>(pool_fn)(gun);
+        }
     }
     g_tube_gun.store(tube);
+    const bool unracked = g_unracked_mag != 0 && gun == g_unracked_gun;
+    const bool wanted = tube && !unracked && pool > 0 && rounds < g_mag_capacity;
+    if (g_shells_wanted.exchange(wanted) != wanted) {
+        LOG_INFO(Lib_Move, "Free arm: the shotgun {} ({} of {} rounds, {} spare)",
+                 wanted ? "takes shells from the hip" : "takes no shell now", rounds,
+                 g_mag_capacity, pool);
+    }
+    if (!tube && shell.at == 0 && told_row <= 0) {
+        return;
+    }
+    if (!loaded && tube) {
+        loaded = true;
+        mesh = reinterpret_cast<Pieces::LoadFn>(0x8007ef0a0ULL)(0, 0, ShellMesh, nullptr, 0, 0,
+                                                                true);
+        LOG_INFO(Lib_Move, "Free arm: shells for the shotgun: {}",
+                 mesh >= 0x1000000000ULL ? "the game's 12 gauge shell"
+                                         : "white blocks (the shell did not load)");
+    }
+    const PalmHold palm = mesh != 0 ? ShellInPalm : DetonatorBlock;
+
+    // In the free hand while it carries one.
     const u64 mag = g_hand_mag;
     const u64 root = tube && mag >= 0x1000000000ULL && Readable(mag, 0x160)
                          ? *reinterpret_cast<const u64*>(mag + 0x158)
                          : 0;
     const bool want = root >= 0x1000000000ULL && Readable(root, 0x1b0);
     if (want && shell.at == 0 && !failed) {
-        const u64 mesh = reinterpret_cast<Pieces::LoadFn>(0x8007ef0a0ULL)(
-            0, 0,
-            u"/Game/Main/Art/Environment/Props/UCT/BulletCasings_01/Meshes/Kit/"
-            u"SM_bullets_12g_01.SM_bullets_12g_01",
-            nullptr, 0, 0, true);
         shell = Pieces::Make(world, pawn, false, mesh, "shell in the hand");
         failed = shell.at == 0;
-        LOG_INFO(Lib_Move, "Free arm: a shell for the hand: {}",
-                 failed                    ? "could not be shown"
-                 : mesh >= 0x1000000000ULL ? "the game's 12 gauge shell"
-                                           : "a white block (the shell did not load)");
     }
     if (want && shell.at != 0) {
-        // In the palm, turning with the hand, twice its size (live, 22 Dec: at its own size where
-        // the magazine sits it could hardly be seen and lay oddly in the hand).
-        const WorldPlace w = BoneInTheWorld(body, HandPropBone(false)).value_or(ReadWorld(root));
-        Pieces::Place(shell, w.rot, w.pos, {2.0f, 2.0f, 2.0f});
+        if (const auto w = InThePalm(body, false, palm)) {
+            Pieces::Place(shell, w->rot, w->pos, w->size);
+            g_shell_middle = Core::Vr::FullVr::Plus(
+                w->pos, Core::Vr::Rotate(w->rot, Core::Vr::FullVr::Times(palm.middle, palm.scale)));
+        }
     }
     if (shell.at != 0 && want != shown) {
         Pieces::Show(shell, want);
         shown = want;
+    }
+
+    // At the hip: two for each spare magazine.
+    int count = 0;
+    if (tube && g_map.ok) {
+        count = std::clamp((pool + g_mag_capacity - 1) / g_mag_capacity, 0, 3) * 2;
+    }
+    using Places = Core::Vr::FullVr::BodyPlaces;
+    const Core::Vr::FullVr::Body place_body = Places::From(
+        g_map.head, g_map.head_rot, Core::Vr::FullVr::HeadYaw(g_map.head_rot) + g_body_turn.load(),
+        g_gun_right.load());
+    const auto w0 = ToWorld(g_map.head);
+    const auto w1 = ToWorld(Core::Vr::FullVr::Plus(g_map.head, place_body.forward));
+    std::optional<Core::Vr::Quat> level;
+    if (w0 && w1) {
+        const float yaw = std::atan2(w1->y - w0->y, w1->x - w0->x);
+        level = Core::Vr::Quat{0.0f, 0.0f, std::sin(yaw * 0.5f), std::cos(yaw * 0.5f)};
+    }
+    const PalmHold hip = mesh != 0 ? ShellsAtHip : DetonatorBlock;
+    for (int i = 0; i < HipShells; ++i) {
+        const bool show = i < count && level.has_value();
+        if (show && row[i].at == 0 && !failed) {
+            row[i] = Pieces::Make(world, pawn, false, mesh, "shell at the hip");
+            failed = row[i].at == 0;
+        }
+        if (row[i].at == 0) {
+            continue;
+        }
+        if (show) {
+            PalmHold at = hip;
+            at.shift.x -= ShellGap * static_cast<float>(i);
+            if (const auto w = Upright(*level, place_body.At(Places::Magazines), at)) {
+                Pieces::Place(row[i], w->rot, w->pos, w->size);
+            }
+        }
+        if (row_shown[i] != show) {
+            Pieces::Show(row[i], show);
+            row_shown[i] = show;
+        }
+    }
+    if (count != told_row) {
+        told_row = count;
+        LOG_INFO(Lib_Move, "Free arm: {} shell(s) shown at the hip", count);
     }
 }
 
@@ -4993,9 +5157,19 @@ static void TendWeapon(u64 anim) {
                 }
             }
         }
-        // (A tube-fed gun's loading port is under its receiver and takes the shell from further
-        // off: see ShellInHand.)
-        g_mag_to_well_cm.store(g_tube_gun.load() && to_well > 0.0f ? to_well * 0.5f : to_well);
+        // A shell (see ShellInHand) goes in where the player sees it, from its middle, at the
+        // loading port: under the receiver, as far below the magazine's place as the gun's mark
+        // (WeaponMarkers' WellDrop).
+        if (to_well >= 0.0f && g_tube_gun.load() && g_shell_middle) {
+            const WorldPlace gun_w = ReadWorld(g_mag_home_parent);
+            const Core::Vr::Vec3 h = Core::Vr::Rotate(
+                gun_w.rot, {g_home_local.x * gun_w.size.x, g_home_local.y * gun_w.size.y,
+                            (g_home_local.z - 3.0f) * gun_w.size.z});
+            const float d = Core::Vr::FullVr::Distance(
+                *g_shell_middle, Core::Vr::FullVr::Plus(gun_w.pos, h));
+            to_well = d < 150.0f ? d : -1.0f;
+        }
+        g_mag_to_well_cm.store(to_well);
         // A rack is wanted while the gun waiting for it is the one in the hands (17 Dec: the
         // rifle's glow followed onto the pistol).
         g_needs_rack.store(g_unracked_mag != 0 && g_held_gun == g_unracked_index);

@@ -398,6 +398,9 @@ void SlotsClearTheSlungRifle() {
                   BodyPlaces::SlotRadius + BodyPlaces::HolsterGrab);
             CHECK(Distance(at, body.At(BodyPlaces::Magazines)) >
                   BodyPlaces::SlotRadius + BodyPlaces::MagazinesRadius);
+            // (The free hand's wider reach into a slot never meets its reach for shells.)
+            CHECK(Distance(at, body.At(BodyPlaces::Magazines)) >
+                  BodyPlaces::FreeHandSlotRadius + BodyPlaces::SlotKeep + BodyPlaces::ShellsReach);
             CHECK(!BodyPlaces::GrabAt(at, body));
         }
         // The two grabs of the gun hand, the slots and the magazines are apart.

@@ -29,9 +29,10 @@ constexpr std::array<const char*, 4> Stages{"magazine in", "taking the magazine 
 constexpr Vec3 RifleHandle{0.0f, 0.09f, 0.02f};
 constexpr Vec3 PistolHandle{0.0f, 0.07f, 0.03f};
 /// The game's spot is taken only while the gun hand moves less than this between frames (it was
-/// read a game frame earlier), and only this near the hand.
+/// read a game frame earlier), and only this near the hand (bench 22 Dec: a SPAS's pump is 51 cm
+/// ahead of it; with 30 cm it was never taken and the rack was guessed above the grip).
 constexpr float Still = 0.01f;
-constexpr float Near = 0.30f;
+constexpr float Near = 0.60f;
 constexpr int Samples = 3;
 
 } // namespace
@@ -49,6 +50,27 @@ std::optional<Vec3> ReloadDriver::InGunFrame(const Frame& frame, const Vec3& poi
     return Rotate(Inverse(frame.gun_hand->orientation), Minus(point, frame.gun_hand->position));
 }
 
+bool ReloadDriver::ShellAtPouch(const Frame& frame) const {
+    if (!frame.gun_held || !frame.other_hand || !Libraries::Move::ShellsWanted()) {
+        return false;
+    }
+    if (frame.pouch &&
+        Distance(*frame.other_hand, *frame.pouch) <= FullVr::BodyPlaces::ShellsReach) {
+        return true;
+    }
+    // Anywhere at the hips too: a player who looks down at the pouch bends, and the place worked
+    // out from the head goes astray (bench 22 Dec: the hand at the pouch, the head turned down 75
+    // degrees, was 0.2 m "off" it and the squeeze took nothing).
+    if (!frame.head) {
+        return false;
+    }
+    const float below = frame.head->y - frame.other_hand->y;
+    const float dx = frame.other_hand->x - frame.head->x;
+    const float dz = frame.other_hand->z - frame.head->z;
+    return below >= FullVr::BodyPlaces::HipsBelow &&
+           std::sqrt(dx * dx + dz * dz) <= FullVr::BodyPlaces::HipsAcross;
+}
+
 bool ReloadDriver::FreeHandBusy(const Frame& frame) const {
     if (reload.GetStage() != ManualReload::Stage::Loaded || reload.HoldingPulled()) {
         return true;
@@ -56,7 +78,7 @@ bool ReloadDriver::FreeHandBusy(const Frame& frame) const {
     if (!frame.gun_held) {
         return false;
     }
-    if (rack.Holding()) {
+    if (rack.Holding() || ShellAtPouch(frame)) {
         return true;
     }
     if (!Libraries::Move::NeedsRack() || !frame.other_hand) {
@@ -205,6 +227,18 @@ ReloadDriver::Output ReloadDriver::Update(const Frame& frame) {
         LOG_INFO(Core_Vr, "Manual reload: no spare magazines left in the pouch");
     }
     reload.SetGameWell(game_cm >= 0.0f ? std::optional<float>{game_cm / 100.0f} : std::nullopt);
+    {
+        // A pump shotgun's shells: taken at the pouch with the gun still loaded (a tick says the
+        // hand is there).
+        const bool at_pouch = ShellAtPouch(frame);
+        reload.SetShellFromPouch(at_pouch);
+        if (at_pouch && !at_pouch_was && reload.GetStage() == ManualReload::Stage::Loaded) {
+            Buzz(out, false, 0.3f, 20'000'000);
+            LOG_INFO(Core_Vr, "Manual reload: the free hand is at the shells ({:.2f} m from them)",
+                     Distance(*frame.other_hand, *frame.pouch));
+        }
+        at_pouch_was = at_pouch;
+    }
 
     // The charging handle or slide.
     PlaceHandle(frame);
@@ -303,7 +337,8 @@ ReloadDriver::Output ReloadDriver::Update(const Frame& frame) {
         Libraries::Move::SendMagazineEvent(Mag::Drop);
         held_dropped = true;
     }
-    if (stage == ManualReload::Stage::Carrying && last_stage == ManualReload::Stage::Empty) {
+    if (stage == ManualReload::Stage::Carrying && (last_stage == ManualReload::Stage::Empty ||
+                                                   last_stage == ManualReload::Stage::Loaded)) {
         Libraries::Move::SendMagazineEvent(Mag::Fresh);
         held_dropped = true;
     }

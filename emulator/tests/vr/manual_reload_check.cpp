@@ -350,6 +350,55 @@ void AMagazineGoesInGenerously() {
     }
 }
 
+void AShellIsTakenWithTheGunLoaded() {
+    const Vec3 gun{0.2f, 1.2f, -0.4f};
+    const Vec3 head{0.0f, 1.6f, 0.0f};
+    const Vec3 hip{-0.2f, 0.85f, 0.0f};
+    // A squeeze at the hip with the gun loaded: nothing, unless the gun takes shells there.
+    for (const bool shells : {false, true}) {
+        ManualReload reload;
+        double now = 0.0;
+        reload.SetShellFromPouch(shells);
+        reload.Update(now, gun, hip, head, 0.0f);
+        now += Frame;
+        const auto r = reload.Update(now, gun, hip, head, 1.0f);
+        CHECK((reload.GetStage() == ManualReload::Stage::Carrying) == shells);
+        CHECK((r.buzz == ManualReload::Buzz::OtherHand) == shells);
+        CHECK(r.grip_taken == shells);
+        if (!shells) {
+            continue;
+        }
+        // Away from the hip it no longer matters, and the shell goes in at the loading port.
+        reload.SetShellFromPouch(false);
+        reload.SetGameWell(0.30f);
+        for (int i = 0; i < 10; ++i) {
+            now += Frame;
+            CHECK(!reload.Update(now, gun, Vec3{0.1f, 1.1f, -0.4f}, head, 1.0f).press);
+        }
+        reload.SetGameWell(0.08f);
+        now += Frame;
+        CHECK(reload.Update(now, gun, Vec3{0.15f, 1.15f, -0.4f}, head, 1.0f).press);
+        CHECK(reload.GetStage() == ManualReload::Stage::Loaded);
+    }
+    // Let go on the way, the shell falls; the next comes from the hip as a magazine would.
+    ManualReload reload;
+    double now = 0.0;
+    reload.SetShellFromPouch(true);
+    reload.Update(now, gun, hip, head, 0.0f);
+    now += Frame;
+    reload.Update(now, gun, hip, head, 1.0f);
+    reload.SetShellFromPouch(false);
+    reload.SetGameWell(0.40f);
+    now += Frame;
+    reload.Update(now, gun, Vec3{-0.1f, 1.0f, -0.3f}, head, 1.0f);
+    now += Frame;
+    CHECK(!reload.Update(now, gun, Vec3{-0.1f, 1.0f, -0.3f}, head, 0.0f).let_go_in);
+    CHECK(reload.GetStage() == ManualReload::Stage::Empty);
+    now += Frame;
+    reload.Update(now, gun, hip, head, 1.0f);
+    CHECK(reload.GetStage() == ManualReload::Stage::Carrying);
+}
+
 void CuesAreShortAndQuiet() {
     for (std::uint32_t c = 0; c < static_cast<std::uint32_t>(Cue::Count); ++c) {
         const Cue cue = static_cast<Cue>(c);
@@ -531,6 +580,7 @@ int ManualReloadChecks() {
     FarEnoughStaysRackedWhateverTheHandDoes();
     TwentyRacksOfEveryKind();
     AMagazineGoesInGenerously();
+    AShellIsTakenWithTheGunLoaded();
     CuesAreShortAndQuiet();
     EveryGunHasTheGamesOwnSounds();
     if (failures != 0) {

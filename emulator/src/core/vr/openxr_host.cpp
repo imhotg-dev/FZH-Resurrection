@@ -468,6 +468,8 @@ struct OpenXrHost::Impl {
     /// While the gun hangs with its arm free of it: the game is told it is held ready, level in
     /// front of the chest (the game walks slowly with a lowered weapon; its own gun is hidden then).
     std::optional<Pose> gun_ready;
+    // The body the places hang from this update (in a match with the mode's controls).
+    std::optional<FullVr::Body> mode_body;
     // The gun hand's grip pose from its game pose (both of the right controller), last seen.
     std::optional<Pose> grip_from_pad;
     // The equipment place each hand was in last update (they hold a hand a little further out).
@@ -1412,6 +1414,7 @@ struct OpenXrHost::Impl {
             gun = {};
             gun_slung.reset();
             gun_ready.reset();
+            mode_body.reset();
             other_place = gun_place = -1;
             two_hand.Reset();
             two_hand_on = false;
@@ -1475,6 +1478,7 @@ struct OpenXrHost::Impl {
                     Libraries::Move::SetBodyTurn(chest - FullVr::HeadYaw(turn), right_gun);
                 }
             }
+            mode_body = body;
             const auto at = [](const std::optional<XrVector3f>& p) -> std::optional<Vec3> {
                 return p ? std::optional<Vec3>{Vec3{p->x, p->y, p->z}} : std::nullopt;
             };
@@ -2853,6 +2857,9 @@ struct OpenXrHost::Impl {
         frame.release = release;
         frame.near_gun = OtherHandByGun(time);
         frame.on_front_grip = Libraries::Move::FreeHandOnFrontGrip();
+        if (mode_body) {
+            frame.pouch = mode_body->At(FullVr::BodyPlaces::Magazines);
+        }
         return frame;
     }
 

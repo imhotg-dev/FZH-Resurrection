@@ -163,6 +163,16 @@ public:
 
         switch (stage) {
         case Stage::Loaded:
+            if (fresh && shell_from_pouch) {
+                // A gun loaded a shell at a time has no magazine to take out first: a shell from
+                // the pouch goes straight in.
+                stage = Stage::Carrying;
+                grabbed_at = *other;
+                left_chest = false;
+                grip_taken = true;
+                result.buzz = Buzz::OtherHand;
+                break;
+            }
             if (fresh && (on_front_grip || (to_weapon > settings.near_weapon && near_gun))) {
                 // Holding the gun's front grip (or just short of it): a squeeze there does
                 // nothing (no magazine, no grenade), unless the hand then pulls away still
@@ -360,6 +370,12 @@ public:
         pull_by_hand = allowed;
     }
 
+    /// The gun is loaded a shell at a time, has room for more, and the hand is at the pouch: a
+    /// squeeze there takes a shell with the gun still loaded.
+    void SetShellFromPouch(bool at_pouch) {
+        shell_from_pouch = at_pouch;
+    }
+
     /// How the weapon hand is turned this update (none when not seen).
     void SetWeaponTurn(const std::optional<Quat>& weapon_turn) {
         turn = weapon_turn;
@@ -466,6 +482,7 @@ private:
     std::optional<Quat> turn;
     std::optional<float> game_well;
     bool pull_by_hand{true};
+    bool shell_from_pouch{};
     Vec3 well_local{};
     bool well_known{};
     static constexpr unsigned Wells = 16;

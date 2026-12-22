@@ -38,6 +38,8 @@ public:
         bool near_gun{};
         /// The free arm holds the free hand on the gun's front grip.
         bool on_front_grip{};
+        /// Where the spare magazines (a pump shotgun's shells) hang at the free hand's hip.
+        std::optional<Vec3> pouch;
     };
 
     struct Pulse {
@@ -70,6 +72,8 @@ private:
     /// frame: learnt from the game's model while a rack is wanted, else the guess.
     void PlaceHandle(const Frame& frame);
     std::optional<Vec3> InGunFrame(const Frame& frame, const Vec3& point) const;
+    /// The gun in the hand takes shells and has room, and the free hand is at the pouch.
+    bool ShellAtPouch(const Frame& frame) const;
 
     ManualReload reload;
     RackGesture rack;
@@ -84,6 +88,7 @@ private:
     ManualReload::Stage logged_stage{ManualReload::Stage::Loaded};
     bool wanted_was{};
     bool rack_squeeze{};
+    bool at_pouch_was{};
     /// Per gun (its place in the character's weapons): the handle learnt from the game.
     struct Learnt {
         Vec3 at{};

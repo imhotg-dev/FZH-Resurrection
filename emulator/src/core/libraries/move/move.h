@@ -137,6 +137,10 @@ void SetHandToMagazine(float metres);
 /// Once: the last reach to the pouch found no spare magazine.
 bool TakePouchEmpty();
 
+/// The gun in the hands loads shells (a pump shotgun) and has room for more, with spares left: a
+/// shell is taken from the pouch with the gun still loaded.
+bool ShellsWanted();
+
 /// A magazine from the pouch is in the hand: putting it in needs no reload press.
 bool FreshMagazineInHand();
 
