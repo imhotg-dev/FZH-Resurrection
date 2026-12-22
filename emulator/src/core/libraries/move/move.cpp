@@ -4115,8 +4115,8 @@ static const char16_t* HandBone(bool gun_hand) {
 // How a small prop is held: turned (pitch, yaw, roll, degrees) and moved (cm) in the left hand's
 // bone l_hand_ue (+Z from the wrist to the fingers, -X out of the palm, -Y to the thumb), at a size; the middle of
 // its mesh's bounds (cm, its own axes) goes there. In the right hand's r_hand_ue, that bone's mirror
-// image with its own X turned round, the turns about Y and Z and the shift along X change sign,
-// and the prop is turned half a turn about Z so that the same face is out of the palm.
+// image with its own X turned round, the turns about Y and Z and the shift along X change sign
+// (bench 22 Dec, looking straight at the right palm: the phone's keys face out of it so).
 struct PalmHold {
     float pitch, yaw, roll;
     Core::Vr::Vec3 shift;
@@ -4130,7 +4130,7 @@ static std::optional<WorldPlace> InThePalm(u64 body, bool gun_hand, const PalmHo
     }
     const bool right = GunHandRight() == gun_hand;
     const Core::Vr::Quat turn = Core::Vr::Normalize(Core::Vr::Multiply(
-        bone->rot, right ? FromRotator(-hold.pitch, 180.0f - hold.yaw, hold.roll)
+        bone->rot, right ? FromRotator(-hold.pitch, -hold.yaw, hold.roll)
                          : FromRotator(hold.pitch, hold.yaw, hold.roll)));
     const Core::Vr::Vec3 shift{right ? -hold.shift.x : hold.shift.x, hold.shift.y, hold.shift.z};
     const Core::Vr::Vec3 at = Core::Vr::FullVr::Plus(bone->pos, Core::Vr::Rotate(bone->rot, shift));
@@ -4163,9 +4163,11 @@ static std::optional<WorldPlace> Upright(const Core::Vr::Quat& level, const Core
 static constexpr const char16_t* DetonatorMesh =
     u"/Game/Main/Art/Environment/Props/Global/CellPhone_01/Meshes/CellPhone_01.CellPhone_01";
 static constexpr Core::Vr::Vec3 PhoneMiddle{-0.01f, -0.32f, 9.71f};
-// (Live, 22 Dec: "it has to turn a little". Along the hand's bone it went through the fingers; turned
-// 28 degrees about the palm's way out it lies flat in the cupped hand, along the fingers.)
-static constexpr PalmHold DetonatorInHand{-10.0f, 0.0f, -28.0f, {-3.5f, 0.5f, 6.5f}, 0.72f,
+// In the hand its keys and screen face out of the palm, the keys at the wrist's end and the
+// screen toward the fingers, on which it leans. (As the model comes, its face is toward the thumb:
+// a quarter turn about its length puts it out of the palm. Live, 22 Dec: "its screen and keys
+// face down"; seen on the bench from straight in front of the palm.)
+static constexpr PalmHold DetonatorInHand{22.0f, 90.0f, 0.0f, {-4.5f, 0.5f, 6.5f}, 0.72f,
                                           PhoneMiddle};
 static constexpr PalmHold DetonatorOnChest{0.0f, 90.0f, 0.0f, {3.0f, 0.0f, 0.0f}, 0.72f,
                                            PhoneMiddle};
