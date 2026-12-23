@@ -395,7 +395,7 @@
     "modNightVision": { "label": "Night vision goggles", "note": "Only with Full VR controls, on dark maps (Docks, Compound, and Prepper or Cargo at night). Bring your empty hand to your eyes and press the grip: the goggles go down, and up the next time. The picture turns green and the computer's guards show white; walls still hide them. Applies the next time the game starts." },
     "modNightPrepper": { "label": "Prepper at night", "note": "On: Prepper is darker, with a blue moonlight. Only your own picture changes. Applies the next time the game starts." },
     "modNightCargo": { "label": "Cargo at night", "note": "On: Cargo is darker, with a blue moonlight. Only your own picture changes. Applies the next time the game starts." },
-    "modMapBrightness": { "label": "Even out map brightness", "note": "On: the very dark maps (Embassy, Bunker, Gauntlet, Warehouse, Containment) are lighter and Docks is darker, on top of your Brightness setting. Applies the next time the game starts." },
+    "modMapBrightness": { "label": "Even out map brightness", "note": "On: the very dark maps (Embassy, Bunker, Gauntlet, Warehouse, Containment) are lighter, on top of your Brightness setting; with the night vision goggles on this screen, Docks is also darker. Applies the next time the game starts." },
     "checkUpdates": { "label": "Check for updates", "note": "On: the launcher looks for a new version when it starts. Off: it never looks." },
     "frameStats": { "label": "Frame diagnostics", "note": "Logs frame timing for troubleshooting." },
     "usePrivateServer": { "label": "Use a private server", "note": "Off: you play on the community server." },

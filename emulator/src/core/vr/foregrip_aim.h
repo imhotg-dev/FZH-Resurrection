@@ -35,6 +35,9 @@ public:
         /// A hand out of sight for no longer than this keeps the hold (controllers close
         /// together hide each other from the headset now and then).
         float grace{0.20f};
+        /// The most the weapon turns away from where the holding hand points it, degrees: the
+        /// other hand steadies the aim, it does not swing the weapon round to the side.
+        float most{30.0f};
         /// After a gap this long between two updates nothing of before is kept.
         float stale{0.50f};
     };
@@ -87,7 +90,8 @@ public:
         if (sine < 1e-6f) {
             return held;
         }
-        const float angle = std::atan2(sine, Dot(barrel, line)) * Blend();
+        const float angle =
+            std::min(std::atan2(sine, Dot(barrel, line)), settings.most * 0.017453293f) * Blend();
         const float s = std::sin(angle * 0.5f) / sine;
         const Quat turn{axis.x * s, axis.y * s, axis.z * s, std::cos(angle * 0.5f)};
         return Normalize(Multiply(turn, q));

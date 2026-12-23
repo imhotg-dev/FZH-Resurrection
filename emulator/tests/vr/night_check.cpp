@@ -24,18 +24,20 @@ int failures = 0;
     } while (false)
 
 void Maps() {
-    CHECK(Night::LookOf("L_Prepper", "", true).light == 0.0f);
-    CHECK(Night::LookOf("L_Prepper", "L_Cargo", true).light == 0.0f);
-    CHECK(Night::LookOf("L_Prepper", "L_Prepper,L_Cargo", true).light == 0.22f);
-    CHECK(Night::LookOf("L_Cargo", "L_Prepper,L_Cargo", false).light == 0.22f);
+    CHECK(Night::LookOf("L_Prepper", "", true, true).light == 0.0f);
+    CHECK(Night::LookOf("L_Prepper", "L_Cargo", true, true).light == 0.0f);
+    CHECK(Night::LookOf("L_Prepper", "L_Prepper,L_Cargo", true, true).light == 0.22f);
+    CHECK(Night::LookOf("L_Cargo", "L_Prepper,L_Cargo", false, true).light == 0.22f);
     // Dark as the game has them, whatever the list says; no other map can be made night.
-    CHECK(Night::LookOf("L_Docks", "", false).light == 1.0f);
-    CHECK(Night::LookOf("L_Compound", "", false).light == 1.0f);
-    CHECK(Night::LookOf("L_Social", "L_Social", true).light == 0.0f);
-    CHECK(Night::LookOf("L_Bunker", "", true).points == 20.0f);
-    CHECK(Night::LookOf("L_Docks", "", true).points == -10.0f);
-    CHECK(Night::LookOf("L_Bunker", "", false).points == 0.0f);
-    CHECK(Night::LookOf("?", "", true).points == 0.0f);
+    CHECK(Night::LookOf("L_Docks", "", false, true).light == 1.0f);
+    CHECK(Night::LookOf("L_Compound", "", false, true).light == 1.0f);
+    CHECK(Night::LookOf("L_Social", "L_Social", true, true).light == 0.0f);
+    CHECK(Night::LookOf("L_Bunker", "", true, true).points == 20.0f);
+    CHECK(Night::LookOf("L_Docks", "", true, true).points == -10.0f);
+    CHECK(Night::LookOf("L_Docks", "", true, false).points == 0.0f); // no goggles: as it is
+    CHECK(Night::LookOf("L_Bunker", "", true, false).points == 20.0f);
+    CHECK(Night::LookOf("L_Bunker", "", false, true).points == 0.0f);
+    CHECK(Night::LookOf("?", "", true, true).points == 0.0f);
 }
 
 void Picture() {

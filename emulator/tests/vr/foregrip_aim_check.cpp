@@ -120,11 +120,25 @@ void StaysHeldWhileTheHandWanders() {
     const Vec3 wandered{0.28f, 0.0f, -0.30f};
     const Quat result = run.For(0.3, Ahead, Hand, wandered);
     CHECK(run.aim.Holding());
-    CHECK(DegreesBetween(Forward(result), Unit(wandered)) < 0.01f);
+    // The line is 43 degrees to the side: the weapon turns towards it, no further than the most.
+    CHECK(std::abs(DegreesBetween(Forward(result), Forward(Ahead)) - 30.0f) < 0.01f);
+    CHECK(Forward(result).x > 0.0f && std::abs(Forward(result).y) < 1e-4f);
 
     Run fresh;
     fresh.For(0.3, Ahead, Hand, wandered);
     CHECK(!fresh.aim.Holding());
+}
+
+void NeverTurnsBeyondTheMost() {
+    for (float side = -0.34f; side <= 0.34f; side += 0.02f) {
+        for (float up = -0.34f; up <= 0.34f; up += 0.02f) {
+            Run run;
+            run.For(0.3, Ahead, Hand, Vec3{0.0f, 0.0f, -0.30f});
+            const Quat result = run.For(0.3, Ahead, Hand, Vec3{side, up, -0.12f});
+            CHECK(Finite(result));
+            CHECK(DegreesBetween(Forward(result), Forward(Ahead)) < 30.01f);
+        }
+    }
 }
 
 void LetsGoBeyondTheReleaseDistance() {
@@ -247,6 +261,7 @@ int ForegripAimChecks() {
     TakesHoldAndAimsAlongTheLine();
     FarHandChangesNothing();
     StaysHeldWhileTheHandWanders();
+    NeverTurnsBeyondTheMost();
     LetsGoBeyondTheReleaseDistance();
     FadesWithoutJumps();
     KeepsTheRollOfTheHoldingHand();

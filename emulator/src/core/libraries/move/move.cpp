@@ -5139,7 +5139,7 @@ static void TendMapLook(u64 world) {
     done_gen = g_world_gen;
     namespace Night = Core::Vr::Night;
     const std::string map = GunSounds::ObjectName(world);
-    const Night::Look look = Night::LookOf(map, NightMaps(), MapBalanceWanted());
+    const Night::Look look = Night::LookOf(map, NightMaps(), MapBalanceWanted(), GogglesWanted());
     Night::g_map_points.store(look.points);
     Night::g_map_light.store(look.light);
     LOG_INFO(Lib_Move, "Map look: {}: brightness {:+.0f} points, {}", map, look.points,

@@ -25,8 +25,9 @@ struct Look {
 };
 
 /// `night_maps` are the day maps played at night, their names joined by commas; `balance` evens
-/// out the maps that are much darker or lighter than the others.
-inline Look LookOf(std::string_view map, std::string_view night_maps, bool balance) {
+/// out the maps that are much darker or lighter than the others. No map is made darker without the
+/// `goggles` to see by (live, 23 Dec, Docks: the enemies could hardly be made out).
+inline Look LookOf(std::string_view map, std::string_view night_maps, bool balance, bool goggles) {
     struct Entry {
         std::string_view map;
         float value;
@@ -43,7 +44,7 @@ inline Look LookOf(std::string_view map, std::string_view night_maps, bool balan
     Look look;
     if (balance) {
         for (const Entry& e : Points) {
-            if (e.map == map) {
+            if (e.map == map && (e.value > 0.0f || goggles)) {
                 look.points = e.value;
             }
         }

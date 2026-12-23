@@ -395,7 +395,7 @@
     "modNightVision": { "label": "Visore notturno", "note": "Solo con i controlli VR completi, sulle mappe buie (Docks, Compound, e Prepper o Cargo di notte). Porta la mano vuota agli occhi e premi il grip: il visore si abbassa, e la volta dopo si rialza. L'immagine diventa verde e le guardie del computer appaiono bianche; i muri le nascondono comunque. Vale dal prossimo avvio del gioco." },
     "modNightPrepper": { "label": "Prepper di notte", "note": "Acceso: Prepper è più buia, con una luce lunare blu. Cambia solo la tua immagine. Vale dal prossimo avvio del gioco." },
     "modNightCargo": { "label": "Cargo di notte", "note": "Acceso: Cargo è più buia, con una luce lunare blu. Cambia solo la tua immagine. Vale dal prossimo avvio del gioco." },
-    "modMapBrightness": { "label": "Uniforma la luminosità delle mappe", "note": "Acceso: le mappe molto buie (Embassy, Bunker, Gauntlet, Warehouse, Containment) sono più chiare e Docks è più buia, oltre alla tua Luminosità. Vale dal prossimo avvio del gioco." },
+    "modMapBrightness": { "label": "Uniforma la luminosità delle mappe", "note": "Acceso: le mappe molto buie (Embassy, Bunker, Gauntlet, Warehouse, Containment) sono più chiare, oltre alla tua Luminosità; con il visore notturno di questa schermata, Docks è anche più buia. Vale dal prossimo avvio del gioco." },
     "checkUpdates": { "label": "Cerca aggiornamenti", "note": "Attivo: il launcher cerca una nuova versione all'avvio. Spento: non la cerca mai." },
     "frameStats": { "label": "Diagnostica fotogrammi", "note": "Registra i tempi dei fotogrammi per la diagnosi." },
     "usePrivateServer": { "label": "Usa un server privato", "note": "Se spento, giochi sul server della community." },
