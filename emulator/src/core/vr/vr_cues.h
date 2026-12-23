@@ -11,9 +11,18 @@ namespace Core::Vr {
 
 /// Short mechanical sounds for what the hands do to the gun in the full VR mode: taking hold of
 /// the handle (the game has no sound for it), and the others only for a gun whose own sound
-/// cannot be played (see Libraries::Move::PlayGunSound). Made here and mixed into the game's main
+/// cannot be played (see Libraries::Move::PlayGunSound), and the night vision goggles going down
+/// and up. Made here and mixed into the game's main
 /// audio output, so they are heard by this player only.
-enum class Cue : std::uint32_t { HandleTaken, HandleBack, HandleForward, MagazineSeated, Count };
+enum class Cue : std::uint32_t {
+    HandleTaken,
+    HandleBack,
+    HandleForward,
+    MagazineSeated,
+    GogglesDown,
+    GogglesUp,
+    Count
+};
 
 /// The sounds themselves: each a few clicks, every click a decaying tone with a little noise.
 /// Pure: `Start` a cue, then `Render` adds what plays next into interleaved float samples.
@@ -91,7 +100,7 @@ private:
         double length;
         std::array<Click, 3> clicks;
     };
-    static constexpr std::array<Shape, 4> Shapes{{
+    static constexpr std::array<Shape, 6> Shapes{{
         {0.06, {{{0.0, 3200.0f, 0.004f, 0.10f, 0.5f}, {}, {}}}},
         {0.12, {{{0.0, 1400.0f, 0.010f, 0.18f, 0.8f}, {0.05, 2400.0f, 0.006f, 0.12f, 0.6f}, {}}}},
         {0.14, {{{0.0, 900.0f, 0.018f, 0.22f, 0.6f}, {0.012, 2600.0f, 0.008f, 0.14f, 0.5f}, {}}}},
@@ -99,6 +108,14 @@ private:
          {{{0.0, 180.0f, 0.025f, 0.16f, 0.2f},
            {0.004, 2200.0f, 0.010f, 0.16f, 0.6f},
            {0.05, 2800.0f, 0.006f, 0.10f, 0.6f}}}},
+        {0.20,
+         {{{0.0, 1100.0f, 0.008f, 0.16f, 0.7f},
+           {0.03, 1900.0f, 0.030f, 0.09f, 0.0f},
+           {0.09, 3100.0f, 0.022f, 0.09f, 0.0f}}}},
+        {0.20,
+         {{{0.0, 3100.0f, 0.020f, 0.08f, 0.0f},
+           {0.05, 1900.0f, 0.025f, 0.08f, 0.0f},
+           {0.12, 900.0f, 0.010f, 0.16f, 0.7f}}}},
     }};
 
     static float Sample(const Shape& s, double t) {

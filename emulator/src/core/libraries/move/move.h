@@ -56,9 +56,15 @@ std::FILE* OpenTuningFile(const char* name, const char* mode = "r");
 /// The full VR mode is on (SHADPS4_VR_FULL_MODE=1): free left arm, manual reload, equipment from
 /// the body and the fixed controls (Core::Vr::FullVr). Off, nothing of it is installed.
 bool FullModeWanted();
-/// The character's arm update is hooked (SHADPS4_VR_FULL_MODE or SHADPS4_VR_DUST is "1"): it
-/// needs both controllers' places every frame.
+/// The character's arm update is hooked (SHADPS4_VR_FULL_MODE or SHADPS4_VR_DUST is "1", or a mod
+/// goes by the map in play: MapLooksWanted): it needs both controllers' places every frame.
 bool ArmHookWanted();
+/// Night vision goggles (SHADPS4_VR_NIGHT_VISION=1), in the full VR mode only: the free hand puts
+/// them on.
+bool GogglesWanted();
+/// Something goes by the map in play: the goggles, day maps at night (SHADPS4_VR_NIGHT_MAPS, their
+/// names joined by commas) or evened out brightness (SHADPS4_VR_MAP_BRIGHTNESS=1).
+bool MapLooksWanted();
 /// The gun is in the right hand: SHADPS4_XR_PAD_HAND (the launcher's gun hand) does not start with
 /// "l". The full VR mode mirrors every place, arm and button for a left gun hand.
 bool GunHandRight();

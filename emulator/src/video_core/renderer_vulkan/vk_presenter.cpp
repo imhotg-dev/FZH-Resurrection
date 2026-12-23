@@ -10,6 +10,7 @@
 #include "core/devtools/layer.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/system/systemservice.h"
+#include "core/vr/night.h"
 #include "core/vr/spectator_view.h"
 #include "core/vr/stereo_layout.h"
 #ifdef ENABLE_OPENXR_HOST
@@ -62,7 +63,8 @@ bool CanBlitToSwapchain(const vk::PhysicalDevice physical_device, vk::Format for
 // SHADPS4_VR_BRIGHTNESS=<50..120>: the player's brightness in percent, 100 for the picture as the
 // game draws it. It shifts the gamma the game sets (post_process.frag encodes with the exponent
 // 1 / (3.4 - gamma)) by one for every 40 points below 100: with the game's usual 1.0, 60 gives
-// gamma 2.0. Whatever the game sets later keeps the shift.
+// gamma 2.0. Whatever the game sets later keeps the shift. The map in play adds its own points, and
+// its night or the goggles (core/vr/night.h).
 static HostPasses::PostProcessingPass::Settings WithPlayerBrightness(
     HostPasses::PostProcessingPass::Settings settings) {
     static const float shift = [] {
@@ -77,8 +79,15 @@ static HostPasses::PostProcessingPass::Settings WithPlayerBrightness(
         }
         return (100.0f - std::clamp(percent, 50.0f, 120.0f)) / 40.0f;
     }();
-    if (shift != 0.0f) {
-        settings.gamma = std::clamp(settings.gamma + shift, 0.1f, 3.0f);
+    namespace Night = Core::Vr::Night;
+    const float total = shift - Night::g_map_points.load() / 40.0f;
+    if (total != 0.0f) {
+        settings.gamma = std::clamp(settings.gamma + total, 0.1f, 3.0f);
+    }
+    settings.night = Night::PictureOf(Night::g_map_light.load(), Night::g_goggles.load());
+    if (settings.night[3] > 1.5f) {
+        static std::atomic<unsigned> picture{0};
+        settings.night[2] = Night::GrainOf(picture++);
     }
     return settings;
 }

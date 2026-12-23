@@ -15,6 +15,7 @@
 #include <thread>
 
 #include <windows.h>
+#include <mmsystem.h>
 
 #include <mmdeviceapi.h>
 #include <objbase.h>
@@ -28,14 +29,17 @@
 #include "common/singleton.h"
 #include "common/thread.h"
 #include "common/time_of_day.h"
+#include "core/vr/foregrip_aim.h"
 #include "core/vr/full_vr_controls.h"
 #include "core/vr/late_frame_wait.h"
 #include "core/vr/move_direction.h"
+#include "core/vr/night.h"
 #include "core/vr/openxr_banner_quad.h"
 #include "core/vr/openxr_host.h"
 #include "core/libraries/move/move.h"
 #include "core/vr/reload_driver.h"
 #include "core/vr/two_hand_aim.h"
+#include "core/vr/vr_cues.h"
 #include "input/controller.h"
 #include "input/headset_bindings.h"
 #include "input/pad_gestures.h"
@@ -474,6 +478,7 @@ struct OpenXrHost::Impl {
     std::optional<Pose> grip_from_pad;
     // The equipment place each hand was in last update (they hold a hand a little further out).
     int other_place{-1};
+    int other_place_felt{-1};
     int gun_place{-1};
     // Both hands on a long gun aim it (FullVr::TwoHandAim): the turn on the told gun, about the
     // gun hand, this update.
@@ -482,8 +487,13 @@ struct OpenXrHost::Impl {
     Vec3 two_hand_pivot{};
     bool two_hand_on{};
     bool two_hand_logged{};
+    // SHADPS4_VR_TWO_HAND=1, outside the full VR mode: the other hand brought near the foregrip
+    // aims the weapon with this one.
+    std::optional<ForegripAim> foregrip;
+    bool foregrip_held{};
     std::optional<float> chest_yaw;
     std::optional<ReloadDriver> manual_reload;
+    Night::GoggleHand goggle_hand;
     Libraries::Pad::OrbisPadButtonDataOffset reload_button{
         Libraries::Pad::OrbisPadButtonDataOffset::Square};
     // The arm hook (full VR mode, dust) places both controllers every frame, and in the full VR
@@ -1169,6 +1179,10 @@ struct OpenXrHost::Impl {
         view_turn.Reset();
         bindings.Reset();
         plain_bindings.Reset();
+        if (foregrip) {
+            foregrip->Reset();
+            foregrip_held = false;
+        }
         if (blowing) {
             blowing = false;
             Input::SetBlowing(false);
@@ -1418,6 +1432,7 @@ struct OpenXrHost::Impl {
             other_place = gun_place = -1;
             two_hand.Reset();
             two_hand_on = false;
+            goggle_hand.Reset();
             if (full_mode) {
                 Runtime::Instance().UpdateFreeGunHand({});
                 Libraries::Move::SetHandSqueeze(0.0f, 0.0f);
@@ -1456,8 +1471,13 @@ struct OpenXrHost::Impl {
             FullVr::Controls in = by_hand.controls;
             in.left_stick_click = in.left_stick_click && !view_reset;
             in.right_stick_click = in.right_stick_click && !view_reset;
-            Libraries::Move::SetHandSqueeze(in.other_grip, in.gun_grip);
             const int other = 1 - pad_hand;
+            if (Libraries::Move::GogglesWanted() && TendGoggles(in.other_grip, other, time, seconds, game)) {
+                // The squeeze is the goggles': the game, the reload and the free arm do not see it.
+                in.other_grip = 0.0f;
+                (other == 0 ? left_grip : right_grip) = 0.0f;
+            }
+            Libraries::Move::SetHandSqueeze(in.other_grip, in.gun_grip);
             FullVr::Hands hands;
             // The body the places hang from: the base of the neck under the eyes, facing the way
             // the chest is taken to (FullVr::Facing), the same seated or standing.
@@ -1497,10 +1517,10 @@ struct OpenXrHost::Impl {
             hands.other_slot = other_place;
             hands.other_cancel_slot =
                 other_seen && body ? FullVr::BodyPlaces::SlotAt(*other_seen, *body) : -1;
-            // The gun hand takes equipment too while the gun hangs (the places never reach a
-            // weapon's grab, so a hand is in one or the other).
+            // The gun hand takes equipment too while the gun hangs (a hand is in a slot or at a
+            // weapon, never both).
             gun_place = !gun.held && gun_at && body
-                            ? FullVr::BodyPlaces::SlotAt(*gun_at, *body, gun_place)
+                            ? FullVr::BodyPlaces::GunHandSlotAt(*gun_at, *body, gun_place)
                             : -1;
             hands.gun_slot = gun_place;
             // The gun hand's grip holds the gun (GunHold): only then does it fire, reload, or
@@ -1567,6 +1587,8 @@ struct OpenXrHost::Impl {
                                                        Vec3{spot[0], spot[1], spot[2]})));
                 }
             }
+            static const bool grip_lock = EnvFlag("SHADPS4_VR_GRIP_LOCK", false);
+            full_vr.SetGripLock(grip_lock);
             mode_out = full_vr.Update(seconds, in, game, hands);
             if (mode_out.other_pressed || mode_out.gun_pressed) {
                 LogSqueeze(mode_out.other_pressed, game, hands, other_seen, gun_at, body);
@@ -1579,6 +1601,11 @@ struct OpenXrHost::Impl {
             if (mode_out.gun_place_entered) {
                 Pulse(pad_hand, 0.3f, 20'000'000);
             }
+            // The equipment is drawn only with a hand at it: the free hand feels when it is.
+            if (other_place >= 0 && other_place != other_place_felt && !mode_out.front_grip) {
+                Pulse(other, 0.3f, 20'000'000);
+            }
+            other_place_felt = other_place;
             if (mode_out.front_taken || mode_out.front_let_go) {
                 LOG_INFO(Core_Vr, "VR mode: the free hand {} the gun's front grip ({:.2f} m from it)",
                          mode_out.front_taken ? "takes" : "lets go of",
@@ -2009,6 +2036,25 @@ struct OpenXrHost::Impl {
             XR_SUCCEEDED(xrLocateSpace(controller_space, local_space, time, &location)) &&
             (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0 &&
             (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
+        if (located && foregrip) {
+            const auto at = [](const std::optional<XrVector3f>& p) -> std::optional<Vec3> {
+                return p ? std::optional<Vec3>{Vec3{p->x, p->y, p->z}} : std::nullopt;
+            };
+            const XrQuaternionf& aim = location.pose.orientation;
+            const Quat turned = foregrip->Update(
+                static_cast<double>(time) * 1e-9, Quat{aim.x, aim.y, aim.z, aim.w},
+                at(LocateGrip(pad_hand, time)), at(LocateGrip(1 - pad_hand, time)));
+            if (foregrip->Blend() > 0.0f) {
+                location.pose.orientation = {turned.x, turned.y, turned.z, turned.w};
+                // The holding controller's own turning is not the weapon's any more.
+                velocity.velocityFlags &= ~XR_SPACE_VELOCITY_ANGULAR_VALID_BIT;
+            }
+            if (foregrip->Holding() != foregrip_held) {
+                foregrip_held = foregrip->Holding();
+                LOG_INFO(Core_Vr, "Two-hand aiming: the other hand {} the foregrip",
+                         foregrip_held ? "took" : "let go of");
+            }
+        }
         if (located) {
             const Pose pad = Steered(ToGamePad(location.pose));
             location.pose.orientation = {pad.orientation.x, pad.orientation.y, pad.orientation.z,
@@ -2046,6 +2092,17 @@ struct OpenXrHost::Impl {
         }
         controller_tracked = located;
         ApplyRumble(true);
+    }
+
+    /// The player's own sound for this, from the launcher's folder (sounds\<name>), if there is one.
+    static bool PlayOwnSound(const char* name) {
+        const char* base = std::getenv("LOCALAPPDATA");
+        if (base == nullptr) {
+            return false;
+        }
+        const std::string path =
+            std::string{base} + "\\com.fzh-resurrection.launcher\\sounds\\" + name;
+        return PlaySoundA(path.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT) != 0;
     }
 
     /// A short buzz in one hand (the title's own rumble takes over at its next change).
@@ -2817,6 +2874,36 @@ struct OpenXrHost::Impl {
     }
 
     /// A hand's controller where it is held, place and turn, when both are known.
+    /// Night vision goggles: the empty free hand brought to the eyes and squeezed flips them down
+    /// or up, on a dark map. True while its squeeze is theirs.
+    bool TendGoggles(float grip, int other, XrTime time, float seconds, const FullVr::Game& game) {
+        std::optional<Vec3> hand;
+        if (const auto at = LocateGrip(other, time)) {
+            hand = Vec3{at->x, at->y, at->z};
+        }
+        std::optional<Vec3> eyes;
+        XrSpaceLocation seen{XR_TYPE_SPACE_LOCATION};
+        if (XR_SUCCEEDED(xrLocateSpace(view_space, local_space, time, &seen)) &&
+            (seen.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
+            eyes = Vec3{seen.pose.position.x, seen.pose.position.y, seen.pose.position.z};
+        }
+        const bool empty = full_vr.OtherHold() == FullVr::Mapper::Hold::None &&
+                           !(manual_reload && manual_reload->FreeHandBusy(
+                                                  ReloadFrame(time, seconds, game, 0.0f, false)));
+        const auto result = goggle_hand.Update(
+            grip, hand, eyes, game.in_match && empty && Night::g_map_light.load() > 0.0f);
+        if (result.flipped) {
+            const bool down = !Night::g_goggles.load();
+            Night::g_goggles.store(down);
+            if (!PlayOwnSound(down ? "S_NVG_On.wav" : "S_NVG_Off.wav")) {
+                Cues::Play(down ? Cue::GogglesDown : Cue::GogglesUp);
+            }
+            Pulse(other, 0.5f, 50'000'000);
+            LOG_INFO(Core_Vr, "VR mode: the night vision goggles go {}", down ? "down" : "up");
+        }
+        return result.owned;
+    }
+
     std::optional<Pose> LocateGripPose(int hand, XrTime time) {
         static constexpr XrSpaceLocationFlags Needed =
             XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT |
@@ -3734,6 +3821,17 @@ bool OpenXrHost::Connect() {
         LOG_INFO(Core_Vr, "Full VR mode on: fixed controls in place of the button map; B "
                           "releases the magazine, the other hand takes one from the hip, pushes it "
                           "in and racks the gun when its chamber is empty");
+    } else if (EnvFlag("SHADPS4_VR_TWO_HAND", false)) {
+        ForegripAim::Settings aim;
+        aim.foregrip = EnvFloat("SHADPS4_VR_TWO_HAND_FOREGRIP", aim.foregrip);
+        aim.grab = EnvFloat("SHADPS4_VR_TWO_HAND_GRAB", aim.grab);
+        aim.release = std::max(EnvFloat("SHADPS4_VR_TWO_HAND_RELEASE", aim.release), aim.grab);
+        aim.fade = EnvFloat("SHADPS4_VR_TWO_HAND_FADE", aim.fade);
+        impl->foregrip.emplace(aim);
+        LOG_INFO(Core_Vr,
+                 "Two-hand aiming on: foregrip {:.2f} m ahead, taken within {:.2f} m, let go "
+                 "beyond {:.2f} m, {:.2f} s to turn",
+                 aim.foregrip, aim.grab, aim.release, aim.fade);
     }
     impl->predict_ms = EnvFloat("SHADPS4_XR_PREDICT_MS", 20.0f);
     impl->lose_after = EnvFloat("SHADPS4_XR_LOSE_AFTER", 0.0f);

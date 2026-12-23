@@ -109,6 +109,17 @@ export interface Settings {
   modFreeTurn: boolean;
   /** Mod: the game shows the headset controllers' buttons, as they are bound, where it shows PlayStation ones. */
   modControllerIcons: boolean;
+  /** Mod: the other controller near the foregrip aims with both hands, without the full VR mode (SHADPS4_VR_TWO_HAND=1). */
+  modTwoHandAim: boolean;
+  /** Mod: in the full VR mode, two quick squeezes of the front grip keep the hand on it (SHADPS4_VR_GRIP_LOCK=1). */
+  modGripDoubleLock: boolean;
+  /** Mod: in the full VR mode, night vision goggles on dark maps (SHADPS4_VR_NIGHT_VISION=1). */
+  modNightVision: boolean;
+  /** Mod: Prepper and Cargo played at night (SHADPS4_VR_NIGHT_MAPS). */
+  modNightPrepper: boolean;
+  modNightCargo: boolean;
+  /** Mod: the very dark maps lighter and Docks darker (SHADPS4_VR_MAP_BRIGHTNESS=1). */
+  modMapBrightness: boolean;
   /** Mod: the full VR mode (free arm, reloading by hand, equipment from the body, head lift, fixed controls), stored under its old name (SHADPS4_VR_FULL_MODE=1). */
   modManualReload: boolean;
   /** The full VR mode's gun hand (SHADPS4_XR_PAD_HAND): with "left" the game plays left-handed and the controls are mirrored. */
@@ -170,6 +181,12 @@ export const DEFAULT_SETTINGS: Settings = {
   fpsCounter: false,
   frameStats: false,
   modFreeTurn: false,
+  modTwoHandAim: false,
+  modGripDoubleLock: false,
+  modNightVision: false,
+  modNightPrepper: false,
+  modNightCargo: false,
+  modMapBrightness: false,
   modControllerIcons: false,
   modManualReload: false,
   gunHand: "right",

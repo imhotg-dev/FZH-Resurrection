@@ -184,6 +184,19 @@ pub struct Settings {
     pub frame_stats: bool,
     /// Mod: the optional game patch that removes the "face the camera" warning.
     pub mod_free_turn: bool,
+    /// Mod: the other controller near the foregrip aims the weapon with both hands
+    /// (`SHADPS4_VR_TWO_HAND=1`), for playing without the full VR mode, which has its own grip.
+    pub mod_two_hand_aim: bool,
+    /// Mod: in the full VR mode, two quick squeezes of the front grip keep the hand on it
+    /// (`SHADPS4_VR_GRIP_LOCK=1`).
+    pub mod_grip_double_lock: bool,
+    /// Mod: in the full VR mode, night vision goggles on dark maps (`SHADPS4_VR_NIGHT_VISION=1`).
+    pub mod_night_vision: bool,
+    /// Mod: Prepper and Cargo played at night (`SHADPS4_VR_NIGHT_MAPS`).
+    pub mod_night_prepper: bool,
+    pub mod_night_cargo: bool,
+    /// Mod: the very dark maps lighter and Docks darker (`SHADPS4_VR_MAP_BRIGHTNESS=1`).
+    pub mod_map_brightness: bool,
     /// Mod: the game shows the headset controllers' buttons, as they are bound, where it shows
     /// PlayStation ones (`icons.rs`).
     pub mod_controller_icons: bool,
@@ -256,6 +269,12 @@ impl Default for Settings {
             fps_counter: false,
             frame_stats: false,
             mod_free_turn: false,
+            mod_two_hand_aim: false,
+            mod_grip_double_lock: false,
+            mod_night_vision: false,
+            mod_night_prepper: false,
+            mod_night_cargo: false,
+            mod_map_brightness: false,
             mod_controller_icons: false,
             mod_manual_reload: false,
             gun_hand: "right".into(),
@@ -366,6 +385,12 @@ impl Settings {
             fps_counter: self.fps_counter,
             frame_stats: self.frame_stats,
             mod_free_turn: self.mod_free_turn,
+            mod_two_hand_aim: self.mod_two_hand_aim,
+            mod_grip_double_lock: self.mod_grip_double_lock,
+            mod_night_vision: self.mod_night_vision,
+            mod_night_prepper: self.mod_night_prepper,
+            mod_night_cargo: self.mod_night_cargo,
+            mod_map_brightness: self.mod_map_brightness,
             mod_controller_icons: self.mod_controller_icons,
             mod_manual_reload: self.mod_manual_reload,
             gun_hand: choice("meta.gunHand.label", "Gun hand", &self.gun_hand, GUN_HANDS)?,
@@ -541,6 +566,18 @@ impl Settings {
             },
         ));
         env.push(("SHADPS4_VR_FULL_MODE", if aim && self.mod_manual_reload { "1" } else { "" }.into()));
+        let two_hand = aim && self.mod_two_hand_aim && !self.mod_manual_reload;
+        env.push(("SHADPS4_VR_TWO_HAND", if two_hand { "1" } else { "" }.into()));
+        let grip_lock = aim && self.mod_grip_double_lock && self.mod_manual_reload;
+        env.push(("SHADPS4_VR_GRIP_LOCK", if grip_lock { "1" } else { "" }.into()));
+        let goggles = aim && self.mod_night_vision && self.mod_manual_reload;
+        env.push(("SHADPS4_VR_NIGHT_VISION", if goggles { "1" } else { "" }.into()));
+        let night: Vec<&str> = [(self.mod_night_prepper, "L_Prepper"), (self.mod_night_cargo, "L_Cargo")]
+            .into_iter()
+            .filter_map(|(on, map)| (aim && on).then_some(map))
+            .collect();
+        env.push(("SHADPS4_VR_NIGHT_MAPS", night.join(",")));
+        env.push(("SHADPS4_VR_MAP_BRIGHTNESS", if aim && self.mod_map_brightness { "1" } else { "" }.into()));
         env.push(("SHADPS4_VR_DUST", if self.dust { "1" } else { "" }.into()));
         env.push(("SHADPS4_XR_BINDINGS", self.bindings()));
         env.push(("SHADPS4_XR_DPAD_SHIFT", self.dpad_shift.clone()));
@@ -953,11 +990,52 @@ mod tests {
     }
 
     #[test]
-    fn stored_two_hand_aim_is_ignored() {
-        // Two-hand aiming is gone: a settings.json from an older launcher still loads, whole.
-        let stored = Settings::from_stored(&json!({"modTwoHandAim": true, "modManualReload": true}));
-        assert_eq!(stored, Settings { mod_manual_reload: true, ..Settings::default() });
-        assert!(!env_map(&stored).contains_key("SHADPS4_VR_TWO_HAND"));
+    fn grip_lock_only_with_the_full_vr_mode() {
+        assert_eq!(env_map(&Settings::default())["SHADPS4_VR_GRIP_LOCK"], "");
+        let lock = Settings { mod_grip_double_lock: true, ..Settings::default() };
+        assert_eq!(env_map(&lock)["SHADPS4_VR_GRIP_LOCK"], "");
+        let mode = Settings { mod_manual_reload: true, ..lock };
+        assert_eq!(env_map(&mode)["SHADPS4_VR_GRIP_LOCK"], "1");
+        assert_eq!(env_map(&Settings { scripted_pad: true, ..mode })["SHADPS4_VR_GRIP_LOCK"], "");
+    }
+
+    #[test]
+    fn night_mods() {
+        let off = env_map(&Settings::default());
+        for name in ["SHADPS4_VR_NIGHT_VISION", "SHADPS4_VR_NIGHT_MAPS", "SHADPS4_VR_MAP_BRIGHTNESS"] {
+            assert_eq!(off[name], "", "{name}");
+        }
+        // The goggles are put on by hand: only in the full VR mode.
+        let goggles = Settings { mod_night_vision: true, ..Settings::default() };
+        assert_eq!(env_map(&goggles)["SHADPS4_VR_NIGHT_VISION"], "");
+        let all = Settings { mod_manual_reload: true, mod_night_prepper: true, mod_night_cargo: true, mod_map_brightness: true, ..goggles };
+        let env = env_map(&all);
+        assert_eq!(env["SHADPS4_VR_NIGHT_VISION"], "1");
+        assert_eq!(env["SHADPS4_VR_NIGHT_MAPS"], "L_Prepper,L_Cargo");
+        assert_eq!(env["SHADPS4_VR_MAP_BRIGHTNESS"], "1");
+        assert_eq!(env_map(&Settings { mod_night_prepper: false, ..all.clone() })["SHADPS4_VR_NIGHT_MAPS"], "L_Cargo");
+        let warm: std::collections::HashMap<_, _> = all.warmup_environment("w.txt").into_iter().collect();
+        for name in ["SHADPS4_VR_NIGHT_VISION", "SHADPS4_VR_NIGHT_MAPS", "SHADPS4_VR_MAP_BRIGHTNESS"] {
+            assert_eq!(warm[name], "", "{name}");
+        }
+        assert_eq!(all.normalized().unwrap(), all);
+    }
+
+    #[test]
+    fn two_hand_aim_only_with_the_controllers_and_without_the_full_vr_mode() {
+        assert_eq!(env_map(&Settings::default())["SHADPS4_VR_TWO_HAND"], "");
+        // Stored by a launcher from before 0.8.0 too.
+        let on = Settings::from_stored(&json!({"modTwoHandAim": true}));
+        assert_eq!(on, Settings { mod_two_hand_aim: true, ..Settings::default() });
+        assert_eq!(env_map(&on)["SHADPS4_VR_TWO_HAND"], "1");
+        assert_eq!(env_map(&on)["SHADPS4_VR_FULL_MODE"], "");
+        assert_eq!(env_map(&Settings { scripted_pad: true, ..on.clone() })["SHADPS4_VR_TWO_HAND"], "");
+        let mode = Settings { mod_manual_reload: true, ..on.clone() };
+        assert_eq!(env_map(&mode)["SHADPS4_VR_TWO_HAND"], "");
+        assert_eq!(env_map(&mode)["SHADPS4_VR_FULL_MODE"], "1");
+        let warm: std::collections::HashMap<_, _> = on.warmup_environment("w.txt").into_iter().collect();
+        assert_eq!(warm["SHADPS4_VR_TWO_HAND"], "");
+        assert!(!Settings::from_stored(&json!({"modTwoHandAim": "yes"})).mod_two_hand_aim);
     }
 
     #[test]
@@ -1130,9 +1208,9 @@ mod tests {
 
     #[test]
     fn stored_hand_switches_are_ignored() {
-        // The free arm, hand grenades, grip lock and head lift are part of the one mode now: a
+        // The free arm, hand grenades and head lift are part of the one mode now: a
         // settings.json that still has them loads, whole, with them left out.
-        let stored = Settings::from_stored(&json!({"modFreeArm": true, "modHandGrenades": true, "modGripDoubleLock": true, "modHeadLift": true, "dust": true}));
+        let stored = Settings::from_stored(&json!({"modFreeArm": true, "modHandGrenades": true, "modHeadLift": true, "dust": true}));
         assert_eq!(stored, Settings { dust: true, ..Settings::default() });
         assert!(!stored.mod_manual_reload);
         let mode = Settings::from_stored(&json!({"modManualReload": true, "modFreeArm": false}));

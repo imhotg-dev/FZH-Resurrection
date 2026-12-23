@@ -24,6 +24,7 @@
 #include <intrin.h>
 #include <windows.h>
 #endif
+#include "core/vr/night.h"
 #include "core/vr/vr_cues.h"
 #include "core/vr/vr_runtime.h"
 #include <string_view>
@@ -72,10 +73,29 @@ static bool DustWanted() {
     return on;
 }
 
-// The character's arm update is hooked for either: it is where the player's character, its gun
+// The character's arm update is hooked for any of them: it is where the player's character, its gun
 // and its world are known.
 bool ArmHookWanted() {
-    return FullModeWanted() || DustWanted();
+    return FullModeWanted() || DustWanted() || MapLooksWanted();
+}
+
+static std::string_view NightMaps() {
+    static const char* const value = std::getenv("SHADPS4_VR_NIGHT_MAPS");
+    return value != nullptr ? std::string_view{value} : std::string_view{};
+}
+
+static bool MapBalanceWanted() {
+    static const bool on = EnvOn("SHADPS4_VR_MAP_BRIGHTNESS");
+    return on;
+}
+
+bool GogglesWanted() {
+    static const bool on = FullModeWanted() && EnvOn("SHADPS4_VR_NIGHT_VISION");
+    return on;
+}
+
+bool MapLooksWanted() {
+    return GogglesWanted() || !NightMaps().empty() || MapBalanceWanted();
 }
 
 static std::mutex g_host_mutex;
@@ -953,7 +973,21 @@ static bool InTitleData(u64 address);
 static std::atomic<bool> g_equipment_held{false};
 static std::atomic<int> g_equipment_slot{-1};
 static std::atomic<bool> g_equipment_gun_hand{false};
+// Which hand throws. The game throws about 0.2 s after the hand lets go (live, 23 Dec: by then the
+// throw had gone back to the free hand while the arc had shown the gun hand), so the hand that held
+// the item is kept for a second.
+static s64 RackNowMs();
+static std::atomic<bool> g_throw_gun_hand{false};
+static std::atomic<s64> g_throw_let_go_ms{0};
+static bool GunHandThrows() {
+    return g_throw_gun_hand.load() &&
+           (g_equipment_held.load() || RackNowMs() - g_throw_let_go_ms.load() < 1000);
+}
 void SetEquipmentHeld(bool held, int slot, bool gun_hand) {
+    if (held) {
+        g_throw_gun_hand.store(gun_hand);
+        g_throw_let_go_ms.store(RackNowMs());
+    }
     g_equipment_held.store(held);
     g_equipment_slot.store(held ? slot : -1);
     g_equipment_gun_hand.store(held && gun_hand);
@@ -2787,6 +2821,7 @@ static void ForgetKeptObjects(const char* why) {
         g_mag_spot.reset();
     }
     ++g_world_gen;
+    Core::Vr::Night::g_goggles.store(false); // up again on every new map and in every new life
 }
 // Each arm update, before anything kept is used: the world and the player character it is for.
 static void CheckKeptWorld(u64 anim, u64 pawn, u64 world) {
@@ -2829,6 +2864,8 @@ static void TendLeftovers() {
         ForgetKeptObjects("its world is gone");
         g_kept_world = {};
         g_kept_pawn_ref = 0;
+        Core::Vr::Night::g_map_points.store(0.0f);
+        Core::Vr::Night::g_map_light.store(0.0f);
     }
 }
 // The d-pad direction that toggles the gun's attachment. CycleWeaponMod (pawn 0x381c400) calls the
@@ -4042,7 +4079,7 @@ static void OtherWeaponOnBody(u64 world, u64 pawn) {
     }
 }
 
-// The equipment in each slot, shown at its place high on the chest (BodyPlaces::Slots, from the
+// The equipment in each slot, shown at its place on the chest (BodyPlaces::Slots, from the
 // head and the chest's heading as the input thread set them) while the slot still has uses left
 // and the item is not in a hand: the item's own model, read from the game's files (the grenade or
 // device class in the slot, pawn +0x1940; its uses from GetEquipmentCount, 0x381d210), shrunk to
@@ -4084,7 +4121,7 @@ static constexpr EquipmentModel EquipmentModels[]{
     {u"BP_SignalJammer_C", u"/Game/Main/Art/Equipment/Jammer_01_01/Meshes/SM_Jammer_01_01.SM_Jammer_01_01", 21.6f},
 };
 // Models are shrunk to fit a ball of this radius, cm.
-static constexpr float EquipmentFit = 6.5f;
+static constexpr float EquipmentFit = 4.5f;
 
 // A bone of the body's mesh in the world (its place and turn), if it can be read.
 static std::optional<WorldPlace> BoneInTheWorld(u64 body, const char16_t* bone) {
@@ -4313,7 +4350,18 @@ static void EquipmentOnBody(u64 world, u64 pawn, u64 body) {
         }
         const bool in_hand = held || RackNowMs() - s.let_go_at < 1000 ||
                              (game.previewing && in_use == slot) || game.detonator_slot == slot;
-        const bool want = game.in_match && uses > 0 && !(slot == 0 && game.underbarrel) && !in_hand;
+        // Shown only while an empty hand is in its place, where a squeeze takes it: the player sees
+        // which item it is, and nothing floats under the chin the rest of the time (live, 23 Dec).
+        const auto in_place = [&](const auto& hand, float radius) {
+            return hand.tracked && Places::SlotAt(hand.pose.position, place_body,
+                                                  s.shown ? slot : -1, radius) == slot;
+        };
+        auto& hands = Core::Vr::Runtime::Instance();
+        const bool reached =
+            in_place(hands.GetFreeGunHand(), Places::SlotRadius) ||
+            (!FreeHandOnFrontGrip() && in_place(hands.GetOffHand(), Places::FreeHandSlotRadius));
+        const bool want = game.in_match && uses > 0 && !(slot == 0 && game.underbarrel) &&
+                          !in_hand && reached;
         if (want && s.piece.at == 0 && !s.failed) {
             const u64 name = Pieces::ClassName(item);
             const EquipmentModel* model = nullptr;
@@ -5082,6 +5130,226 @@ static void SoftenLeftHandSwitch(u64 anim) {
     }
 }
 
+// How the map in play is shown (core/vr/night.h), once per map.
+static void TendMapLook(u64 world) {
+    static u32 done_gen = 0;
+    if (!MapLooksWanted() || done_gen == g_world_gen) {
+        return;
+    }
+    done_gen = g_world_gen;
+    namespace Night = Core::Vr::Night;
+    const std::string map = GunSounds::ObjectName(world);
+    const Night::Look look = Night::LookOf(map, NightMaps(), MapBalanceWanted());
+    Night::g_map_points.store(look.points);
+    Night::g_map_light.store(look.light);
+    LOG_INFO(Lib_Move, "Map look: {}: brightness {:+.0f} points, {}", map, look.points,
+             look.light <= 0.0f   ? "a day map"
+             : look.light >= 1.0f ? "dark as the game has it"
+                                  : "played at night");
+}
+
+// While the night vision goggles are down, the guards the game plays itself (BP_Guard_C) are
+// white, as warm bodies: their materials are replaced on this console only, so walls hide them as
+// ever. Other players' characters (BP_PlayerCharacter_*) are left alone. The level's actors are
+// looked through once a second, only with the goggles down.
+struct WhiteGuard {
+    Kept actor{};
+    Kept mesh{};
+    std::vector<Kept> own; // the body's materials before
+    bool white{};
+};
+static void GuardsInGoggles(u64 pawn, u64 world, u64 our_mesh) {
+    static u32 done_gen = 0;
+    static u32 looks = 0;
+    static s64 last_scan = 0;
+    static u64 guard_class = 0, level = 0, actors_at = 0, mesh_at = 0;
+    static u64 materials_at = 0; // the same for every map
+    static Kept white{};
+    static std::vector<WhiteGuard> guards;
+    constexpr s32 Slots = 8;
+    if (done_gen != g_world_gen) {
+        done_gen = g_world_gen;
+        looks = 0;
+        last_scan = 0;
+        guard_class = level = actors_at = mesh_at = 0;
+        white = {};
+        guards.clear(); // the old map's went with it
+    }
+    const bool want = Core::Vr::Night::g_goggles.load();
+    if (!want && guards.empty()) {
+        return;
+    }
+    const auto set_material = [](u64 mesh, s32 slot, u64 material) {
+        const u64 vt = *reinterpret_cast<const u64*>(mesh);
+        if (!InTitleData(vt) || !Readable(vt + 0x518, 8)) {
+            return;
+        }
+        const u64 fn = *reinterpret_cast<const u64*>(vt + 0x518);
+        if (InTitleCode(fn)) {
+            reinterpret_cast<Pieces::SetMatFn>(fn)(mesh, slot, material);
+        }
+    };
+    const auto read_array = [](u64 at, u64& data, s32& count) {
+        if (!Readable(at, 0x10)) {
+            return false;
+        }
+        data = *reinterpret_cast<const u64*>(at);
+        count = *reinterpret_cast<const s32*>(at + 8);
+        const s32 room = *reinterpret_cast<const s32*>(at + 12);
+        return count >= 0 && count <= room && room < 200000 &&
+               (count == 0 ||
+                (data >= 0x1000000000ULL && Readable(data, static_cast<u64>(count) * 8)));
+    };
+    if (!want) {
+        // Goggles up: their own materials back.
+        for (const WhiteGuard& g : guards) {
+            if (!g.white || !StillThere(g.actor) || !StillThere(g.mesh)) {
+                continue;
+            }
+            for (s32 s = 0; s < Slots; ++s) {
+                const bool had = s < static_cast<s32>(g.own.size()) && StillThere(g.own[s]);
+                set_material(g.mesh.at, s, had ? g.own[s].at : 0);
+            }
+        }
+        LOG_INFO(Lib_Move, "Goggles: {} guards in their own colours again", guards.size());
+        guards.clear();
+        last_scan = 0;
+        return;
+    }
+    // Once per map: the level's list of actors is the array that holds the player's character, and
+    // a character's body is where ours is.
+    if (actors_at == 0) {
+        if (looks++ % 300 != 0 || !Readable(world, 0x200) || !Readable(pawn, 0x800)) {
+            return;
+        }
+        for (u64 at = 0x28; at < 0x200 && actors_at == 0; at += 8) {
+            const u64 candidate = *reinterpret_cast<const u64*>(world + at);
+            if (candidate < 0x1000000000ULL || (candidate & 7) != 0 ||
+                !Readable(candidate, 0x200) ||
+                !InTitleData(*reinterpret_cast<const u64*>(candidate))) {
+                continue;
+            }
+            for (u64 off = 0x28; off < 0x1f0 && actors_at == 0; off += 8) {
+                u64 data = 0;
+                s32 count = 0;
+                if (!read_array(candidate + off, data, count) || count < 2) {
+                    continue;
+                }
+                const u64* actors = reinterpret_cast<const u64*>(data);
+                if (std::find(actors, actors + count, pawn) != actors + count) {
+                    level = candidate;
+                    actors_at = off;
+                }
+            }
+        }
+        for (u64 off = 0x160; off < 0x800 && our_mesh >= 0x1000000000ULL; off += 8) {
+            if (*reinterpret_cast<const u64*>(pawn + off) == our_mesh) {
+                mesh_at = off;
+                break;
+            }
+        }
+        LOG_INFO(Lib_Move, "Goggles: the level's actors at +{:#x}, a character's body at +{:#x}",
+                 actors_at, mesh_at);
+    }
+    if (actors_at == 0 || mesh_at == 0) {
+        return;
+    }
+    const s64 now = RackNowMs();
+    if (last_scan != 0 && now - last_scan < 1000) {
+        return;
+    }
+    last_scan = now;
+    if (guard_class == 0) {
+        guard_class = Pieces::FindClass(u"BP_Guard_C");
+    }
+    if (!StillThere(white)) {
+        white = Keep(reinterpret_cast<Pieces::LoadFn>(0x8007ef0a0ULL)(
+            0, 0,
+            u"/Game/Main/Art/Environment/Arch/FakeNews/Stage_Walls/Materials/"
+            u"MI_WhiteLight_01.MI_WhiteLight_01",
+            nullptr, 0, 0, true));
+    }
+    u64 data = 0;
+    s32 count = 0;
+    if (guard_class < 0x1000000000ULL || white.at == 0 ||
+        !read_array(level + actors_at, data, count)) {
+        return;
+    }
+    std::erase_if(guards, [](const WhiteGuard& g) {
+        return !StillThere(g.actor) || !StillThere(g.mesh);
+    });
+    const u64* actors = reinterpret_cast<const u64*>(data);
+    for (s32 i = 0; i < count; ++i) {
+        const u64 actor = actors[i];
+        if (actor < 0x1000000000ULL || (actor & 7) != 0 || !Readable(actor, 0x800) ||
+            *reinterpret_cast<const u64*>(actor + 0x10) != guard_class) {
+            continue;
+        }
+        const u64 mesh = *reinterpret_cast<const u64*>(actor + mesh_at);
+        if (mesh < 0x1000000000ULL || !Readable(mesh, 0xa00) ||
+            !InTitleData(*reinterpret_cast<const u64*>(mesh)) ||
+            std::any_of(guards.begin(), guards.end(),
+                        [&](const WhiteGuard& g) { return g.mesh.at == mesh; })) {
+            continue;
+        }
+        guards.push_back({.actor = Keep(actor), .mesh = Keep(mesh)});
+    }
+    u32 painted = 0;
+    for (WhiteGuard& g : guards) {
+        const u64 mesh = g.mesh.at;
+        u64 own = 0;
+        s32 own_count = 0;
+        // The game keeps its guards and dresses each again when it sends it back in: a body whose
+        // first material is no longer the white one is painted again.
+        if (g.white && read_array(mesh + materials_at, own, own_count) && own_count > 0 &&
+            *reinterpret_cast<const u64*>(own) == white.at) {
+            continue;
+        }
+        const auto keep_own = [&](const u64* from, s32 n) {
+            g.own.clear();
+            for (s32 k = 0; k < n; ++k) {
+                g.own.push_back(Keep(from[k]));
+            }
+        };
+        if (materials_at == 0) {
+            // Learnt on the first guard: the array whose first entry becomes the white material.
+            std::vector<std::pair<u64, std::vector<u64>>> before;
+            for (u64 off = 0x300; off < 0x9f0; off += 8) {
+                if (read_array(mesh + off, own, own_count) && own_count < 64) {
+                    const u64* entries = reinterpret_cast<const u64*>(own);
+                    before.emplace_back(off, own_count == 0
+                                                 ? std::vector<u64>{}
+                                                 : std::vector<u64>(entries, entries + own_count));
+                }
+            }
+            set_material(mesh, 0, white.at);
+            for (const auto& [off, entries] : before) {
+                if (read_array(mesh + off, own, own_count) && own_count > 0 &&
+                    *reinterpret_cast<const u64*>(own) == white.at) {
+                    materials_at = off;
+                    keep_own(entries.data(), static_cast<s32>(entries.size()));
+                    break;
+                }
+            }
+            LOG_INFO(Lib_Move, "Goggles: a body's materials at +{:#x}", materials_at);
+            if (materials_at == 0) {
+                set_material(mesh, 0, 0);
+                return;
+            }
+        } else if (read_array(mesh + materials_at, own, own_count) && own_count < 64) {
+            keep_own(reinterpret_cast<const u64*>(own), own_count);
+        }
+        for (s32 s = 0; s < Slots; ++s) {
+            set_material(mesh, s, white.at);
+        }
+        g.white = true;
+        ++painted;
+    }
+    if (painted != 0) {
+        LOG_INFO(Lib_Move, "Goggles: {} of {} guards made white", painted, guards.size());
+    }
+}
+
 static void TendWeapon(u64 anim) {
     using WeakGet = u64(PS4_SYSV_ABI*)(u64);
     using GetWorldFn = u64(PS4_SYSV_ABI*)(u64);
@@ -5102,6 +5370,10 @@ static void TendWeapon(u64 anim) {
     }
     CheckKeptWorld(anim, pawn_now, world_now);
     if (world_now >= 0x1000000000ULL) {
+        TendMapLook(world_now);
+        if (GogglesWanted() && Readable(anim + 0x20, 8)) {
+            GuardsInGoggles(pawn_now, world_now, *reinterpret_cast<const u64*>(anim + 0x20));
+        }
         g_grenade_pawn.store(pawn_now);
         if (FullModeWanted() && Readable(pawn_now, 0x358)) {
             const u64 controller = *reinterpret_cast<const u64*>(pawn_now + 0x350);
@@ -5663,7 +5935,7 @@ static void PlaceFreeArm(u8* data, u64 anim) {
     // hanging).
     const Core::Vr::DeviceState free_gun = runtime.GetFreeGunHand();
     const Core::Vr::DeviceState& thrower =
-        g_equipment_gun_hand.load() && free_gun.tracked ? free_gun : hand;
+        GunHandThrows() && free_gun.tracked ? free_gun : hand;
     if (anim != 0) {
         TendWeapon(anim);
         g_last_left_hand = {thrower.pose.position.x, thrower.pose.position.y,

@@ -209,7 +209,8 @@ ReloadDriver::Output ReloadDriver::Update(const Frame& frame) {
         if (const auto mag = magazine_at(); mag && frame.other_hand) {
             to_mag = Distance(*frame.other_hand, *mag);
             by_mag = !Libraries::Move::FreeHandOnFrontGrip() &&
-                     Libraries::Move::HandNearerMagazine() && to_mag <= 0.18f;
+                     ((Libraries::Move::HandNearerMagazine() && to_mag <= 0.18f) ||
+                      to_mag <= FullVr::Mapper::MagazineTake);
         }
         Libraries::Move::SetHandToMagazine(to_mag);
         reload.SetPullByHand(by_mag);

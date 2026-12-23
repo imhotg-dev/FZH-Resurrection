@@ -28,9 +28,11 @@ public:
         /// For an output image of an sRGB format, which does the encoding for display itself.
         u32 linear_out = 0;
         std::array<float, 4> source_uv{1.0f, 1.0f, 0.0f, 0.0f};
+        /// Night and night vision (Core::Vr::Night::PictureOf); w 0 for neither.
+        std::array<float, 4> night{1.0f, 1.0f, 1.0f, 0.0f};
     };
 
-    static_assert(sizeof(Settings) == 32); // Matches the fragment shader push constants.
+    static_assert(sizeof(Settings) == 48); // Matches the fragment shader push constants.
 
     void Create(const Instance& instance, MasterSemaphore* master_semaphore,
                 vk::Format surface_format);

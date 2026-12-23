@@ -18,6 +18,10 @@ layout (push_constant) uniform settings {
     // given linear light, or the picture would be encoded twice.
     bool linear_out;
     vec4 source_uv;
+    // Firewall Zero Hour by night (Core::Vr::Night::PictureOf): w 0 leaves the picture alone, 1
+    // makes it moonlit (rgb is what is left of the light), 2 shows it through the goggles (x is
+    // how much they brighten it).
+    vec4 night;
 } pp;
 
 const float cutoff = 0.0031308, a = 1.055, b = 0.055, d = 12.92;
@@ -61,6 +65,22 @@ void main() {
         vec3 weight = room * (-1.0 / mix(8.0, 5.0, clamp(pp.sharpen, 0.0, 1.0)));
         here = clamp(((above + below + left + right) * weight + here) / (1.0 + 4.0 * weight),
                      0.0, 1.0);
+    }
+    if (pp.night.w > 0.0) {
+        float light = dot(here, vec3(0.2126, 0.7152, 0.0722));
+        if (pp.night.w > 1.5) {
+            float lit = pow(max(light, 0.0) * pp.night.x, pp.night.y);
+            // The tube's grain: specks two pixels wide, new ones every picture (night.z), strongest
+            // where there is little light.
+            vec2 speck = floor(source * vec2(textureSize(texSampler, 0)) / 2.0);
+            vec3 p = fract(vec3(speck.xyx) * 0.1031 + pp.night.z);
+            p += dot(p, p.yzx + 33.33);
+            float grain = fract((p.x + p.y) * p.z) - 0.5;
+            lit += grain * mix(0.16, 0.06, clamp(lit, 0.0, 1.0));
+            here = vec3(0.12, 1.0, 0.30) * clamp(lit, 0.0, 1.0);
+        } else {
+            here = mix(here, vec3(light), 0.55) * pp.night.rgb;
+        }
     }
     if (pp.linear_out && !pp.hdr) {
         // Back to linear light, by the curve the target encodes with.

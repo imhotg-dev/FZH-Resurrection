@@ -12,8 +12,8 @@ namespace {
 std::atomic<std::uint32_t> waiting{0};
 std::atomic<const void*> owner{nullptr};
 CueSynth synth; // only the owning port's thread touches it
-constexpr std::array<const char*, 4> Names{"handle taken", "handle back", "handle forward",
-                                           "magazine seated"};
+constexpr std::array<const char*, 6> Names{"handle taken",    "handle back",  "handle forward",
+                                           "magazine seated", "goggles down", "goggles up"};
 } // namespace
 
 void Play(Cue cue) {

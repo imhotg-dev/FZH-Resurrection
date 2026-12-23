@@ -9,6 +9,8 @@ int MoveDirectionChecks();
 int FullVrControlsChecks();
 int ManualReloadChecks();
 int TwoHandAimChecks();
+int ForegripAimChecks();
+int NightChecks();
 
 int main() {
     const int title_fov = TitleFovChecks();
@@ -16,5 +18,8 @@ int main() {
     const int full_vr = FullVrControlsChecks();
     const int manual_reload = ManualReloadChecks();
     const int two_hand_aim = TwoHandAimChecks();
-    return title_fov | move_direction | full_vr | manual_reload | two_hand_aim;
+    const int foregrip_aim = ForegripAimChecks();
+    const int night = NightChecks();
+    return title_fov | move_direction | full_vr | manual_reload | two_hand_aim |
+           foregrip_aim | night;
 }

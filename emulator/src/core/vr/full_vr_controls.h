@@ -416,9 +416,11 @@ struct BodyPlaces {
     static constexpr float RifleMagazineRadius = 0.035f;
     /// The gun hand takes the rifle within this of its grip.
     static constexpr float RifleGrab = 0.15f;
-    /// The pistol's grip at the gun hand's hip, muzzle down, a little forward; taken within this.
-    static constexpr Vec3 Holster{0.22f, -0.58f, 0.03f};
-    static constexpr float HolsterGrab = 0.14f;
+    /// The pistol's grip at the gun hand's side, muzzle down, a little forward; taken within this.
+    /// High enough to reach sitting down (live, 23 Dec: at the hip, 58 cm down and taken within
+    /// 14 cm, four of five tries missed it by 2 to 11 cm).
+    static constexpr Vec3 Holster{0.28f, -0.46f, 0.03f};
+    static constexpr float HolsterGrab = 0.22f;
     /// The spare magazines at the free hand's hip.
     static constexpr Vec3 Magazines{-0.21f, -0.56f, 0.06f};
     static constexpr float MagazinesRadius = 0.12f;
@@ -428,9 +430,10 @@ struct BodyPlaces {
     /// ... or anywhere at the hips: this far below the eyes, this near the body.
     static constexpr float HipsBelow = 0.45f;
     static constexpr float HipsAcross = 0.50f;
-    /// Equipment slot 0 high on the chest on the free hand's side, slot 1 on the gun hand's: taken
-    /// within SlotRadius, and a hand already in one stays in it to SlotRadius + SlotKeep.
-    static constexpr Vec3 Slots[2]{{-0.17f, -0.08f, 0.16f}, {0.17f, -0.08f, 0.16f}};
+    /// Equipment slot 0 on the chest on the free hand's side, slot 1 beside it at the breastbone:
+    /// taken within SlotRadius, and a hand already in one stays in it to SlotRadius + SlotKeep.
+    /// (Live, 23 Dec: 8 cm below the neck they floated beside the player's face.)
+    static constexpr Vec3 Slots[2]{{-0.17f, -0.175f, 0.17f}, {0.07f, -0.155f, 0.17f}};
     static constexpr float SlotRadius = 0.12f;
     /// The free hand takes no weapon from the body, so its reach into a slot is wider (live, 21
     /// Dec: 25 of its squeezes landed 12 to 20 cm from a slot, against 22 inside).
@@ -495,6 +498,19 @@ struct BodyPlaces {
             return Weapon::Pistol;
         }
         return std::nullopt;
+    }
+
+    /// SlotAt for the gun hand, which takes weapons too: where a slot and a weapon both reach it,
+    /// the nearer one has it.
+    static int GunHandSlotAt(const Vec3& hand, const Body& body, int was = -1) {
+        const int slot = SlotAt(hand, body, was);
+        if (const auto weapon = GrabAt(hand, body); slot >= 0 && weapon) {
+            const Vec3 at = *weapon == Weapon::Rifle ? RifleAt(0.0f) : Holster;
+            if (Distance(hand, body.At(at)) < Distance(hand, body.At(Slots[slot]))) {
+                return -1;
+            }
+        }
+        return slot;
     }
 
     /// Where the gun hand's controller would be holding the weapon where it hangs, as the game is
@@ -609,6 +625,18 @@ public:
     /// squeezed up to `FrontKeep` away.
     static constexpr float FrontTake = 0.12f;
     static constexpr float FrontKeep = 0.30f;
+    /// A squeeze within this of the gun's magazine is the reload's: it pulls the magazine out.
+    static constexpr float MagazineTake = 0.12f;
+    /// With the grip lock on, two squeezes of the front grip this close together keep the hand
+    /// there without the squeeze; the next squeeze ends it.
+    static constexpr double DoubleSqueeze = 0.4;
+
+    void SetGripLock(bool on) {
+        grip_lock = on;
+    }
+    bool FrontGripLocked() const {
+        return front_locked;
+    }
 
     enum class Hold {
         None,
@@ -690,6 +718,10 @@ public:
     }
 
 private:
+    bool grip_lock{};
+    bool front_locked{};
+    double front_squeezed_at{-1e9};
+
     struct HandState {
         bool grip_was{};
         bool trigger_was{};
@@ -849,6 +881,9 @@ private:
                        hands.other_front_distance <= hands.other_magazine_distance) {
                 hand.hold = Hold::FrontGrip;
                 hand.why = Why::FrontGrip;
+            } else if (hands.gun_held && hands.other_magazine_distance <= MagazineTake) {
+                // (Live, 23 Dec: five squeezes 3 to 7 cm from the magazine interacted instead.)
+                hand.why = Why::Magazine;
             } else if (hands.other_on_gun) {
                 hand.why = hands.other_magazine_distance < hands.other_front_distance
                                ? Why::Magazine
@@ -861,11 +896,21 @@ private:
                 hand.why = game.interact_focus ? Why::Interact : Why::NothingToInteract;
             }
         }
-        Tend(hand, now, let_go, trigger_pressed, hands.other_cancel_slot, game);
+        if (pressed && hand.hold == Hold::FrontGrip) {
+            if (front_locked) {
+                front_locked = false;
+                front_squeezed_at = -1e9;
+            } else {
+                front_locked = grip_lock && now - front_squeezed_at <= DoubleSqueeze;
+                front_squeezed_at = now;
+            }
+        }
+        Tend(hand, now, let_go && !front_locked, trigger_pressed, hands.other_cancel_slot, game);
         if (hand.hold == Hold::FrontGrip &&
             (!hands.gun_held || !game.in_match || hands.other_front_distance > FrontKeep)) {
             hand.hold = Hold::None;
         }
+        front_locked = front_locked && hand.hold == Hold::FrontGrip;
         out.front_grip = hand.hold == Hold::FrontGrip;
         out.front_taken = out.front_grip && !was_front;
         out.front_let_go = was_front && !out.front_grip;

@@ -353,8 +353,9 @@ void PlacesAreMirrored() {
     CHECK(BodyPlaces::SlotAt(right_chest, right) == 1);
     CHECK(BodyPlaces::SlotAt(left_chest, left) == 1);
     CHECK(BodyPlaces::SlotAt(right_chest, left) == 0);
-    // The middle of the chest is neither.
-    CHECK(BodyPlaces::SlotAt({0.0f, 1.40f, -0.02f}, right) == -1);
+    // In front of the face is neither (23 Dec), nor is the gun hand's shoulder.
+    CHECK(BodyPlaces::SlotAt({0.0f, 1.60f, -0.10f}, right) == -1);
+    CHECK(BodyPlaces::SlotAt(right.At({0.20f, -0.02f, 0.10f}), right) == -1);
     // They turn with the body: facing +X (a quarter turn to the right), slot 0 is to the north.
     const Body east = Upright(true, -1.5707963f);
     CHECK(Near(east.forward, {1.0f, 0.0f, 0.0f}));
@@ -383,17 +384,16 @@ void SlotsClearTheSlungRifle() {
             CHECK(Near(gap, BodyPlaces::RifleClearance(BodyPlaces::Slots[slot],
                                                        BodyPlaces::SlotRadius)));
         }
-        // 19.2 and 4.9 cm (phase 2's smaller places: 17.1 and 4.7 cm).
-        CHECK(Near(BodyPlaces::RifleClearance(BodyPlaces::Slots[0], BodyPlaces::SlotRadius), 0.192f,
+        // 10.6 and 2.2 cm.
+        CHECK(Near(BodyPlaces::RifleClearance(BodyPlaces::Slots[0], BodyPlaces::SlotRadius), 0.106f,
                    0.002f));
-        CHECK(Near(BodyPlaces::RifleClearance(BodyPlaces::Slots[1], BodyPlaces::SlotRadius), 0.049f,
+        CHECK(Near(BodyPlaces::RifleClearance(BodyPlaces::Slots[1], BodyPlaces::SlotRadius), 0.022f,
                    0.002f));
-        // Nor the gun hand's grabs of the slung rifle and the pistol, nor the magazines: a hand is
-        // never in an equipment place and at a weapon at once, whichever hand holds the gun.
+        // Nor the pistol's grab, nor the magazines. (The breastbone's slot and the rifle's grab
+        // meet: the gun hand has the nearer one there, never both.)
         for (int slot = 0; slot < 2; ++slot) {
             const Vec3 at = body.At(BodyPlaces::Slots[slot]);
-            CHECK(Distance(at, body.At(BodyPlaces::RifleAt(0.0f))) >
-                  BodyPlaces::SlotRadius + BodyPlaces::RifleGrab);
+            CHECK(BodyPlaces::GunHandSlotAt(at, body) == slot);
             CHECK(Distance(at, body.At(BodyPlaces::Holster)) >
                   BodyPlaces::SlotRadius + BodyPlaces::HolsterGrab);
             CHECK(Distance(at, body.At(BodyPlaces::Magazines)) >
@@ -403,6 +403,13 @@ void SlotsClearTheSlungRifle() {
                   BodyPlaces::FreeHandSlotRadius + BodyPlaces::SlotKeep + BodyPlaces::ShellsReach);
             CHECK(!BodyPlaces::GrabAt(at, body));
         }
+        const Vec3 grip = body.At(BodyPlaces::RifleAt(0.0f));
+        const Vec3 bag = body.At(BodyPlaces::Slots[1]);
+        const auto between = [&](float t) { return Plus(Times(grip, 1.0f - t), Times(bag, t)); };
+        CHECK(BodyPlaces::GunHandSlotAt(grip, body) == -1 && BodyPlaces::GrabAt(grip, body));
+        CHECK(BodyPlaces::GunHandSlotAt(between(0.45f), body) == -1);
+        CHECK(BodyPlaces::GunHandSlotAt(between(0.45f), body, 1) == -1);
+        CHECK(BodyPlaces::GunHandSlotAt(between(0.55f), body) == 1);
         // The two grabs of the gun hand, the slots and the magazines are apart.
         CHECK(Distance(BodyPlaces::RifleAt(0.0f), BodyPlaces::Holster) > 0.25f);
         CHECK(Distance(BodyPlaces::Slots[0], BodyPlaces::Slots[1]) >
@@ -651,6 +658,76 @@ void FreeHandTakesEquipmentWithTheRifleHeld() {
     in.other_trigger = 1.0f;
     const Output out = m.Update(30.1, in, game, hands);
     CHECK(Has(out, L2) && out.r2 == 1.0f);
+}
+
+void MagazineBeforeInteract() {
+    Mapper m;
+    Controls in;
+    Game game = Alive();
+    game.interact_focus = true;
+    Hands hands;
+    // The hand on the magazine, not counted as on the gun: still the reload's, never a Cross.
+    hands.other_magazine_distance = 0.05f;
+    hands.other_front_distance = 0.10f;
+    in.other_grip = 1.0f;
+    Output out = m.Update(0.0, in, game, hands);
+    CHECK(!out.front_grip && !Has(out, Cross) && !out.other_grip_owned);
+    CHECK(m.OtherWhy() == Why::Magazine);
+    // Away from it, or with the gun hanging, the squeeze interacts as before.
+    for (const bool held : {true, false}) {
+        in.other_grip = 0.0f;
+        m.Update(1.0, in, game, hands);
+        hands.gun_held = held;
+        hands.other_magazine_distance = held ? 0.30f : 0.05f;
+        hands.other_front_distance = 1e9f;
+        in.other_grip = 1.0f;
+        CHECK(Has(m.Update(2.0, in, game, hands), Cross));
+    }
+}
+
+void FrontGripLocksOnADoubleSqueeze() {
+    for (const bool lock : {false, true}) {
+        Mapper m;
+        m.SetGripLock(lock);
+        Controls in;
+        const Game game = Alive();
+        Hands hands;
+        hands.other_front_distance = 0.05f;
+        const auto squeeze = [&](double now, float grip) {
+            in.other_grip = grip;
+            return m.Update(now, in, game, hands);
+        };
+        // Two slow squeezes never lock it.
+        squeeze(0.0, 1.0f);
+        CHECK(!squeeze(0.2, 0.0f).front_grip);
+        squeeze(1.0, 1.0f);
+        CHECK(!squeeze(1.1, 0.0f).front_grip);
+        // Two quick ones do, with the option on.
+        squeeze(1.3, 1.0f);
+        CHECK(m.FrontGripLocked() == lock);
+        Output out = squeeze(1.5, 0.0f);
+        CHECK(out.front_grip == lock && out.other_grip_owned == lock);
+        CHECK(squeeze(5.0, 0.0f).front_grip == lock);
+        // One squeeze lets go.
+        squeeze(6.0, 1.0f);
+        CHECK(!m.FrontGripLocked());
+        CHECK(!squeeze(6.2, 0.0f).front_grip);
+        // So does taking the hand away, and letting go of the gun.
+        for (const bool away : {true, false}) {
+            const double t = away ? 10.0 : 20.0;
+            squeeze(t, 1.0f);
+            squeeze(t + 0.1, 0.0f);
+            squeeze(t + 0.2, 1.0f);
+            CHECK(squeeze(t + 0.3, 0.0f).front_grip == lock);
+            (away ? hands.other_front_distance : hands.other_magazine_distance) =
+                away ? 0.5f : 1e9f;
+            hands.gun_held = away;
+            CHECK(!squeeze(t + 0.4, 0.0f).front_grip && !m.FrontGripLocked());
+            hands.other_front_distance = 0.05f;
+            hands.gun_held = true;
+            CHECK(!squeeze(t + 0.5, 0.0f).front_grip);
+        }
+    }
 }
 
 void FrontGripBeforeInteract() {
@@ -981,6 +1058,8 @@ int FullVrControlsChecks() {
     SlotsHoldTheHandALittleFurther();
     FreeHandTakesEquipmentWithTheRifleHeld();
     FrontGripBeforeInteract();
+    MagazineBeforeInteract();
+    FrontGripLocksOnADoubleSqueeze();
     GunHandTakesEquipmentWhileSlung();
     WhyANothingSqueeze();
     FrontGripStretch();
